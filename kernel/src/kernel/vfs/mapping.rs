@@ -444,7 +444,7 @@ pub fn map_private<A: crate::Core>(machine: &mut A, handle: i32, offset: usize,
         for index in 0..count {
             let address = base + (page + index) * 4096;
             if at + index * 4096 >= file_size {
-                crate::kernel::memory::fresh(machine, address / 4096, 1);
+                crate::kernel::memory::reset(machine, address / 4096, 1);
                 crate::kernel::memory::protect(machine, address / 4096, 1, protection & 2 != 0, protection & 4 != 0);
                 continue;
             }

@@ -1,6 +1,10 @@
 #!/bin/bash
 # Shared engine selection for every hosted integration suite. Missing KVM is
 # a failure here; Bazel tags select tests requiring that capability.
+if [ -z "${RETROOS_TEST_ARTIFACTS:-}" ]; then
+    echo "FAIL: run through Bazel (bazelisk test //tests:<target>), which builds every input" >&2
+    exit 1
+fi
 case "${ENGINE:-tcg}" in
     tcg) HOST_TARGET=retroos-host ;;
     kvm)

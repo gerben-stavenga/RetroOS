@@ -241,10 +241,11 @@ impl<A: crate::Core> WindowsProcess<A> {
                 if src != 0 { *dst = src; }
             }
             dos.pc.vga.resume_vram(machine);
-            machine.set_user_trap_config(crate::kernel::dos::dos_trap_config());
-            crate::kernel::dos::planar::install(machine, &dos.pc.vga, &dos.runtime);
+            let _ = machine.swap_user_trap_config(crate::kernel::dos::dos_trap_config());
+            crate::kernel::dos::planar::install(machine, &dos.pc.vga, &mut dos.runtime);
+            dos.runtime.publish(machine);
         } else {
-            machine.set_user_trap_config(arch_abi::UserTrapConfig::default());
+            let _ = machine.swap_user_trap_config(arch_abi::UserTrapConfig::default());
         }
     }
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs) {
@@ -1246,7 +1247,7 @@ fn exec_pe_common<A: crate::Core>(
         .max(if with_dos { 256 * 1024 } else { 64 * 1024 })
         .next_multiple_of(4096);
     let stack_base = STACK_TOP.checked_sub(stack_size).ok_or(8)?;
-    crate::kernel::memory::fresh(machine, stack_base as usize / 4096, stack_size as usize / 4096);
+    crate::kernel::memory::reset(machine, stack_base as usize / 4096, stack_size as usize / 4096);
     crate::kernel::memory::protect(
         machine,
         stack_base as usize / 4096,
@@ -1403,7 +1404,7 @@ fn exec_pe_common<A: crate::Core>(
         d.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
         for i in 0..state.ldt.len() { d.ldt_alloc[i / 32] |= 1 << (i % 32); }
         d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
-        crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
+        crate::kernel::dos::publish_dfs_to_dll(machine, &d.dfs);
     }
     ACTIVE_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut process = WindowsProcess { state, dos };

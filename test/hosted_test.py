@@ -27,9 +27,24 @@ import argparse
 import os
 import subprocess
 import sys
+import json
+import shutil
+import tarfile
+import tempfile
 import time
 
-HOST_BIN = "bazel-bin/kernel/retroos-host"
+from artifacts import artifact_path
+
+HOST_LABELS = ("//kernel:retroos-host", "//kernel:retroos-host-kvm")
+
+
+def declared_host_bin():
+    """The one hosted binary the Bazel test target declared."""
+    declared = json.loads(os.environ["RETROOS_TEST_ARTIFACTS"])
+    hosts = [label for label in HOST_LABELS if label in declared]
+    if len(hosts) != 1:
+        sys.exit(f"hosted_test: declare exactly one of {HOST_LABELS} on the test target")
+    return str(artifact_path(hosts[0]))
 
 # Named key tokens for the --keys script (semicolon-separated). Anything not a
 # token is sent as its literal bytes.
@@ -71,8 +86,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cmd", help="DOS program to launch headless (else boots to DN)")
     ap.add_argument("--cwd", help="working directory on the guest disk")
-    ap.add_argument("--directory", default="build/hosted-root",
-                    help="host directory to mount as root")
+    ap.add_argument("--directory",
+                    help="host directory to mount as root (instead of --root/--file)")
+    ap.add_argument("--root", action="append", default=[],
+                    help="declared tar artifact unpacked into a private root (repeatable)")
+    ap.add_argument("--file", action="append", default=[],
+                    help="LABEL=PATH: copy a declared artifact into the private root (repeatable)")
+    ap.add_argument("--until-exit", action="store_true",
+                    help="the program ends the run itself; wait for the host to exit")
     ap.add_argument("--host-c-root", help="host directory to expose as DOS C: when using a shared root")
     ap.add_argument("--keys", default="",
                     help="comma-separated key script, e.g. 'DOWN,wait:1,ENTER'")
@@ -90,23 +111,43 @@ def main():
     ap.add_argument("--forbid-log", action="append",
                     default=["KERNEL PANIC", "panicked at"],
                     help="substring that must NOT appear in the log (repeatable)")
-    ap.add_argument("--host-bin", default=os.environ.get("RETRO_HOST_BIN", HOST_BIN),
-                    help="hosted binary to drive (or env RETRO_HOST_BIN); e.g. "
-                         "bazel-bin/kernel/retroos-host-kvm for the KVM engine")
+    ap.add_argument("--host-bin",
+                    help="hosted binary to drive (default: the one the Bazel target declares)")
     args = ap.parse_args()
+    if "RETROOS_TEST_ARTIFACTS" not in os.environ:
+        sys.exit("hosted_test: run through Bazel (bazelisk test //tests:<target>), "
+                 "which builds and declares every input")
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.chdir(root)
-    host_bin = args.host_bin
+    host_bin = args.host_bin or declared_host_bin()
     if not os.path.exists(host_bin):
-        sys.exit(f"hosted_test: {host_bin} not built — "
+        sys.exit(f"hosted_test: {host_bin} missing — "
                  "declare the hosted binary on the Bazel test target")
 
-    shot = args.screenshot or "/tmp/retroos-hosted-shot.txt"
-    # A stale screenshot from a previous run must never satisfy --expect-screen
-    # (it once masked a binary that crashed on startup).
-    if os.path.exists(shot):
-        os.unlink(shot)
+    private = tempfile.mkdtemp(prefix="hosted-")
+    if args.directory is None:
+        if not (args.root or args.file):
+            sys.exit("hosted_test: give --directory, or --root/--file artifacts")
+        args.directory = os.path.join(private, "root")
+        os.mkdir(args.directory)
+        for label in args.root:
+            with tarfile.open(artifact_path(label)) as tar:
+                tar.extractall(args.directory, filter="tar")
+        for spec in args.file:
+            label, dest = spec.split("=", 1)
+            target = os.path.join(args.directory, dest)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(artifact_path(label), target)
+        # Artifacts are read-only; the guest writes its root (configs, saves).
+        for parent, dirs, files in os.walk(args.directory):
+            for name in dirs + files:
+                path = os.path.join(parent, name)
+                if not os.path.islink(path):
+                    os.chmod(path, os.lstat(path).st_mode | 0o200)
+    # A fresh private path: a screenshot from another run can never satisfy
+    # --expect-screen (a stale one once masked a binary that crashed on startup).
+    shot = args.screenshot or os.path.join(private, "shot.txt")
     cmdline = [host_bin, "--screenshot", shot]
     if args.cmd:
         cmdline += ["--cmd", args.cmd]
@@ -120,8 +161,15 @@ def main():
                             stderr=subprocess.PIPE)
     deadline = time.time() + args.timeout
     try:
-        time.sleep(min(args.settle, args.timeout))
-        for kind, val in parse_keys(args.keys):
+        if args.until_exit:
+            # The program shuts the host down itself: a clean exit is the pass path.
+            try:
+                proc.wait(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            time.sleep(min(args.settle, args.timeout))
+        for kind, val in ([] if args.until_exit else parse_keys(args.keys)):
             if time.time() > deadline:
                 break
             if kind == "wait":
@@ -135,7 +183,7 @@ def main():
                 time.sleep(0.15)  # let the guest service the keystroke
         # Let the screenshot watcher (1 Hz) capture the settled screen.
         remaining = max(0.0, deadline - time.time())
-        time.sleep(min(1.5, remaining))
+        time.sleep(0 if args.until_exit else min(1.5, remaining))
     finally:
         # The host binary runs until we stop it; if it is already gone, it
         # crashed or aborted — that is a failure in itself, never a pass.
@@ -153,7 +201,12 @@ def main():
             screen = f.read()
 
     fails = []
-    if died_early is not None:
+    if args.until_exit:
+        if died_early is None:
+            fails.append(f"host binary still running after {args.timeout}s")
+        elif died_early != 0:
+            fails.append(f"host binary exited with code {died_early}")
+    elif died_early is not None:
         fails.append(f"host binary exited early (code {died_early})")
     for s in args.forbid_log:
         if s in log:

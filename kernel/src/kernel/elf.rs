@@ -77,7 +77,7 @@ pub(crate) fn load_elf_source<A: crate::Core>(machine: &mut A, elf_data: &[u8], 
     let sample = crate::kernel::event_profile::file_io_start();
     let mut allocated = 0;
     for (start, end) in ranges {
-        crate::kernel::memory::fresh(machine, start, end - start);
+        crate::kernel::memory::reset(machine, start, end - start);
         allocated += (end - start) * PAGE_SIZE;
     }
     crate::kernel::event_profile::file_io_finish(6, allocated, sample);

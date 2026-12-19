@@ -53,3 +53,29 @@ def integration_test(name, tags = [], **kwargs):
     # compilers/emulators. Bazel schedules these after builds and serially.
     execution_tags = tags if "unit" in tags else tags + ["exclusive"]
     _integration_test(name = name, tags = execution_tags, **defaults)
+
+_ROOTS = ["//:root_module_base_tar", "//:root_module_showcase_tar"]
+
+def hosted_test(name, args, roots = _ROOTS, files = {}, tags = []):
+    """One hosted DOS case, generated for both engines (`name`, `name_kvm`).
+
+    Every input is declared: the host binary, the root tars (which carry
+    DOS.DLL and COMMAND.COM) and any extra guest file, so Bazel rebuilds them
+    and a run can never see stale artifacts. `files` maps a single-output
+    label to its path inside the guest root.
+    """
+    command = ["python3", "test/hosted_test.py"]
+    command += ["--root=" + r for r in roots]
+    command += ["--file=%s=%s" % (label, path) for label, path in files.items()]
+    for suffix, host, extra in [
+        ("", "//kernel:retroos-host", []),
+        ("_kvm", "//kernel:retroos-host-kvm", ["requires-kvm", "no-sandbox", "no-cache"]),
+    ]:
+        integration_test(
+            name = name + suffix,
+            command = command + args,
+            sources = ["//:integration_sources"],
+            host = [host],
+            metal = roots + list(files.keys()),
+            tags = tags + extra,
+        )

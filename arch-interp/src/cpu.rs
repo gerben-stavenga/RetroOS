@@ -19,7 +19,7 @@ use arch_abi::eflags;
 use crate::sysdesc::{
     ensure_sys_window, if_to_vif, sys_phys, sys_ptr, vif_to_if, ensure_tables, GDT_ADDR, GDT_BYTES,
     KERNEL_CS, KERNEL_DS, LDT_ADDR, LDT_SEL, RING0_SP_TOP, SYS_BASE,
-    SYS_SIZE, TRAMP_ADDR,
+    SYS_SIZE, TRAMP_ADDR, TSS_ADDR, TSS_SEL,
 };
 use crate::vcpu;
 use arch_abi::{KernelEvent, Regs, UserMode};
@@ -103,9 +103,9 @@ pub(crate) fn set_user_pf_handler(cfg: Option<(u32, u32, u32, u32, u32, u32)>) {
     USER_PF_HANDLER.with(|c| c.set(cfg));
 }
 
-pub(crate) fn set_user_trap_config(cfg: arch_abi::UserTrapConfig) {
-    USER_TRAP_CONFIG.with(|c| c.set(cfg));
+pub(crate) fn swap_user_trap_config(cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
     crate::desc::set_landing_base(cfg.softint_base);
+    USER_TRAP_CONFIG.with(|c| c.replace(cfg))
 }
 
 fn write_guest_bytes_32(va: u32, bytes: &[u8]) -> bool {
@@ -890,6 +890,10 @@ fn run_trampoline(uc: &mut Unicorn<'static, Ctx>, frame: &[u32], pre_segs: Optio
     let ldt_limit = ensure_tables();
     set_mmr(uc, RegisterX86::GDTR, 0, sys_phys(GDT_ADDR), (GDT_BYTES - 1) as u32, 0);
     set_mmr(uc, RegisterX86::LDTR, LDT_SEL, sys_phys(LDT_ADDR), ldt_limit, 0x8200);
+    // The CPU checks IN/OUT against this TSS's I/O bitmap, as on hardware.
+    // Its offset lies past the 0x1FF limit: every port is denied and traps #GP.
+    unsafe { core::ptr::copy_nonoverlapping(0x200u16.to_le_bytes().as_ptr(), sys_ptr(TSS_ADDR + 0x66), 2) };
+    set_mmr(uc, RegisterX86::TR, TSS_SEL, sys_phys(TSS_ADDR), 0x1FF, 0x8B00);
 
     // 3. PE on (PG still off): load flat ring-0 CS, and the client data segments
     //    for PM (DPL-3 loads fine at CPL 0; they survive the iret).
@@ -925,6 +929,7 @@ fn run_trampoline(uc: &mut Unicorn<'static, Ctx>, frame: &[u32], pre_segs: Optio
     w(uc, RegisterX86::CR0, (((cr0 | 0x8000_0001) | 0x10) | 0x2) & !0x4);
     set_mmr(uc, RegisterX86::GDTR, 0, GDT_ADDR, (GDT_BYTES - 1) as u32, 0);
     set_mmr(uc, RegisterX86::LDTR, LDT_SEL, LDT_ADDR, ldt_limit, 0x8200);
+    set_mmr(uc, RegisterX86::TR, TSS_SEL, TSS_ADDR, 0x1FF, 0x8B00);
     TRAMP_ADDR
 }
 
@@ -978,11 +983,12 @@ fn user_exception(regs: &mut Regs, vector: u8, detail: u32) -> Option<KernelEven
         regs.err_code = u64::from(detail);
         return Some(KernelEvent::Exception(vector));
     }
-    let frame = arch_abi::TrapFrame32::from_regs(regs, vector, detail, regs.cr2 as u32);
+    regs.int_num = u64::from(vector);
+    regs.err_code = u64::from(detail);
     let frame_va = stack_page
         .wrapping_add(4096)
-        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
-    if !write_guest_bytes_32(frame_va, &frame.to_bytes()) {
+        .wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
+    if !write_guest_bytes_32(frame_va, regs.as_bytes()) {
         regs.int_num = u64::from(vector);
         regs.err_code = u64::from(detail);
         return Some(KernelEvent::Exception(vector));
@@ -1279,7 +1285,7 @@ mod execution_tests {
         // INT 31h, landing table at 0x9000 with ud2 at slot 0x31 (0x9000 + 0x31 * 8).
         machine.copy_to(0x8000, &[0xcd, 0x31], crate::test_memory::input(5));
         machine.copy_to(0x9000 + 0x31 * 8, &[0x0f, 0x0b], crate::test_memory::input(5));
-        machine.set_user_trap_config(UserTrapConfig {
+        let _ = machine.swap_user_trap_config(UserTrapConfig {
             softint_base: Some(0x9000),
             ..Default::default()
         });
@@ -1302,7 +1308,7 @@ mod execution_tests {
         assert_eq!((word(0), word(4)), (0x8002, 0x0f));
         // The flags the CPU ran with: virtual IF in the IF slot, IOPL pinned to 1.
         assert_eq!(word(8) & (eflags::IF_FLAG | eflags::IOPL_MASK), eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT));
-        machine.set_user_trap_config(UserTrapConfig::default());
+        let _ = machine.swap_user_trap_config(UserTrapConfig::default());
     }
 
     static INPUT: std::sync::Mutex<std::vec::Vec<(lib::Irq, u64)>> = std::sync::Mutex::new(std::vec::Vec::new());

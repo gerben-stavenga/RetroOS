@@ -26,7 +26,7 @@ fn user_pf_cfg(range_start: u32, range_end: u32) -> (u32, u32, u32, u32, u32, u3
 pub fn install<A: crate::Core>(
     machine: &mut A,
     video: &crate::kernel::bios_display::DosVideo,
-    runtime: &super::DosRuntime,
+    runtime: &mut super::DosRuntime,
 ) {
     runtime.set_native_vga(video.is_native());
     // The physical display's owner keeps its registers on its own page,

@@ -75,6 +75,17 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         Privilege::Arch => unreachable!(),
     }
 
+    // Publish the vCPU word before the reserve check: the store may privatize
+    // its page from the fault reserve, and the guest must not run on a reserve
+    // below `FAULT_PAGES`. A store left undone for lack of pages is repeated on
+    // the next entry, which the check below forces through the kernel.
+    let hardware_vif = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0 && crate::cpu::vme_enabled(&ctx.hw);
+    let guest_flags = crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif);
+    if guest_flags.is_some() && !hardware_vif {
+        if let Some(va) = ctx.state.user_trap_config.vcpu_va {
+            store_user_vcpu_in(ctx, va, regs.frame.rflags as u32 & VCPU_BITS);
+        }
+    }
     if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs)
         == Privilege::Guest
         && !ctx.state.supply.core.can_fault()
@@ -84,11 +95,6 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     let to_64 = toggle_mode_if_needed(ctx, regs, wide);
     let hardware_vif = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0 && crate::cpu::vme_enabled(&ctx.hw);
     if let Some(flags) = crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif) {
-        if !hardware_vif {
-            if let Some(va) = ctx.state.user_trap_config.vcpu_va {
-                store_user_vcpu_in(ctx, va, regs.frame.rflags as u32 & VCPU_BITS);
-            }
-        }
         regs.frame.rflags = flags;
     }
     if from == Privilege::Guest {
@@ -224,9 +230,12 @@ fn reflect_or_escalate_exception<H: Hardware<Slot = E>, E: paging::Entry>(
             Outcome::Resume
         }
         trap::ExceptionReflectionPlan::Reflect32 { entry_eip, frame_va } => {
-            let frame = arch_abi::TrapFrame32::from_regs(regs, vector, error_code, cr2 as u32);
-            if !write_user_bytes(ctx, u64::from(frame_va), &frame.to_bytes()) {
-                return escalate(regs);
+            regs.int_num = u64::from(vector);
+            regs.err_code = u64::from(error_code);
+            regs.cr2 = cr2;
+            let bytes = H::regs_bytes(regs);
+            if !write_user_bytes(ctx, u64::from(frame_va), bytes) {
+                return Outcome::ReturnToKernel(KE::Exception(vector));
             }
             trap::apply_reflect_exception32(regs, entry_eip, frame_va, vector);
             Outcome::Resume

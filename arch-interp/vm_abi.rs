@@ -98,7 +98,6 @@ impl Exchange {
         use arch_abi::mapping::Edit;
         let (kind, access, executable) = match edit {
             Edit::ReserveZero { access, executable } => (0, access as u64, executable),
-            Edit::CommitZero => (1, 0, false),
             Edit::Protect { access, executable } => (2, access as u64, executable),
             Edit::Discard => (3, 0, false),
         };
@@ -114,7 +113,6 @@ impl Exchange {
         let executable = self.args[4] != 0;
         match self.args[2] {
             0 => Edit::ReserveZero { access, executable },
-            1 => Edit::CommitZero,
             2 => Edit::Protect { access, executable },
             3 => Edit::Discard,
             _ => panic!("invalid mapping edit"),

@@ -615,7 +615,7 @@ pub fn dispatch<A: crate::Core>(
                     {
                         ENOMEM
                     } else {
-                        crate::kernel::memory::fresh(machine, addr / 4096, pages);
+                        crate::kernel::memory::reset(machine, addr / 4096, pages);
                         addr as i32
                     }
                 }

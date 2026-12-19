@@ -104,7 +104,6 @@ pub enum Protection { None, ReadOnly, ReadWrite }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
     ReserveZero { access: Protection, executable: bool },
-    CommitZero,
     Protect { access: Protection, executable: bool },
     Discard,
 }

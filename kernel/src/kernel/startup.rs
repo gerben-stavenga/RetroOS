@@ -3273,14 +3273,14 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// so hangs that look like "timer stopped" usually show up as a stuck in-
 /// service bit (a higher-priority pending line is blocked by it) or a
 /// requested-but-masked line.
-fn dump_virtual_hw<A: crate::Core>(_machine: &mut A, dos: &thread::DosState<A>) {
+fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
     crate::compact_dbg_println!(
         "[DBG] irq_lines irr={:#06x} next_timer_ns={} irq_pending={} event_deferred={} mouse_ready={} mouse_inflight={} mouse_q={}",
         dos.pc.irq_lines.irr_mask(),
         dos.pc.next_timer_ns,
         dos.pc.irq_pending as u8,
         dos.pc.event_deferred as u8,
-        dos.runtime.mouse_cb_ready() as u8,
+        crate::kernel::dos::DosRuntime::mouse_cb_ready(machine) as u8,
         dos.pc.mouse.cb_in_flight as u8,
         dos.pc.has_mouse() as u8,
     );

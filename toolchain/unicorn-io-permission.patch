@@ -1,0 +1,18 @@
+RetroOS: check IN/OUT permission like the hardware does.
+
+Unicorn stubs out QEMU's I/O permission check, so a ring-3 IN/OUT with
+CPL > IOPL (or in VM86) runs instead of raising #GP(0) on the instruction.
+The guest's TSS I/O bitmap decides, exactly as on a real CPU.
+
+--- a/qemu/target/i386/translate.c
++++ b/qemu/target/i386/translate.c
+@@ -745,9 +745,6 @@
+ static void gen_check_io(DisasContext *s, MemOp ot, target_ulong cur_eip,
+                          uint32_t svm_flags)
+ {
+-    // Unicorn: allow all I/O instructions
+-    return;
+-
+     TCGContext *tcg_ctx = s->uc->tcg_ctx;
+     target_ulong next_eip;
+ 

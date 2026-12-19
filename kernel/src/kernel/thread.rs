@@ -615,6 +615,7 @@ impl<A: crate::Core> Personality<A> {
         let blocked = kt.state == ThreadState::Blocked;
         match self {
             Self::Dos(dos) => {
+                dos.runtime.publish(machine);
                 if !blocked {
                     crate::kernel::dos::raise_pending(machine, dos, regs);
                 }

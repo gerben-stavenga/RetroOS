@@ -97,7 +97,7 @@ fn kvm_engine_proofs() {
     let stack_page = 0x6000;
     mem.copy_to(handler, &[0x0F, 0x0B], test_memory::input(5));
     mem.copy_to(stack_page, &[0], test_memory::input(5));
-    mem.set_user_trap_config(arch_abi::UserTrapConfig {
+    let _ = mem.swap_user_trap_config(arch_abi::UserTrapConfig {
         handler32: Some((handler as u32, stack_page as u32)),
         ..Default::default()
     });
@@ -105,13 +105,12 @@ fn kvm_engine_proofs() {
     assert!(matches!(run_to_event(), KernelEvent::Exception(6)));
     let nested = regs();
     assert_eq!(nested.frame.rip, handler);
-    assert_eq!(nested.frame.rsp, stack_page + 4096 - u64::from(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE));
-    let mut raw = [0; arch_abi::trap_config::TRAP_FRAME32_BYTES];
-    assert_eq!(mem.copy_from(nested.frame.rsp, &mut raw, PageInput::new()).0, Some(()));
-    let saved = arch_abi::TrapFrame32::from_bytes(&raw);
-    assert_eq!((saved.vector, saved.eip, saved.esp), (13, 0x7C03, 0x7000));
-    assert_ne!(saved.eflags & eflags::VM_FLAG, 0);
-    mem.set_user_trap_config(Default::default());
+    assert_eq!(nested.frame.rsp, stack_page + 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE);
+    let mut saved = Regs::empty();
+    assert_eq!(mem.copy_from(nested.frame.rsp, saved.as_bytes_mut(), PageInput::new()).0, Some(()));
+    assert_eq!((saved.int_num, saved.frame.rip, saved.frame.rsp), (13, 0x7C03, 0x7000));
+    assert_ne!(saved.frame.rflags & u64::from(eflags::VM_FLAG), 0);
+    let _ = mem.swap_user_trap_config(Default::default());
 
     // Absolute one-shot alarms must preempt guest-only computation. An
     // interruption is supplied by the host timer, not a deadline pre-check.

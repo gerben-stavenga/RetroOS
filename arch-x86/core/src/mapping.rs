@@ -6,7 +6,7 @@ use crate::core_state::Core;
 use crate::hardware::Hardware;
 use crate::live_paging::{self as paging, Entry};
 use crate::mapping_core::{
-    self, decode_pte_raw, encode_pte_raw, read_low_page_core, validate_range_core,
+    self, decode_pte_raw, encode_pte_raw, read_low_page_core,
 };
 use arch_abi::page_entry::{PageEntry, PhysicalFrame};
 use arch_abi::{MappingError, MappingFailure, UserPage};
@@ -79,27 +79,15 @@ pub(crate) fn replace_mappings<H: Hardware<Slot = E>, E: Entry>(
     incoming: &[arch_abi::mapping::Install<'_>],
 ) -> Result<(), MappingFailure> {
     let _paging = ctx.hw.lock();
-    let count = incoming.len();
-    let result = match validate_range_core(base_page, count) {
-        Err(failure) => Err(failure),
-        Ok(()) => {
-            let mut result = Ok(());
-            let mut completed = 0usize;
-            let mut failed = false;
-            while !failed && completed < count {
-                let Ok(page) = base_page.offset(completed) else {
-                    panic!("validated page offset out of range");
-                };
-                if let Err(error) = ctx.replace(page, incoming[completed].entry()) {
-                    result = Err(MappingFailure { completed, error });
-                    failed = true;
-                } else {
-                    completed += 1;
-                }
-            }
-            result
+    arch_abi::backend::assert_user_range(base_page, incoming.len());
+    let mut result = Ok(());
+    for (completed, install) in incoming.iter().enumerate() {
+        let Ok(page) = base_page.offset(completed) else { unreachable!() };
+        if let Err(error) = ctx.replace(page, install.entry()) {
+            result = Err(MappingFailure { completed, error });
+            break;
         }
-    };
+    }
     // Invalidate successful prefixes even when a later replacement failed.
     paging::flush_tlb_for(ctx);
     result
@@ -183,10 +171,28 @@ pub(crate) fn store_user_vcpu_in<H: Hardware<Slot = E>, E: Entry>(
         return;
     }
     let _guard = ctx.hw.lock();
-    let Ok(base) = resolve_user_page_in(ctx, page, true) else {
-        return;
-    };
-    ctx.hw.store::<u32>(base + (va as usize & 4095), value);
+    let _ = as_guest_fault(ctx, |ctx| {
+        let base = resolve_user_page_in(ctx, page, true)?;
+        ctx.hw.store::<u32>(base + (va as usize & 4095), value);
+        Ok(())
+    });
+}
+
+/// Run a ring-0 write made on the guest's behalf (a trap frame, the vCPU
+/// word) as one guest `#PF`: the pages it privatizes are charged to the
+/// guest's fault reserve (at least `FAULT_PAGES`, which covers a write
+/// across two pages), never to the kernel's input batch.
+fn as_guest_fault<H: Hardware<Slot = E>, E: Entry, T>(
+    ctx: &mut Core<H>,
+    write: impl FnOnce(&mut Core<H>) -> Result<T, MappingError>,
+) -> Result<T, MappingError> {
+    if !ctx.state.supply.core.can_fault() {
+        return Err(MappingError::NeedPages);
+    }
+    ctx.state.supply.core.fault_enter();
+    let result = write(ctx);
+    ctx.state.supply.core.fault_exit();
+    result
 }
 
 /// Avoid flushing the TLB when a low context page is already writable.
@@ -239,23 +245,22 @@ pub(crate) fn write_user_bytes<H: Hardware<Slot = E>, E: Entry>(
         return true;
     }
     let _guard = ctx.hw.lock();
-    while !bytes.is_empty() {
-        let Ok(page) = UserPage::new(va & !4095) else {
-            return false;
-        };
-        let Ok(base) = resolve_user_page_in(ctx, page, true) else {
-            return false;
-        };
-        let offset = va as usize & 4095;
-        let count = (4096 - offset).min(bytes.len());
-        ctx.hw.write_bytes(base + offset, &bytes[..count]);
-        if va >= crate::high_paging::START {
-            paging::clear_high_user_alias_in(&mut ctx.hw);
+    as_guest_fault(ctx, |ctx| {
+        while !bytes.is_empty() {
+            let page = UserPage::new(va & !4095)?;
+            let base = resolve_user_page_in(ctx, page, true)?;
+            let offset = va as usize & 4095;
+            let count = (4096 - offset).min(bytes.len());
+            ctx.hw.write_bytes(base + offset, &bytes[..count]);
+            if va >= crate::high_paging::START {
+                paging::clear_high_user_alias_in(&mut ctx.hw);
+            }
+            bytes = &bytes[count..];
+            va += count as u64;
         }
-        bytes = &bytes[count..];
-        va += count as u64;
-    }
-    true
+        Ok(())
+    })
+    .is_ok()
 }
 
 /// Make low `page` privately writable with the page-fault resolver

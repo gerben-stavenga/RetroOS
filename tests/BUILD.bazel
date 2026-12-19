@@ -1,7 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@test_pip//:requirements.bzl", "requirement")
 load("//toolchain:host_transition.bzl", "host_platform_test")
-load(":integration_test.bzl", "integration_test")
+load(":integration_test.bzl", "hosted_test", "integration_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -186,15 +186,6 @@ integration_test(
     tags = ["dos"],
 )
 
-integration_test(
-    name = "hosted_games",
-    command = ["bash", "test/hosted_games.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host"],
-    metal = ["//:root_module_base_tar", "//:root_module_showcase_tar"],
-    env = {"ENGINE": "tcg"},
-    tags = ["dos"],
-)
 
 integration_test(
     name = "tsr_session",
@@ -259,15 +250,6 @@ integration_test(
     tags = ["dos"],
 )
 
-integration_test(
-    name = "xms",
-    command = ["bash", "test/xms.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host"],
-    metal = ["//test/dos/xmsprobe:xmsprobe_com"],
-    env = {"ENGINE": "tcg"},
-    tags = ["dos"],
-)
 
 integration_test(
     name = "ems",
@@ -279,15 +261,6 @@ integration_test(
     tags = ["dos"],
 )
 
-integration_test(
-    name = "dpmi_vif",
-    command = ["bash", "test/dpmi_vif.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host"],
-    metal = ["//test/dos/vifiret:vifiret_com"],
-    env = {"ENGINE": "tcg"},
-    tags = ["dos"],
-)
 
 # OS/2 is currently disabled.
 # integration_test(
@@ -365,15 +338,6 @@ integration_test(
     tags = ["dos", "manual", "external"],
 )
 
-integration_test(
-    name = "hosted_games_kvm",
-    command = ["bash", "test/hosted_games.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host-kvm"],
-    metal = ["//:root_module_base_tar", "//:root_module_showcase_tar"],
-    env = {"ENGINE": "kvm"},
-    tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
-)
 
 integration_test(
     name = "dos_cpu_pacing",
@@ -464,15 +428,6 @@ integration_test(
     tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
 )
 
-integration_test(
-    name = "xms_kvm",
-    command = ["bash", "test/xms.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host-kvm"],
-    metal = ["//test/dos/xmsprobe:xmsprobe_com"],
-    env = {"ENGINE": "kvm"},
-    tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
-)
 
 integration_test(
     name = "ems_kvm",
@@ -484,15 +439,6 @@ integration_test(
     tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
 )
 
-integration_test(
-    name = "dpmi_vif_kvm",
-    command = ["bash", "test/dpmi_vif.sh"],
-    sources = ["//:integration_sources"],
-    host = ["//kernel:retroos-host-kvm"],
-    metal = ["//test/dos/vifiret:vifiret_com"],
-    env = {"ENGINE": "kvm"},
-    tags = ["dos", "requires-kvm", "no-sandbox", "no-cache"],
-)
 
 # OS/2 is currently disabled.
 # integration_test(
@@ -2187,4 +2133,150 @@ integration_test(
     sources = ["//:integration_sources"],
     metal = ["//:boot_disk"],
     tags = ["manual", "no-cache", "no-sandbox", "regression", "requires-qemu-kvm"],
+)
+
+# Hosted DOS cases: one target per case and engine (hosted_test in
+# integration_test.bzl). Each declares every input it runs.
+
+# DN (Dos Navigator) boots into its text-mode file manager: the event loop ran
+# (no boot panic) and the panel painted. Direct Enter-on-file launch is
+# covered separately by test/dos_dn_enter.py.
+hosted_test(
+    name = "hosted_dn_boot",
+    args = [
+        "--settle=5",
+        "--timeout=20",
+        "--expect-log=event_loop entered",
+        "--expect-screen=free bytes on drive",
+    ],
+    tags = ["dos"],
+)
+
+# DIGGER: 16-bit real-mode game, launched headless with driven keystrokes.
+hosted_test(
+    name = "hosted_digger",
+    args = [
+        "--cmd=GAMES/DIGGER/DIGGER.EXE",
+        "--keys=wait:3,SPACE,wait:1,RIGHT,RIGHT,ENTER",
+        "--settle=2",
+        "--timeout=25",
+    ],
+    tags = ["dos"],
+)
+
+# DOOM shareware: progress beyond timer initialization. A lost IRQ0 EOI used
+# to leave it spinning there without a kernel panic.
+hosted_test(
+    name = "hosted_doom",
+    args = [
+        "--cmd=GAMES/DOOMS/DOOM.EXE",
+        "--settle=12",
+        "--timeout=35",
+        "--expect-log=ST_Init: Init status bar.",
+    ],
+    tags = ["dos"],
+)
+
+# DN's child-execution path, as well as the direct boot path.
+hosted_test(
+    name = "hosted_dn_launches_doom",
+    args = [
+        "--settle=6",
+        "--timeout=35",
+        "--keys=cd c:\\games\\dooms,ENTER,wait:2,doom.exe,ENTER,wait:15",
+        "--expect-log=ST_Init: Init status bar.",
+    ],
+    tags = ["dos"],
+)
+
+# Substitute-BIOS VBE: controller/mode records, packed and direct-colour mode
+# metadata, bank switching with retained VRAM, palette data, LFB address.
+hosted_test(
+    name = "hosted_vbe",
+    args = [
+        "--cmd=TESTS/SVGAPROBE.COM",
+        "--settle=2",
+        "--timeout=25",
+    ] + ["--expect-log=VBE-%s-OK" % m for m in ["INFO", "MODES", "LFB", "BANK", "WIN", "PAL", "DAC", "ALL"]],
+    tags = ["dos"],
+)
+
+# Emulated-SB single-cycle completion protocol (test/dos/sbproto): DSP
+# write-status busy flicker, 8237 status TC bit, post-terminal count
+# underflow. Each regressed at least once (PoP end-door hang).
+hosted_test(
+    name = "hosted_sb_completion",
+    args = [
+        "--cmd=TESTS/SBTEST.COM",
+        "--settle=3",
+        "--timeout=30",
+    ] + ["--expect-log=%s-OK" % m for m in ["BUSY", "EDGE", "TC"]],
+    tags = ["dos"],
+)
+
+# SB discovery/init conformance (test/dos/sbproto/sbdisc.asm): everything a
+# game does before it plays a sample. Sustained completion IRQs need an audio
+# sink to pace DMA, which hosted lacks; those run on 86Box and QEMU.
+hosted_test(
+    name = "hosted_sb_discovery",
+    args = [
+        "--cmd=TESTS/SBDISC.COM",
+        "--settle=3",
+        "--timeout=40",
+    ] + ["--expect-log=%s-OK" % m for m in ["RST", "MIXRST", "MIXVOL", "IRQSTAT", "E4E8", "TRIG", "ACK8", "AUTOINIT"]],
+    tags = ["dos"],
+)
+
+# Emulated GUS (GF1, test/dos/gusproto): DRAM, registers, timer IRQ, DMA
+# upload, audible voice.
+hosted_test(
+    name = "hosted_gus",
+    args = [
+        "--cmd=TESTS/GUSTEST.EXE",
+        "--settle=3",
+        "--timeout=45",
+    ] + ["--expect-log=%s-OK" % m for m in ["GDRAM", "GREG", "GTIMER", "GDMA", "GVOICE"]],
+    tags = ["dos"],
+)
+
+# PC speaker (test/dos/spkproto): PIT channel 2 OUT at port 61h bit 5, plus
+# the tone sequence running to completion.
+hosted_test(
+    name = "hosted_speaker",
+    args = [
+        "--cmd=TESTS/SPKTEST.COM",
+        "--settle=3",
+        "--timeout=30",
+        "--expect-log=OUT-OK",
+        "--expect-log=TONES-DONE",
+    ],
+    tags = ["dos"],
+)
+
+# XMS 3.0 allocation, move, lock, extended and UMB services.
+hosted_test(
+    name = "xms",
+    args = [
+        "--cmd=TESTS/XMSPROBE.COM",
+        "--until-exit",
+        "--timeout=30",
+        "--expect-log=XMSPROBE PASS",
+    ],
+    files = {"//test/dos/xmsprobe:xmsprobe_com": "TESTS/XMSPROBE.COM"},
+    roots = [],
+    tags = ["dos"],
+)
+
+# Ring-3 DPMI IRETD must not load VIF (SDM RETURN-TO-SAME-PRIVILEGE-LEVEL).
+hosted_test(
+    name = "dpmi_vif",
+    args = [
+        "--cmd=TESTS/VIFIRET.COM",
+        "--until-exit",
+        "--timeout=30",
+        "--expect-log=VIFIRET PASS",
+    ],
+    files = {"//test/dos/vifiret:vifiret_com": "TESTS/VIFIRET.COM"},
+    roots = [],
+    tags = ["dos"],
 )

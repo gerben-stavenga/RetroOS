@@ -305,7 +305,7 @@ impl LinuxState {
         let softint_base = (desc & (1 << 47) != 0).then(|| {
             (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
         });
-        machine.set_user_trap_config(arch_abi::UserTrapConfig {
+        let _ = machine.swap_user_trap_config(arch_abi::UserTrapConfig {
             softint_base,
             ..Default::default()
         });
@@ -3623,7 +3623,7 @@ fn sys_mremap<A: crate::Core>(machine: &mut A, linux: &mut LinuxState, a: &Args)
     let Some(base) = file_mapping::allocate_below(linux.mmap_cursor, linux.heap_end, alloc_size, &linux.occupied_ranges)
         else { return SyscallResult::val(-ENOMEM) };
     linux.mmap_cursor = base;
-    crate::kernel::memory::fresh(machine, base / 4096, alloc_size / 4096);
+    crate::kernel::memory::reset(machine, base / 4096, alloc_size / 4096);
     if linux.anonymous_mappings.contains(old_addr, old_addr.saturating_add(old_len)) {
         linux.anonymous_mappings.add(base, base + alloc_size);
     }

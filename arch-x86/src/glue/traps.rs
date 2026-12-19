@@ -63,7 +63,7 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
                 Request::Fork(E::saved(&mut *root))
             }
             SET_USER_PF_HANDLER => Request::PfHandler(ptr.cast::<Option<crate::core_state::PfHandler>>().read()),
-            SET_USER_TRAP_CONFIG => Request::TrapConfig(ptr.cast::<arch_abi::UserTrapConfig>().read()),
+            SET_USER_TRAP_CONFIG => Request::TrapConfig(&mut *ptr.cast()),
             _ => Request::Registers,
         }
     }

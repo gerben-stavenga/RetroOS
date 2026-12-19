@@ -182,6 +182,7 @@ http_archive(
     patches = [
         "//toolchain:unicorn-no-double-fault.patch",
         "//toolchain:unicorn-io-boundary.patch",
+        "//toolchain:unicorn-io-permission.patch",
     ],
     patch_args = ["-p1"],
     build_file_content = """filegroup(

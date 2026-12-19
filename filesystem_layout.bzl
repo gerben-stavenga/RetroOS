@@ -84,16 +84,16 @@ DATA_FILES = {
     # _MIN_EXTRA_FILES below, not these.
     "//test/dos/modplay:modplay_exe":     "TESTS/MODPLAY.EXE",
     # SB single-cycle completion-protocol probes (busy flicker, status TC,
-    # count underflow) — hosted_games.sh asserts SBTEST prints TC-OK.
+    # count underflow) — //tests:hosted_sb_completion asserts SBTEST prints TC-OK.
     "//test/dos/sbproto:sbtest_com":      "TESTS/SBTEST.COM",
     "//test/dos/sbproto:sbdisc_com":      "TESTS/SBDISC.COM",
     "//test/dos/sbproto:sbirq_com":       "TESTS/SBIRQ.COM",
     "//test/dos/sbproto:sbdoor_com":      "TESTS/SBDOOR.COM",
-    # PC speaker probe — hosted_games.sh asserts SPKTEST prints OUT-OK (the
+    # PC speaker probe — //tests:hosted_speaker asserts SPKTEST prints OUT-OK (the
     # PIT ch2 OUT line at port 61h bit 5); its tone sequence is the fixture
     # the WAV-capture check measures.
     "//test/dos/spkproto:spktest_com":    "TESTS/SPKTEST.COM",
-    # GUS (GF1) emulation probe — hosted_games.sh asserts its G*-OK markers.
+    # GUS (GF1) emulation probe — //tests:hosted_gus asserts its G*-OK markers.
     "//test/dos/gusproto:gustest_exe":    "TESTS/GUSTEST.EXE",
     "//tools/dosrt:dosrt_exe":               "TESTS/DOSRT.EXE",
     "//tools/dosrt:rloader_bin":             "TESTS/RLOADER.BIN",

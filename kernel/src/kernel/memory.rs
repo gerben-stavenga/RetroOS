@@ -98,13 +98,48 @@ pub fn ensure_ipc<A: Core>(machine: &mut A) {
     if machine.user_page_mut(page, PageInput::new()).0.is_ok() {
         return;
     }
-    let ok = with_pages(machine, 3, |machine, pages| {
+    let private = |machine: &mut A| with_pages(machine, 3, |machine, pages| {
         let (res, unused) = machine.user_page_mut(page, pages);
         (res.is_ok(), unused)
     });
-    if !ok {
-        fresh(machine, (IPC_VA as usize) / arch_abi::PAGE_SIZE, 1);
+    if !private(machine) {
+        reset(machine, (IPC_VA as usize) / arch_abi::PAGE_SIZE, 1);
+        assert!(private(machine), "IPC page cannot be made private");
     }
+}
+
+/// Copy `out.len()` bytes from `address` in the current address space.
+pub fn read<A: Core>(machine: &mut A, address: u64, out: &mut [u8]) -> Result<(), arch_abi::MappingError> {
+    let mut done = 0;
+    while done < out.len() {
+        let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
+        let page = UserPage::new(at & !4095)?;
+        let offset = (at & 4095) as usize;
+        let n = (4096 - offset).min(out.len() - done);
+        let bytes = machine.user_page(page)?;
+        out[done..done + n].copy_from_slice(&bytes[offset..offset + n]);
+        done += n;
+    }
+    Ok(())
+}
+
+/// Copy `data` to `address` in the current address space, privatizing
+/// copy-on-write pages as needed.
+pub fn write<A: Core>(machine: &mut A, address: u64, data: &[u8]) -> Result<(), arch_abi::MappingError> {
+    let mut done = 0;
+    while done < data.len() {
+        let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
+        let page = UserPage::new(at & !4095)?;
+        let offset = (at & 4095) as usize;
+        let n = (4096 - offset).min(data.len() - done);
+        let chunk = &data[done..done + n];
+        with_pages(machine, 3, |machine, pages| {
+            let (bytes, unused) = machine.user_page_mut(page, pages);
+            (bytes.map(|bytes| bytes[offset..offset + n].copy_from_slice(chunk)), unused)
+        })?;
+        done += n;
+    }
+    Ok(())
 }
 
 /// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),
@@ -239,12 +274,6 @@ pub(crate) fn unmap<A: Core>(machine: &mut A, start: UserPage, count: usize)
         machine.fill_mappings(start, count, Install::ABSENT, pages))
 }
 
-/// Commit distinct zeroed RAM for the given range.
-pub fn fresh<A: Core>(machine: &mut A, vpage: usize, count: usize) {
-    if count == 0 { return; }
-    edit(machine, page(vpage), count, Edit::CommitZero).expect("commit anonymous RAM");
-}
-
 /// Change the permissions of backed pages in the range.
 pub fn protect<A: Core>(machine: &mut A, vpage: usize, count: usize, writable: bool, executable: bool) {
     if count == 0 { return; }
@@ -299,12 +328,12 @@ fn fill_with<A: Core>(machine: &mut A, mut start: UserPage, mut count: usize,
 /// contains the substitute BIOS ROM. BIOS installation populates its fonts.
 pub fn map_dos_memory<A: Core>(machine: &mut A) {
     reset(machine, 0, 0xa0);
-    fresh(machine, 0, 16);
-    fresh(machine, 0xa0, 0x60);
+    reset(machine, 0, 16);
+    reset(machine, 0xa0, 0x60);
     protect(machine, 0xf0, 0x10, false, true);
 }
 
 pub fn map_text_screen<A: Core>(machine: &mut A) {
     if let Some(frame) = super::platform::text_frame() { map_physical(machine, 0xb8, 8, frame, 0); }
-    else { fresh(machine, 0xb8, 8); }
+    else { reset(machine, 0xb8, 8); }
 }

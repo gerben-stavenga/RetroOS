@@ -104,7 +104,7 @@ pub const CLEAR_USER_PF_RFLAGS: u64 = (eflags::VM_FLAG
 pub enum ExceptionReflectionPlan {
     /// No Ring-3 handler configured or already running on the handler's stack page.
     Escalate,
-    /// Reflect a 32-bit / VM86 exception to `USER_CS : entry_eip` with `TrapFrame32` at `frame_va`.
+    /// Reflect a 32-bit / VM86 exception to `USER_CS : entry_eip` with `Regs` at `frame_va`.
     Reflect32 { entry_eip: u32, frame_va: u32 },
     /// Reflect a 64-bit exception to `USER_CS64 : entry_rip` with `Regs` at `frame_va`.
     Reflect64 { entry_rip: u64, frame_va: u64 },
@@ -125,7 +125,7 @@ pub fn plan_exception_reflection(
                 } else {
                     let frame_va = stack_page
                         .wrapping_add(4096)
-                        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME64_STACK_SIZE);
+                        .wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE);
                     ExceptionReflectionPlan::Reflect64 { entry_rip, frame_va }
                 }
             }
@@ -146,7 +146,7 @@ pub fn plan_exception_reflection(
                 } else {
                     let frame_va = stack_page
                         .wrapping_add(4096)
-                        .wrapping_sub(arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE);
+                        .wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
                     ExceptionReflectionPlan::Reflect32 { entry_eip, frame_va }
                 }
             }

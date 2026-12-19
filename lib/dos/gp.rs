@@ -25,7 +25,7 @@ use arch_abi::eflags::{
     self, ID_FLAG, IF_FLAG, IOPL_MASK, OF_FLAG, RF_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG,
     VM_FLAG,
 };
-use arch_abi::{Regs, TrapFrame32};
+use arch_abi::Regs;
 
 use crate::irq::USER_PF_CTX_DATA;
 use crate::vif::{read_u16_checked, read_u32_checked, read_u8_checked, write_u16_checked, write_u32_checked};
@@ -33,8 +33,9 @@ use x86_interp::SegmentView;
 use crate::{SYS_SIGRETURN, os_syscall3};
 
 /// 4 KiB page-aligned handler stack registered in `UserTrapConfig::handler32`.
-/// Ring 0 writes `TrapFrame32` at the top (`+4096 - TRAP_FRAME32_STACK_SIZE`);
-/// bytes `0..6` hold the `far jmp` resume pointer for the `CLI`/`STI` fast path.
+/// Ring 0 writes the client's `Regs` at the top (`+4096 - REGS_FRAME_STACK_SIZE`);
+/// bytes `0..6` hold the `far jmp` and bytes `8..14` the `lss` resume
+/// pointers for the `CLI`/`STI` fast path.
 #[repr(C, align(4096))]
 pub struct TrapStack(pub [u8; 4096]);
 
@@ -77,11 +78,11 @@ pub(crate) fn vcpu() -> *mut u32 {
     &raw mut DOS_VCPU
 }
 
-/// Pointer to the latest `TrapFrame32` written by Ring 0 at the top of [`DOS_TRAP_STACK`].
-pub(crate) fn trap_frame() -> TrapFrame32 {
+/// The client registers Ring 0 last wrote at the top of [`DOS_TRAP_STACK`].
+pub(crate) fn trap_frame() -> Regs {
     let base = (&raw const DOS_TRAP_STACK) as usize;
-    let at = base + 4096 - arch_abi::trap_config::TRAP_FRAME32_STACK_SIZE as usize;
-    unsafe { core::ptr::read_volatile(at as *const TrapFrame32) }
+    let at = base + 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
+    unsafe { core::ptr::read_volatile(at as *const Regs) }
 }
 
 /// Default handler for any exception not handled in Ring 3 (or flat runtime fault):
@@ -89,10 +90,10 @@ pub(crate) fn trap_frame() -> TrapFrame32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dos_unhandled_trap() -> ! {
     let tf = trap_frame();
-    let mut regs = crate::exc::record(tf.vector as u8);
+    let mut regs = crate::exc::record(tf.int_num as u8);
     regs.cr2 = GP_EVENT | u64::from(dos_abi::USER_TRAP_GP_EXCEPTION);
     unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
-    os_syscall3(SYS_SIGRETURN, 2, tf.cr2, 0);
+    os_syscall3(SYS_SIGRETURN, 2, tf.cr2 as u32, 0);
     unreachable!()
 }
 

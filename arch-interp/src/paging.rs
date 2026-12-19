@@ -1132,9 +1132,7 @@ pub(crate) fn mapping_batch(start: arch_abi::UserPage, count: usize,
     mut apply: impl FnMut(arch_abi::UserPage, usize) -> Result<(), arch_abi::MappingError>,
 ) -> Result<(), arch_abi::MappingFailure> {
     let _paging = PagingGuard::lock();
-    if count != 0 {
-        start.offset(count - 1).map_err(|error| arch_abi::MappingFailure { completed: 0, error })?;
-    }
+    arch_abi::backend::assert_user_range(start, count);
     for completed in 0..count {
         apply(start.offset(completed).unwrap(), completed)
             .map_err(|error| arch_abi::MappingFailure { completed, error })?;

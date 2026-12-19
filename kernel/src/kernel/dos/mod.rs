@@ -156,155 +156,126 @@ pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
     }
 }
 
-pub struct DosRuntime(crate::kernel::channel::SharedChannel);
+/// Kernel-set configuration of a DOS process's `DosRuntimePage`. The page is
+/// ordinary memory of the process at `DOS_RUNTIME_VA` (fork copies it); the
+/// kernel reaches it only while the process is current. Settings made while
+/// another space is current are mirrored here and published by `publish`.
+#[derive(Clone)]
+pub struct DosRuntime {
+    tsc_clock: Option<(u64, u64)>,
+    xms_report_limit: u16,
+    last_child_status: u16,
+    viopl: u8,
+    native_vga: bool,
+    native_sb: bool,
+    sb_hw_present: bool,
+    voodoo_enabled: bool,
+    dirty: bool,
+}
+
+macro_rules! runtime_offset {
+    ($field:ident) => { u64::from(dos_abi::DOS_RUNTIME_VA) + core::mem::offset_of!(dos_abi::DosRuntimePage, $field) as u64 };
+}
 
 impl DosRuntime {
+    /// Map a zeroed runtime page into the current (new) address space.
     pub fn allocate<A: crate::Core>(machine: &mut A) -> Self {
-        let rt = Self(crate::kernel::channel::SharedChannel::allocate(
-            machine,
-            dos_abi::DOS_RUNTIME_VA,
-            1,
-            crate::kernel::channel::Direction::Bidirectional,
-        ).expect("dos runtime channel"));
-        if let Some((epoch, mult)) = machine.tsc_clock() {
-            rt.set_tsc_clock(epoch, mult);
+        crate::kernel::memory::reset(machine, (dos_abi::DOS_RUNTIME_VA as usize) >> 12, 1);
+        let mut runtime = Self {
+            tsc_clock: machine.tsc_clock(),
+            xms_report_limit: 0,
+            last_child_status: 0,
+            viopl: 0,
+            native_vga: false,
+            native_sb: false,
+            sb_hw_present: crate::kernel::platform::sound_blaster_present(),
+            voodoo_enabled: crate::kernel::platform::get().voodoo_emulation,
+            dirty: true,
+        };
+        runtime.publish(machine);
+        runtime
+    }
+
+    /// Write the mirrored settings into the current address space's page.
+    pub fn publish<A: crate::Core>(&mut self, machine: &mut A) {
+        if !self.dirty { return; }
+        fn put<A: crate::Core>(machine: &mut A, address: u64, bytes: &[u8]) {
+            crate::kernel::memory::write(machine, address, bytes).expect("DOS runtime page is mapped");
         }
-        rt
+        if let Some((epoch, mult)) = self.tsc_clock {
+            put(machine, runtime_offset!(tsc_epoch), &epoch.to_le_bytes());
+            put(machine, runtime_offset!(tsc_ns_mult), &mult.to_le_bytes());
+        }
+        put(machine, runtime_offset!(xms_report_limit), &self.xms_report_limit.to_le_bytes());
+        put(machine, runtime_offset!(last_child_status), &self.last_child_status.to_le_bytes());
+        put(machine, runtime_offset!(viopl), &[self.viopl]);
+        put(machine, runtime_offset!(native_vga), &[u8::from(self.native_vga)]);
+        put(machine, runtime_offset!(native_sb), &[u8::from(self.native_sb)]);
+        put(machine, runtime_offset!(sb_hw_present), &[u8::from(self.sb_hw_present)]);
+        put(machine, runtime_offset!(voodoo_enabled), &[u8::from(self.voodoo_enabled)]);
+        self.dirty = false;
     }
 
-    pub fn fork<A: crate::Core>(&self, machine: &mut A) -> Self {
-        Self(self.0.fork_into_active_child(machine, true))
+    fn set<T: PartialEq>(dirty: &mut bool, field: &mut T, value: T) {
+        if *field != value { *field = value; *dirty = true; }
     }
+    pub fn set_xms_report_limit(&mut self, v: u16) { Self::set(&mut self.dirty, &mut self.xms_report_limit, v); }
+    pub fn set_last_child_status(&mut self, v: u16) { Self::set(&mut self.dirty, &mut self.last_child_status, v); }
+    pub fn set_viopl(&mut self, v: u8) { Self::set(&mut self.dirty, &mut self.viopl, v); }
+    pub fn set_native_vga(&mut self, v: bool) { Self::set(&mut self.dirty, &mut self.native_vga, v); }
+    pub fn set_native_sb(&mut self, v: bool) { Self::set(&mut self.dirty, &mut self.native_sb, v); }
 
-    fn write_u8(&self, offset: usize, val: u8) {
-        self.0.pages().memory().range(offset, 1).copy_from(&[val]);
+    // Live traffic: callers run with this process's space current.
+    pub fn set_fallback_now<A: crate::Core>(machine: &mut A, now: u64) {
+        crate::kernel::memory::write(machine, runtime_offset!(fallback_now), &now.to_le_bytes())
+            .expect("DOS runtime page is mapped");
     }
-    fn read_u8(&self, offset: usize) -> u8 {
+    pub fn set_irq_deferred<A: crate::Core>(machine: &mut A, v: u8) {
+        crate::kernel::memory::write(machine, runtime_offset!(irq_deferred), &[v])
+            .expect("DOS runtime page is mapped");
+    }
+    pub fn mouse_cb_ready<A: crate::Core>(machine: &mut A) -> bool {
         let mut b = [0u8; 1];
-        self.0.pages().memory().range(offset, 1).copy_to(&mut b);
-        b[0]
+        crate::kernel::memory::read(machine, runtime_offset!(mouse_cb_ready), &mut b)
+            .expect("DOS runtime page is mapped");
+        b[0] != 0
     }
-    fn write_u16(&self, offset: usize, val: u16) {
-        self.0.pages().memory().range(offset, 2).copy_from(&val.to_le_bytes());
+    pub fn voodoo_base<A: crate::Core>(machine: &mut A) -> u32 {
+        let mut b = [0u8; 4];
+        crate::kernel::memory::read(machine, runtime_offset!(voodoo_base), &mut b)
+            .expect("DOS runtime page is mapped");
+        u32::from_le_bytes(b)
     }
-    fn write_u64(&self, offset: usize, val: u64) {
-        self.0.pages().memory().range(offset, 8).copy_from(&val.to_le_bytes());
-    }
-
-    pub fn set_fallback_now(&self, now: u64) {
-        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, fallback_now), now);
-    }
-    pub fn set_tsc_clock(&self, epoch: u64, mult: u64) {
-        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, tsc_epoch), epoch);
-        self.write_u64(core::mem::offset_of!(dos_abi::DosRuntimePage, tsc_ns_mult), mult);
-    }
-    pub fn set_xms_report_limit(&self, v: u16) {
-        self.write_u16(core::mem::offset_of!(dos_abi::DosRuntimePage, xms_report_limit), v);
-    }
-    pub fn set_last_child_status(&self, v: u16) {
-        self.write_u16(core::mem::offset_of!(dos_abi::DosRuntimePage, last_child_status), v);
-    }
-    pub fn set_viopl(&self, v: u8) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, viopl), v);
-    }
-    pub fn set_irq_deferred(&self, v: u8) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, irq_deferred), v);
-    }
-    pub fn set_native_vga(&self, v: bool) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, native_vga), u8::from(v));
-    }
-    pub fn set_native_sb(&self, v: bool) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, native_sb), u8::from(v));
-    }
-    pub fn set_sb_hw_present(&self, v: bool) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, sb_hw_present), u8::from(v));
-    }
-    pub fn mouse_cb_ready(&self) -> bool {
-        self.read_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, mouse_cb_ready)) != 0
-    }
-    pub fn set_voodoo_enabled(&self, v: bool) {
-        self.write_u8(core::mem::offset_of!(dos_abi::DosRuntimePage, voodoo_enabled), u8::from(v));
-    }
-    pub fn voodoo_base(&self) -> u32 {
-        self.0.pages().read_u32(core::mem::offset_of!(dos_abi::DosRuntimePage, voodoo_base))
-    }
-    pub fn with_event_ring(&self, f: impl FnOnce(&mut dos_abi::UserEventRing)) {
-        let off = core::mem::offset_of!(dos_abi::DosRuntimePage, event_ring);
-        let size = core::mem::size_of::<dos_abi::UserEventRing>();
+    pub fn with_event_ring<A: crate::Core>(machine: &mut A, f: impl FnOnce(&mut dos_abi::UserEventRing)) {
+        let address = runtime_offset!(event_ring);
         let mut ring = dos_abi::UserEventRing::new();
-        let mem = self.0.pages().memory();
-        mem.range(off, size).copy_to(bytemuck::bytes_of_mut(&mut ring));
+        crate::kernel::memory::read(machine, address, bytemuck::bytes_of_mut(&mut ring))
+            .expect("DOS runtime page is mapped");
         f(&mut ring);
-        mem.range(off, size).copy_from(bytemuck::bytes_of(&ring));
+        crate::kernel::memory::write(machine, address, bytemuck::bytes_of(&ring))
+            .expect("DOS runtime page is mapped");
     }
 }
 
-/// Safe Ring-1 handle to the per-instance RW `PT_LOAD` segments of `DOS.DLL`
-/// (`0xBF80_0000..`), backed by `SharedPages` so Ring 1 never uses `GuestBytes`
-/// to initialize or synchronize `DOS.DLL` data/BSS.
-pub struct DosDllRw(alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages)>);
+/// View of `DOS.DLL`'s writable sections (`.data`/`.bss`/stacks) in the
+/// current address space. They are ordinary memory of the process, so fork
+/// copies them like any other page.
+pub struct DllRw<'a, A: crate::Core>(pub &'a mut A);
 
-impl DosDllRw {
-    pub(super) fn new(segs: alloc::vec::Vec<(usize, crate::kernel::platform::SharedPages)>) -> Self {
-        Self(segs)
+impl<A: crate::Core> DllRw<'_, A> {
+    pub fn copy_to(&mut self, va: u32, src: &[u8]) {
+        crate::kernel::memory::write(self.0, u64::from(va), src).expect("DOS.DLL data is mapped");
     }
-
-    pub fn fork<A: crate::Core>(&self, machine: &mut A) -> Self {
-        let mut out = alloc::vec::Vec::with_capacity(self.0.len());
-        for (base, pages) in &self.0 {
-            let n_bytes = pages.bytes().len();
-            let n_pages = n_bytes >> 12;
-            let copy = crate::kernel::platform::SharedPages::allocate(n_pages);
-            let mut tmp = alloc::vec![0u8; 4096];
-            for p in 0..n_pages {
-                let off = p << 12;
-                pages.copy_from(off, &mut tmp);
-                copy.copy_to(off, &tmp);
-            }
-            copy.map(machine, base >> 12, n_pages, true);
-            out.push((*base, copy));
-        }
-        Self(out)
+    pub fn copy_from(&mut self, va: u32, dst: &mut [u8]) {
+        crate::kernel::memory::read(self.0, u64::from(va), dst).expect("DOS.DLL data is mapped");
     }
-
-    fn locate(&self, va: u32) -> (&crate::kernel::platform::SharedPages, usize) {
-        let va = va as usize;
-        for (base, pages) in &self.0 {
-            let len = pages.bytes().len();
-            if va >= *base && va < *base + len {
-                return (pages, va - *base);
-            }
-        }
-        panic!("DosDllRw: address {va:#x} outside DOS.DLL RW segments");
-    }
-
-    pub fn read_u8(&self, va: u32) -> u8 {
-        let (p, off) = self.locate(va);
-        p.read_u8(off)
-    }
-    pub fn write_u8(&self, va: u32, val: u8) {
-        let (p, off) = self.locate(va);
-        p.write_u8(off, val);
-    }
-    pub fn read_u16(&self, va: u32) -> u16 {
-        let (p, off) = self.locate(va);
-        p.read_u16(off)
-    }
-    pub fn write_u16(&self, va: u32, val: u16) {
-        let (p, off) = self.locate(va);
-        p.write_u16(off, val);
-    }
-    pub fn write_u32(&self, va: u32, val: u32) {
-        let (p, off) = self.locate(va);
-        p.write_u32(off, val);
-    }
-    pub fn copy_to(&self, va: u32, src: &[u8]) {
-        let (p, off) = self.locate(va);
-        p.copy_to(off, src);
-    }
-    pub fn copy_from(&self, va: u32, dst: &mut [u8]) {
-        let (p, off) = self.locate(va);
-        p.copy_from(off, dst);
+    pub fn write_u8(&mut self, va: u32, val: u8) { self.copy_to(va, &[val]); }
+    pub fn write_u16(&mut self, va: u32, val: u16) { self.copy_to(va, &val.to_le_bytes()); }
+    pub fn write_u32(&mut self, va: u32, val: u32) { self.copy_to(va, &val.to_le_bytes()); }
+    pub fn read_u16(&mut self, va: u32) -> u16 {
+        let mut b = [0u8; 2];
+        self.copy_from(va, &mut b);
+        u16::from_le_bytes(b)
     }
 }
 
@@ -313,8 +284,6 @@ pub struct DosState<A: crate::Core> {
     pub runtime: DosRuntime,
     /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
     pub low_mem: crate::kernel::platform::SharedPages,
-    /// Per-instance RW segments of `DOS.DLL` (`0xBF80_0000..`).
-    pub dll_rw: DosDllRw,
     /// Optional 3-page RO custom codepage font mapped at `0xFC000..0xFF000`.
     pub custom_font: Option<crate::kernel::platform::SharedPages>,
     /// Staged DOS boot image (`DOS_BOOT_IMAGE_BASE`) kept alive while mapped.
@@ -399,15 +368,12 @@ pub(crate) fn fresh_ldt() -> alloc::boxed::Box<[u64; dpmi::LDT_ENTRIES]> {
 impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let runtime = DosRuntime::allocate(machine);
-        runtime.set_fallback_now(machine.now());
-        runtime.set_sb_hw_present(crate::kernel::platform::sound_blaster_present());
-        runtime.set_voodoo_enabled(crate::kernel::platform::get().voodoo_emulation);
-        let (low_mem, dll_rw, custom_font) = dos::setup_instance_mem(machine);
+        DosRuntime::set_fallback_now(machine, machine.now());
+        let (low_mem, custom_font) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             runtime,
             low_mem,
-            dll_rw,
             custom_font,
             boot_image: None,
             boot_meta: None,
@@ -435,9 +401,10 @@ impl<A: crate::Core> DosState<A> {
 
     /// Fork this `DosState` into the currently active child address space.
     /// Duplicates all `Bidirectional` shared backing (`runtime`, `low_mem`,
-    /// `dll_rw`) so parent and child are completely isolated.
+    /// and the DLL's writable sections, already copied by fork) so parent and
+    /// child are completely isolated.
     pub fn fork_into(&self, machine: &mut A) -> Box<Self> {
-        let runtime = self.runtime.fork(machine);
+        let runtime = self.runtime.clone();
         let low_pages = self.low_mem.bytes().len() >> 12;
         let low_mem = crate::kernel::platform::SharedPages::allocate(low_pages);
         let mut tmp = alloc::vec![0u8; 4096];
@@ -447,7 +414,6 @@ impl<A: crate::Core> DosState<A> {
             low_mem.copy_to(off, &tmp);
         }
         low_mem.map(machine, 0, low_pages, true);
-        let dll_rw = self.dll_rw.fork(machine);
         let mut ldt = fresh_ldt();
         ldt.copy_from_slice(&self.ldt[..]);
         let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
@@ -455,7 +421,6 @@ impl<A: crate::Core> DosState<A> {
         let mut child = Box::init(init!(Self {
             runtime,
             low_mem,
-            dll_rw,
             custom_font: self.custom_font.clone(),
             boot_image: None,
             boot_meta: None,
@@ -518,9 +483,10 @@ impl<A: crate::Core> DosState<A> {
         self.pc.audio.lock().sb.sb_resume(machine, &mut self.pc.dma);
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
-        machine.set_user_trap_config(dos_trap_config());
-        planar::install(machine, &self.pc.vga, &self.runtime);
+        let _ = machine.swap_user_trap_config(dos_trap_config());
+        planar::install(machine, &self.pc.vga, &mut self.runtime);
         self.runtime.set_last_child_status(self.last_child_exit_status);
+        self.runtime.publish(machine);
         if self.reap_child.is_some() {
             crate::kernel::memory::ensure_ipc(machine);
             crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
@@ -538,7 +504,7 @@ impl<A: crate::Core> DosState<A> {
         let display = machine::vga::release_fullscreen(
             &mut self.pc.vga, machine, bios_workspace);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga, &self.runtime);
+        planar::install(machine, &self.pc.vga, &mut self.runtime);
         display
     }
 
@@ -554,7 +520,7 @@ impl<A: crate::Core> DosState<A> {
         machine::vga::acquire_fullscreen(
             &mut self.pc.vga, machine, bios_workspace, display, &self.low_mem);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga, &self.runtime);
+        planar::install(machine, &self.pc.vga, &mut self.runtime);
     }
 
     /// Acquire a handoff while preserving the adapter's current state. Unlike
@@ -568,7 +534,7 @@ impl<A: crate::Core> DosState<A> {
     ) {
         machine::vga::acquire_fullscreen_replace(&mut self.pc.vga, machine, bios_workspace, display);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga, &self.runtime);
+        planar::install(machine, &self.pc.vga, &mut self.runtime);
     }
 
     pub(crate) fn adopt_child_video(
@@ -580,7 +546,7 @@ impl<A: crate::Core> DosState<A> {
     ) {
         self.pc.vga.acquire_parent_replace(machine, bios_workspace, video, bios_video, &self.low_mem);
         dpmi::refresh_physical_mappings(machine, self);
-        planar::install(machine, &self.pc.vga, &self.runtime);
+        planar::install(machine, &self.pc.vga, &mut self.runtime);
     }
 
 }
@@ -758,10 +724,10 @@ pub fn syscall<A: crate::Core>(
 
 /// Reflect a DOS MMIO page fault (planar VGA `0xA0000..0xC0000` or Ring-3
 /// Voodoo BAR0 `[voodoo_base, voodoo_base + 16 MiB)`) directly into Ring-3
-/// `DOS.DLL` (`dos_user_pf_run`) via `dos.dll_rw` — zero `GuestBytes` calls.
+/// `DOS.DLL` (`dos_user_pf_run`) via `DllRw` — zero `GuestBytes` calls.
 /// Returns true if reflected (resume), false → real SEGV.
-pub fn try_vga_fault<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
-    let voodoo_base = dos.runtime.voodoo_base();
+pub fn try_vga_fault<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs, addr: u32) -> bool {
+    let voodoo_base = DosRuntime::voodoo_base(machine);
     let in_voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
     let in_planar = (0xA0000..0xC0000).contains(&addr) && dos.pc.vga.emulated().is_some();
     if !in_voodoo && !in_planar {
@@ -770,7 +736,7 @@ pub fn try_vga_fault<A: crate::Core>(_machine: &mut A, dos: &mut thread::DosStat
     let mut ctx = *regs;
     ctx.cr2 = u64::from(addr);
     let hdr = dos::dos_dll_header();
-    dos.dll_rw.copy_to(hdr.user_pf_ctx, bytemuck::bytes_of(&ctx));
+    DllRw(machine).copy_to(hdr.user_pf_ctx, bytemuck::bytes_of(&ctx));
     regs.frame.rip = u64::from(dos_abi::DOS_DLL_BASE + dos_abi::DLL_USER_PF_ENTRY_OFF);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
     regs.frame.rsp = u64::from(hdr.pf_stack_top);
@@ -1133,7 +1099,7 @@ fn handle_event_inner<A: crate::Core>(
                 reflect_vm86_int_lowmem(&dos.low_mem, regs, n);
                 thread::KernelAction::Done
             } else {
-                let psp = dos.dll_rw.read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
+                let psp = DllRw(machine).read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
                 crate::compact_println!(
                     "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={})",
                     n, regs.code_seg(), regs.ip32(), regs.cr2, regs.stack_seg(), regs.sp32(), psp, is_vm86,
@@ -1148,11 +1114,7 @@ fn handle_event_inner<A: crate::Core>(
             if is_vm86 {
                 let lin = ((regs.code_seg() as usize) << 4) + (regs.ip32() as u16 as usize);
                 let mut code = [0u8; 8];
-                if lin + 8 <= 0x10_0000 {
-                    for (i, b) in code.iter_mut().enumerate() {
-                        *b = dos.low_mem.read_u8(lin + i);
-                    }
-                }
+                let _ = crate::kernel::memory::read(machine, lin as u64, &mut code);
                 crate::compact_println!(
                     "VM86: unhandled #GP at {:04x}:{:04x} ss:sp={:04x}:{:08x} flags={:#x} bytes={:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}",
                     regs.code_seg(), regs.ip32() as u16, regs.stack_seg(), regs.sp32(), regs.flags32(),
@@ -1178,7 +1140,7 @@ fn handle_event_inner<A: crate::Core>(
 fn back_vga_window_if_emulated<A: crate::Core>(machine: &mut A) {
     // Every new DOS VGA starts detached, even on a machine that has a card.
     // Focus attachment later materializes this RAM-backed device on hardware.
-    crate::kernel::memory::fresh(machine, 0xA0000 >> 12, 0x18000 >> 12);
+    crate::kernel::memory::reset(machine, 0xA0000 >> 12, 0x18000 >> 12);
     crate::kernel::memory::map_text_screen(machine);
 }
 
@@ -1278,7 +1240,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&parent_cwd);
-        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
+        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
     }
 
     let parent_env_data = crate::kernel::text::Encoding::oem().encode(
@@ -1425,7 +1387,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
-        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
+        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
     }
 
     let (col, row) = lib::term::term().cursor_pos();
@@ -1569,7 +1531,7 @@ pub fn attach_retained_surface<A: crate::Core>(
 pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState<A>, regs: &mut Regs) {
     let now = machine.now();
     if crate::kernel::platform::user_tsc_clock().is_none() {
-        dos.runtime.set_fallback_now(now);
+        DosRuntime::set_fallback_now(machine, now);
     }
     let resume_park_ip = ControlSlot::ResumeContinuation.offset() as u32;
     let vm86 = regs.mode() == crate::UserMode::VM86;
@@ -1600,7 +1562,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         if dos.pc.has_pending_ring_work(now) {
             dos.pc.event_deferred = true;
             if in_dos_dll {
-                dos.runtime.set_irq_deferred(1);
+                DosRuntime::set_irq_deferred(machine, 1);
             }
         }
         return;
@@ -1614,7 +1576,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
     // high-rate CLI polling loops (e.g. Battle Chess's 27 kHz PC speaker PWM).
     let masked_and_latched = !vif && vip && dos.pc.irq_pending;
     dos.pc.irq_masked_latched = masked_and_latched;
-    let mouse_ready = vif && !dos.pc.mouse.cb_in_flight && dos.runtime.mouse_cb_ready();
+    let mouse_ready = vif && !dos.pc.mouse.cb_in_flight && DosRuntime::mouse_cb_ready(machine);
     if mouse_ready {
         regs.clear_flag32(eflags::VIP_FLAG);
         dos.pc.mouse.cb_in_flight = true;
@@ -1635,7 +1597,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         return;
     }
 
-    dos.runtime.with_event_ring(|ring| {
+    DosRuntime::with_event_ring(machine, |ring| {
         while let Some(key) = dos.pc.peek_key() {
             if !ring.push(dos_abi::USER_EV_KEY, u32::from(key.to_u16())) {
                 break;
@@ -1664,7 +1626,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
             let _ = ring.push(dos_abi::USER_EV_TICK, 0);
         }
     });
-    dos.runtime.set_fallback_now(now);
+    DosRuntime::set_fallback_now(machine, now);
     dos.pc.event_deferred = false;
     enter_user_irq(machine, regs, 3, 0);
 }
@@ -1709,11 +1671,12 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    dos.dll_rw.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
+    let mut dll = DllRw(&mut *machine);
+    dll.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
     let dta = (u32::from(psp) << 4) + 0x80;
-    dos.dll_rw.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
-    dos.dll_rw.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
-    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
+    dll.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
+    dll.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
+    dos::publish_dfs_to_dll(machine, &dos.dfs);
     dos::init_win16_psp(&dos.low_mem, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
@@ -1721,8 +1684,8 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos
 }
 
-pub(crate) fn publish_dfs_to_dll(dll_rw: &DosDllRw, dfs: &dfs::DfsState) {
-    dos::publish_dfs_to_dll(dll_rw, dfs);
+pub(crate) fn publish_dfs_to_dll<A: crate::Core>(machine: &mut A, dfs: &dfs::DfsState) {
+    dos::publish_dfs_to_dll(machine, dfs);
 }
 
 fn reflect_vm86_int_lowmem(low_mem: &crate::kernel::memory::SharedPages, regs: &mut Regs, vector: u8) {

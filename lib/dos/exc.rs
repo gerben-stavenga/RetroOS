@@ -59,28 +59,9 @@ pub(crate) fn install() {
 /// The client exception ring 0 recorded, as registers. A protected-mode
 /// client's virtual IF lives in the VCPU word, not in its EFLAGS.
 pub(crate) fn record(vector: u8) -> Regs {
-    let g = crate::gp::trap_frame();
-    let mut regs = Regs::empty();
-    regs.frame.rip = u64::from(g.eip);
-    regs.frame.cs = u64::from(g.cs);
-    regs.frame.rflags = u64::from(g.eflags);
-    regs.frame.rsp = u64::from(g.esp);
-    regs.frame.ss = u64::from(g.ss);
-    regs.ds = u64::from(g.ds);
-    regs.es = u64::from(g.es);
-    regs.fs = u64::from(g.fs);
-    regs.gs = u64::from(g.gs);
-    regs.rax = u64::from(g.eax);
-    regs.rbx = u64::from(g.ebx);
-    regs.rcx = u64::from(g.ecx);
-    regs.rdx = u64::from(g.edx);
-    regs.rsi = u64::from(g.esi);
-    regs.rdi = u64::from(g.edi);
-    regs.rbp = u64::from(g.ebp);
+    let mut regs = crate::gp::trap_frame();
     regs.int_num = u64::from(vector);
-    regs.err_code = u64::from(g.error_code);
-    regs.cr2 = u64::from(g.cr2);
-    if g.eflags & VM_FLAG == 0 {
+    if regs.flags32() & VM_FLAG == 0 {
         let bits = unsafe { core::ptr::read_volatile(crate::gp::vcpu()) }
             & (VIF_FLAG | VIP_FLAG);
         regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG | VIP_FLAG)) | u64::from(bits);

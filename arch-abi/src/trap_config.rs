@@ -16,10 +16,11 @@ pub struct UserTrapConfig {
     ///
     /// `stack_page` is a page-aligned 4 KiB user stack. On a 32-bit/VM86
     /// exception when `SS:ESP` is not already inside `[stack_page, stack_page + 4096]`
-    /// (with flat `SS == USER_DS`), `arch` writes a [`TrapFrame32`] at the top
-    /// of `stack_page` (`stack_page + 4096 - TRAP_FRAME32_STACK_SIZE`) and jumps
-    /// to `USER_CS : entry_eip` with flat `USER_DS` segments, `ESP` pointing at
-    /// the `TrapFrame32`, and `EAX = vector`.
+    /// (with flat `SS == USER_DS`), `arch` writes the interrupted [`Regs`]
+    /// (`int_num`, `err_code`, `cr2` filled in) at the top of `stack_page`
+    /// (`stack_page + 4096 - REGS_FRAME_STACK_SIZE`) and jumps to
+    /// `USER_CS : entry_eip` with flat `USER_DS` segments, `ESP` pointing at
+    /// the dump, and `EAX = vector`.
     pub handler32: Option<(u32, u32)>,
 
     /// 64-bit Ring-3 exception handler: `(entry_rip, stack_page)`.
@@ -62,103 +63,12 @@ pub const fn is_user_softint_gate(v: u8) -> bool {
 /// Hardware `VIF` / `VIP` bits carried in [`UserTrapConfig::vcpu_va`].
 pub const VCPU_BITS: u32 = crate::eflags::VIF_FLAG | crate::eflags::VIP_FLAG;
 
-/// Interrupted 32-bit / VM86 guest state pushed at the top of `handler32`'s
-/// `stack_page` before entering Ring-3 exception handling.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrapFrame32 {
-    pub eip: u32,
-    pub cs: u32,
-    pub eflags: u32,
-    pub esp: u32,
-    pub ss: u32,
-    pub ds: u32,
-    pub es: u32,
-    pub fs: u32,
-    pub gs: u32,
-    pub eax: u32,
-    pub ebx: u32,
-    pub ecx: u32,
-    pub edx: u32,
-    pub esi: u32,
-    pub edi: u32,
-    pub ebp: u32,
-    pub vector: u32,
-    pub error_code: u32,
-    pub cr2: u32,
-}
-
-/// Exact byte size of [`TrapFrame32`] (19 × `u32`).
-pub const TRAP_FRAME32_BYTES: usize = 76;
-
-/// 16-byte-aligned stack reservation for [`TrapFrame32`] at the top of `stack_page`.
-pub const TRAP_FRAME32_STACK_SIZE: u32 = ((TRAP_FRAME32_BYTES as u32) + 15) & !15;
-
-/// 16-byte-aligned stack reservation for [`Regs`] (27 × `u64` = 216 bytes) at the top of `handler64`'s `stack_page`.
-pub const TRAP_FRAME64_STACK_SIZE: u64 = (216 + 15) & !15;
+/// Bytes reserved at the top of a handler's `stack_page` for the [`Regs`]
+/// dump (27 × `u64` = 216, rounded to 16).
+pub const REGS_FRAME_STACK_SIZE: u64 = (216 + 15) & !15;
 
 #[cfg(not(charon_extract))]
-const _: () = {
-    assert!(core::mem::size_of::<TrapFrame32>() == TRAP_FRAME32_BYTES);
-    assert!(core::mem::size_of::<Regs>() == 216);
-};
-
-impl TrapFrame32 {
-    pub fn from_regs(regs: &Regs, vector: u8, error_code: u32, cr2: u32) -> Self {
-        Self {
-            eip: regs.frame.rip as u32,
-            cs: regs.frame.cs as u32,
-            eflags: regs.frame.rflags as u32,
-            esp: regs.frame.rsp as u32,
-            ss: regs.frame.ss as u32,
-            ds: regs.ds as u32,
-            es: regs.es as u32,
-            fs: regs.fs as u32,
-            gs: regs.gs as u32,
-            eax: regs.rax as u32,
-            ebx: regs.rbx as u32,
-            ecx: regs.rcx as u32,
-            edx: regs.rdx as u32,
-            esi: regs.rsi as u32,
-            edi: regs.rdi as u32,
-            ebp: regs.rbp as u32,
-            vector: u32::from(vector),
-            error_code,
-            cr2,
-        }
-    }
-
-    pub fn to_bytes(&self) -> [u8; TRAP_FRAME32_BYTES] {
-        let words = [
-            self.eip, self.cs, self.eflags, self.esp, self.ss,
-            self.ds, self.es, self.fs, self.gs,
-            self.eax, self.ebx, self.ecx, self.edx, self.esi, self.edi, self.ebp,
-            self.vector, self.error_code, self.cr2,
-        ];
-        let mut out = [0u8; TRAP_FRAME32_BYTES];
-        let mut i = 0usize;
-        while i < 19 {
-            let b = words[i].to_le_bytes();
-            let base = i * 4;
-            out[base] = b[0];
-            out[base + 1] = b[1];
-            out[base + 2] = b[2];
-            out[base + 3] = b[3];
-            i += 1;
-        }
-        out
-    }
-
-    pub fn from_bytes(raw: &[u8; TRAP_FRAME32_BYTES]) -> Self {
-        let w = |i: usize| u32::from_le_bytes(raw[i * 4..(i + 1) * 4].try_into().unwrap());
-        Self {
-            eip: w(0), cs: w(1), eflags: w(2), esp: w(3), ss: w(4),
-            ds: w(5), es: w(6), fs: w(7), gs: w(8),
-            eax: w(9), ebx: w(10), ecx: w(11), edx: w(12), esi: w(13), edi: w(14), ebp: w(15),
-            vector: w(16), error_code: w(17), cr2: w(18),
-        }
-    }
-}
+const _: () = assert!(core::mem::size_of::<Regs>() == 216);
 
 /// True iff `rsp` lies on the 4 KiB handler stack page `[stack_page, stack_page + 4096]`.
 ///

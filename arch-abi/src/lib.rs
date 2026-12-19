@@ -15,7 +15,7 @@ pub mod trap_config;
 pub mod profile;
 pub mod backend;
 pub use mapping::{MappingError, MappingFailure, UserPage};
-pub use trap_config::{TrapFrame32, UserTrapConfig};
+pub use trap_config::UserTrapConfig;
 pub use profile::{Diagnostics, ExecutionProfile, ExecutionProfileStage};
 use backend::page_supply_core;
 
@@ -258,6 +258,17 @@ pub struct Regs {
     pub err_code: u64,
     // CPU-pushed interrupt frame normalized to Frame64 before the kernel sees it.
     pub frame: Frame64,
+}
+
+#[cfg(not(charon_extract))]
+impl Regs {
+    /// The register image as the bytes arch dumps for a ring-3 handler.
+    pub fn as_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
+    }
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        bytemuck::bytes_of_mut(self)
+    }
 }
 
 impl Regs {

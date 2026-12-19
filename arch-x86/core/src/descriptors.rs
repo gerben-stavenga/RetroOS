@@ -159,7 +159,7 @@ pub fn build_runtime_gdt_core(
         gdt_tss_low(tss64_addr, tss64_limit),          // 0x80: TSS64 low (DPL=0, S=0, Type=9)
         gdt_null(),                                    // 0x88: TSS64 high
         gdt_segment32(false, 1, kernel_tls_base),      // 0x90: Ring-1 kernel TLS
-        gdt_null(),                                    // 0x98: LANDING_CS (set via set_user_trap_config)
+        gdt_null(),                                    // 0x98: LANDING_CS (set via swap_user_trap_config)
     ]
 }
 

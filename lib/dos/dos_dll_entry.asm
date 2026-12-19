@@ -901,27 +901,29 @@ _dos_exc_ret_common:
 ; ============================================================================
 ; Ring-3 direct exception entry (`UserTrapConfig::handler32`)
 ;
-; Ring 0 pushes `TrapFrame32` at `_DOS_TRAP_STACK + 4096 - 80`, sets
-; `ESP = _DOS_TRAP_STACK + 4096 - 80`, `EAX = vector`, flat `USER_CS`/`USER_DS`.
+; Ring 0 writes the client's `Regs` at `_DOS_TRAP_STACK + 4096 - 224`, sets
+; `ESP` there, `EAX = vector`, flat `USER_CS`/`USER_DS`. Offsets are the
+; low dwords of `arch_abi::Regs` fields.
 ; ============================================================================
-%define TF_BASE     (_DOS_TRAP_STACK + 4096 - 80)
-%define TF_EIP      0
-%define TF_CS       4
-%define TF_FL       8
-%define TF_ESP      12
-%define TF_DS       20
-%define TF_ES       24
-%define TF_FS       28
-%define TF_GS       32
-%define TF_EAX      36
-%define TF_EBX      40
-%define TF_ECX      44
-%define TF_EDX      48
-%define TF_ESI      52
-%define TF_EDI      56
-%define TF_EBP      60
-%define TF_VEC      64
-%define TF_ERR      68
+%define TF_BASE     (_DOS_TRAP_STACK + 4096 - 224)
+%define TF_GS       0
+%define TF_FS       8
+%define TF_ES       16
+%define TF_DS       24
+%define TF_EDI      96
+%define TF_ESI      104
+%define TF_EBP      112
+%define TF_EBX      128
+%define TF_EDX      136
+%define TF_ECX      144
+%define TF_EAX      152
+%define TF_VEC      160
+%define TF_ERR      168
+%define TF_EIP      176
+%define TF_CS       184
+%define TF_FL       192
+%define TF_ESP      200
+%define TF_SS       208
 %define TF_VIF      (1 << 19)
 %define TF_VIP      (1 << 20)
 %define TF_TF       (1 << 8)
@@ -971,6 +973,10 @@ _dos_trap_entry:
     inc ecx
 
 .fast_resume:
+    mov eax, dword [TF_BASE + TF_ESP]
+    mov dword [_DOS_TRAP_STACK + 8], eax
+    mov eax, dword [TF_BASE + TF_SS]
+    mov word [_DOS_TRAP_STACK + 12], ax
     mov eax, dword [TF_BASE + TF_EIP]
     add eax, ecx
     mov dword [_DOS_TRAP_STACK], eax
@@ -988,7 +994,7 @@ _dos_trap_entry:
     mov fs, word [TF_BASE + TF_FS]
     mov gs, word [TF_BASE + TF_GS]
     popfd
-    lss esp, [TF_BASE + TF_ESP]
+    lss esp, [_DOS_TRAP_STACK + 8]
     mov ds, word [cs:TF_BASE + TF_DS]
     jmp far [cs:_DOS_TRAP_STACK]
 

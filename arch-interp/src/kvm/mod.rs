@@ -387,7 +387,12 @@ impl X86 for Interp {
         };
         request(op::SET_USER_PF_HANDLER, args, |_| {}, |_| {});
     }
-    fn set_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) {
+    fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
+        // The VM holds the live copy; the host keeps the one it last installed.
+        thread_local! {
+            static INSTALLED: std::cell::Cell<arch_abi::UserTrapConfig> =
+                std::cell::Cell::new(arch_abi::UserTrapConfig::default());
+        }
         let mut flags = 0u64;
         let h32 = match cfg.handler32 {
             Some((e, s)) => { flags |= 1; u64::from(e) | (u64::from(s) << 32) }
@@ -406,6 +411,7 @@ impl X86 for Interp {
             None => 0,
         };
         request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, si | vc, 0], |_| {}, |_| {});
+        INSTALLED.with(|c| c.replace(cfg))
     }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
     type Fx = crate::machine::FxState;

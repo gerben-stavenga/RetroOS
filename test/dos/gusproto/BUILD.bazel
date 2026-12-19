@@ -1,5 +1,5 @@
 # GUSTEST — Gravis UltraSound (GF1) emulation probe (see src/main.rs).
-# Runs in CI via test/hosted_games.sh; markers accrete as GF1 emulation
+# Runs in CI via //tests:hosted_gus; markers accrete as GF1 emulation
 # phases land. A dosrt app: links //tools/dosrt:dosrt_lib for the
 # crt0+console+DPMI+libc, and is packed onto //tools/dosrt:stub_exe (the
 # Turbo C MZ stub) the same way as modplay.

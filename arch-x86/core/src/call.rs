@@ -100,6 +100,6 @@ pub enum Request<'a, E, Fx> {
     Fork(SavedRoot<'a, E>),
     Frame(&'a mut crate::frames::Request),
     PfHandler(Option<crate::core_state::PfHandler>),
-    TrapConfig(arch_abi::UserTrapConfig),
+    TrapConfig(&'a mut arch_abi::UserTrapConfig),
     Registers,
 }

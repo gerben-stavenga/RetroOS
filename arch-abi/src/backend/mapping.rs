@@ -33,26 +33,16 @@ fn edit_loop(
             Ok(p) => p,
             Err(error) => return Err(MappingFailure { completed, error }),
         };
-        let (entry, mut run, mut page_map) = if operation == Edit::CommitZero {
-            let page_map = Mapping { backing: Backing::Borrowed(zero), attributes: Attributes::EXECUTABLE };
-            (PageEntry::CopyOnWrite(page_map), 1, page_map)
-        } else {
-            let (entry, run) = match ops.read_run(page, count - completed) {
-                Ok(r) => r,
-                Err(error) => return Err(MappingFailure { completed, error }),
-            };
-            let Some(page_map) = mapped(entry) else {
-                completed += run;
-                continue;
-            };
-            (entry, run, page_map)
+        let (entry, mut run) = match ops.read_run(page, count - completed) {
+            Ok(r) => r,
+            Err(error) => return Err(MappingFailure { completed, error }),
+        };
+        let Some(mut page_map) = mapped(entry) else {
+            completed += run;
+            continue;
         };
         let mut copy = false;
         let next = match operation {
-            Edit::CommitZero => {
-                copy = true;
-                Access::ReadWrite
-            }
             Edit::Protect { access, executable, .. } => {
                 page_map.attributes = page_map.attributes.with_executable(executable);
                 copy = access != Protection::ReadWrite
@@ -103,13 +93,16 @@ fn edit_loop(
     Ok(())
 }
 
+/// A kernel request's range lies in user space; anything else is a kernel bug.
+pub fn assert_user_range(start: UserPage, count: usize) {
+    assert!(count == 0 || start.offset(count - 1).is_ok(), "mapping range leaves user space");
+}
+
 pub fn edit_range(ops: &mut impl EditMappings, start: UserPage, count: usize,
     operation: Edit, zero: PhysicalFrame,
 ) -> Result<(), MappingFailure> {
+    assert_user_range(start, count);
     if count == 0 { return Ok(()); }
-    if let Err(error) = start.offset(count - 1) {
-        return Err(MappingFailure { completed: 0, error });
-    }
     if let Edit::ReserveZero { access, executable, .. } = operation {
         let page_map = Mapping {
             backing: Backing::Borrowed(zero),
@@ -196,10 +189,9 @@ fn rearrange_apply(
 /// retried with more supplied storage: prepared tables and private COW sources
 /// persist, but no aliases or swaps have yet been applied.
 pub fn rearrange(ops: &mut impl Rearrange, a: UserPage, b: UserPage, count: usize, swap: bool) -> Result<(), MappingError> {
-    if count == 0 { return Ok(()); }
-    a.offset(count - 1)?;
-    b.offset(count - 1)?;
-    if a == b { return Ok(()); }
+    assert_user_range(a, count);
+    assert_user_range(b, count);
+    if count == 0 || a == b { return Ok(()); }
     rearrange_prepare(ops, a, b, count, swap)?;
     rearrange_apply(ops, a, b, count, swap)
 }

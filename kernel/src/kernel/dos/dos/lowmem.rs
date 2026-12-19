@@ -197,16 +197,16 @@ pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
 }
 
 /// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
-pub(crate) fn reset_pm_vectors_mem(
+pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(
+    machine: &mut A,
     low_mem: &crate::kernel::platform::SharedPages,
-    dll_rw: &crate::kernel::dos::DosDllRw,
 ) {
     let mut entries = [PmVectorEntry::default(); 256];
     for (i, entry) in entries.iter_mut().enumerate() {
         let (sel, off) = default_pm_vector(i as u8);
         *entry = PmVectorEntry { off, sel, _pad: 0 };
     }
-    dll_rw.copy_to(dos_dll_header().pm_vectors, bytemuck::bytes_of(&entries));
+    crate::kernel::dos::DllRw(machine).copy_to(dos_dll_header().pm_vectors, bytemuck::bytes_of(&entries));
     set_dpmi_client_use32(low_mem, false);
     let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
     low_mem.write_u16(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_rm_sp), rm_top);
@@ -449,7 +449,7 @@ struct DosDllImage {
 /// Shared 32-bit Ring-3 DOS personality PE DLL (`RETROOS/DOS.DLL`):
 /// PE headers and read-only sections (`.text`/`.rdata`/`.reloc`) are backed by
 /// shared RO+X pages across processes; writable sections (`.data`/`.bss`/stacks)
-/// are mapped private RW per process via `SharedPages`.
+/// are ordinary private memory of each process.
 fn shared_dos_dll() -> &'static DosDllImage {
     static IMAGE: spin::Once<DosDllImage> = spin::Once::new();
     IMAGE.call_once(|| {
@@ -539,7 +539,7 @@ pub(crate) fn dos_dll_data_addr(offset: usize) -> u64 {
 }
 
 /// Map the immutable shared RO segments (`BIOS.ROM` and `DOS.DLL` `.text`/`.rodata`).
-/// Per-instance RW state (`low_mem` and `dll_rw`) is allocated and seeded by
+/// Per-instance RW state (`low_mem` and the DLL's writable sections) is seeded by
 /// [`setup_instance_mem`] inside `DosState::new_boxed`.
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
     let rom_ptr = shared_bios_rom_ptr();
@@ -556,34 +556,26 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 }
 
 /// Allocate and seed per-instance `low_mem` (IVT + BDA + `LowMem`) and
-/// `DOS.DLL` RW segments via `SharedPages`, with zero `GuestBytes` calls.
+/// `DOS.DLL` RW sections in the current address space.
 pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     machine: &mut A,
 ) -> (
     crate::kernel::platform::SharedPages,
-    crate::kernel::dos::DosDllRw,
     Option<crate::kernel::platform::SharedPages>,
 ) {
     let dll = shared_dos_dll();
-    let mut segs = alloc::vec::Vec::with_capacity(dll.rw.len());
     for seg in &dll.rw {
         let start_page = seg.vaddr >> 12;
         let end_page = (seg.vaddr + seg.memsz).div_ceil(4096);
-        let page_count = end_page - start_page;
-        let base_va = start_page << 12;
-        let pages = crate::kernel::platform::SharedPages::allocate(page_count);
-        if !seg.init.is_empty() {
-            pages.copy_to(seg.vaddr - base_va, &seg.init);
-        }
-        pages.map(machine, start_page, page_count, true);
-        segs.push((base_va, pages));
+        crate::kernel::memory::reset(machine, start_page, end_page - start_page);
+        crate::kernel::dos::DllRw(&mut *machine).copy_to(seg.vaddr as u32, &seg.init);
     }
-    let dll_rw = crate::kernel::dos::DosDllRw::new(segs);
     let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
     low_mem.map(machine, 0, LOW_MEM_PAGES, true);
 
     let hdr = &dll.header;
     let d = |off: usize| hdr.data + off as u32;
+    let mut dll_rw = crate::kernel::dos::DllRw(&mut *machine);
     dll_rw.write_u32(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
     dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, video_static_info)),
@@ -607,7 +599,7 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_width)), fb_w);
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_height)), fb_h);
 
-    reset_pm_vectors_mem(&low_mem, &dll_rw);
+    reset_pm_vectors_mem(machine, &low_mem);
     let ls = dos_abi::SharedLockedStack::new_with_stacks(
         host_stack_empty_sp(),
         0,
@@ -619,16 +611,17 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
             core::mem::size_of::<dos_abi::SharedLockedStack>(),
         )
     };
-    dll_rw.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)), ls_bytes);
+    crate::kernel::dos::DllRw(&mut *machine).copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)), ls_bytes);
 
     let mut custom_font = None;
     crate::kernel::dos::bios::install(machine, &low_mem, &mut custom_font);
-    (low_mem, dll_rw, custom_font)
+    (low_mem, custom_font)
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into
 /// `DosDllData` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
-pub(crate) fn publish_locale_to_dll(dll_rw: &crate::kernel::dos::DosDllRw) {
+pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
+    let mut dll_rw = crate::kernel::dos::DllRw(machine);
     let cp = lib::codepage::current_codepage();
     let d = |off: usize| dos_dll_header().data + off as u32;
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
@@ -644,11 +637,12 @@ pub(crate) fn publish_locale_to_dll(dll_rw: &crate::kernel::dos::DosDllRw) {
 
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
 /// `DosDllData` so `DOS.DLL` owns path resolution in Ring 3.
-pub(crate) fn publish_dfs_to_dll(
-    dll_rw: &crate::kernel::dos::DosDllRw,
+pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
+    machine: &mut A,
     dfs_state: &dfs::DfsState,
 ) {
-    publish_locale_to_dll(dll_rw);
+    publish_locale_to_dll(machine);
+    let mut dll_rw = crate::kernel::dos::DllRw(machine);
     let d = |off: usize| dos_dll_header().data + off as u32;
     dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, current_drive)), b'A' + dfs_state.current_drive_number());
     dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, last_drive)), dfs::last_drive());

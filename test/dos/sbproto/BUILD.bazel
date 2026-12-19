@@ -1,7 +1,7 @@
 
 package(default_visibility = ["//tests:__pkg__"])
 # Sound Blaster completion-protocol probes (see the .asm headers). SBTEST
-# runs in CI (test/hosted_games.sh); SBDOOR is a manual stream-continuity
+# runs in CI (//tests:hosted_sb_completion, //tests:hosted_sb_discovery); SBDOOR is a manual stream-continuity
 # tool whose real-time phases are too slow for the TCG engine.
 genrule(
     name = "sbtest_com",
@@ -26,7 +26,7 @@ genrule(
 # Sustained completion-IRQ probe: auto-init DMA, count the interrupts, and
 # distinguish "none at all" from "the first one only". The polled probes above
 # cannot see either failure. Runs on the real card (86Box sweep) and on the
-# emulated one (test/hosted_games.sh).
+# emulated one (//tests:hosted_sb_*).
 genrule(
     name = "sbirq_com",
     srcs = ["sbirq.asm"],

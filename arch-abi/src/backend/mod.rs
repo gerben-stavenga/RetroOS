@@ -6,7 +6,7 @@ pub use page_supply::{install, owned_frame, owned_page, page_input, page_number,
 pub mod page_supply;
 pub mod page_supply_core;
 
-pub use mapping::{EditMappings, Rearrange, edit_range, rearrange};
+pub use mapping::{EditMappings, Rearrange, assert_user_range, edit_range, rearrange};
 pub use page_supply::{
     AtomicRefCount, BatchCore, FrameRefs, FrameRegion, PERMANENT_SHARED, PageBootstrap, PageReserve,
     PageSupply, RefCount, ReserveCore, SupplyCore, SupplyMemOps,

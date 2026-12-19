@@ -29,7 +29,7 @@
 //! A dosrt app: 32-bit protected mode under the DPMI host, so it still
 //! exercises the DOS personality's port I/O, IRQ delivery and virtual 8237.
 //!
-//! CI: `test/hosted_games.sh` runs this and asserts every marker.
+//! CI: `//tests:hosted_gus` runs this and asserts every marker.
 
 #![no_std]
 #![no_main]

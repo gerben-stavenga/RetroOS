@@ -268,16 +268,6 @@ pub fn replace_low_page_core<E: Entry, H: Hardware<Slot = E>>(
     Ok(())
 }
 
-/// Validate a `[page, page + count)` user-page range.
-pub fn validate_range_core(page: UserPage, count: usize) -> Result<(), MappingFailure> {
-    if count != 0 {
-        if let Err(error) = page.offset(count - 1) {
-            return Err(MappingFailure { completed: 0, error });
-        }
-    }
-    Ok(())
-}
-
 // The x86 primitives the shared range algorithms in `arch_abi::backend` run on.
 impl<H: Hardware> EditMappings for Core<H> {
     /// Read a homogeneous run of at most `maximum` pages starting at `page`.
@@ -310,7 +300,7 @@ impl<H: Hardware> EditMappings for Core<H> {
 
     /// Fill `[page, page + count)` with `entry` (low or high).
     fn fill(&mut self, page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFailure> {
-        validate_range_core(page, count)?;
+        arch_abi::backend::assert_user_range(page, count);
         if count == 0 {
             return Ok(());
         }

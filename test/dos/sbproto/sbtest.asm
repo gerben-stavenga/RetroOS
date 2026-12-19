@@ -21,7 +21,7 @@
 ; SB16 model is the faithful one, so the physical-configuration sweep runs
 ; there and the harness reads the verdict out of the disk image afterwards
 ; instead of scraping a screen.
-; CI: test/hosted_games.sh runs this on the emulated card and asserts TC-OK.
+; CI: //tests:hosted_sb_completion runs this on the emulated card and asserts TC-OK.
         org 0x100
 start:
         ; C:\SBTEST.LOG — the verdict a backend without a debug log can be

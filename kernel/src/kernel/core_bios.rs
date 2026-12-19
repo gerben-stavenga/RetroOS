@@ -1720,6 +1720,21 @@ fn run_bios<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
     returned: impl Fn(&Regs, &crate::KernelEvent) -> bool,
 ) -> Result<(), BiosError> {
     crate::kernel::memory::service(machine);
+    // The firmware has no ring-3 trap handler: every exception it raises comes
+    // to `resolve_bios`, never to the caller's handler addresses.
+    let caller_traps = machine.swap_user_trap_config(arch_abi::UserTrapConfig::default());
+    let result = run_bios_loop(machine, regs, io, mem, returned);
+    let _ = machine.swap_user_trap_config(caller_traps);
+    result
+}
+
+fn run_bios_loop<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
+    machine: &mut A,
+    regs: &mut Regs,
+    io: &arch_abi::IoPolicy,
+    mem: &mut M,
+    returned: impl Fn(&Regs, &crate::KernelEvent) -> bool,
+) -> Result<(), BiosError> {
     loop {
         let (event, supply) = machine.execute(regs, io, core::time::Duration::from_millis(10));
         crate::kernel::memory::replenish(machine, supply);
