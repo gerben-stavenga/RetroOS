@@ -134,52 +134,7 @@ fn direct_page<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, page: Us
     }
 }
 
-/// A volatile VCPU word must be aligned and wholly inside one low page.
-pub(crate) fn load_user_vcpu_in<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    va: u32,
-) -> u32 {
-    if va & 3 != 0 {
-        return 0;
-    }
-    let Ok(page) = UserPage::new(u64::from(va & !4095)) else {
-        return 0;
-    };
-    if direct_page(&mut ctx.hw, page, false) {
-        return ctx.hw.load::<u32>(va as usize);
-    }
-    let _guard = ctx.hw.lock();
-    let Ok(base) = resolve_user_page_in(ctx, page, false) else {
-        return 0;
-    };
-    ctx.hw.load::<u32>(base + (va as usize & 4095))
-}
-
-pub(crate) fn store_user_vcpu_in<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    va: u32,
-    value: u32,
-) {
-    if va & 3 != 0 {
-        return;
-    }
-    let Ok(page) = UserPage::new(u64::from(va & !4095)) else {
-        return;
-    };
-    if direct_page(&mut ctx.hw, page, true) {
-        ctx.hw.store::<u32>(va as usize, value);
-        return;
-    }
-    let _guard = ctx.hw.lock();
-    let _ = as_guest_fault(ctx, |ctx| {
-        let base = resolve_user_page_in(ctx, page, true)?;
-        ctx.hw.store::<u32>(base + (va as usize & 4095), value);
-        Ok(())
-    });
-}
-
-/// Run a ring-0 write made on the guest's behalf (a trap frame, the vCPU
-/// word) as one guest `#PF`: the pages it privatizes are charged to the
+/// Run a ring-0 write made on the guest's behalf (a trap frame) as one guest `#PF`: the pages it privatizes are charged to the
 /// guest's fault reserve (at least `FAULT_PAGES`, which covers a write
 /// across two pages), never to the kernel's input batch.
 fn as_guest_fault<H: Hardware<Slot = E>, E: Entry, T>(

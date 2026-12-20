@@ -120,6 +120,45 @@ fn current_side(regs: &Regs) -> Side {
     }
 }
 
+/// When the kernel must next enter DOS.DLL for the client resuming in
+/// `regs` (it also enters for keys, mouse and device lines). An interrupt or
+/// mouse callback it can take: now. One waiting for the client to enable
+/// interrupts: latch VIP, so its `STI` (or the closing of its window) comes
+/// here and delivers it; the timer alone need not wake DOS.DLL meanwhile.
+///
+/// The chipset's armed deadline stays the device one (port writes resync
+/// when they move it earlier); only the kernel's wake-up differs.
+pub(crate) fn wake_deadline(chip: &mut pc_chipset::PcChipset, regs: &mut Regs, now_ns: u64) -> u64 {
+    let audio = crate::audio::next_deadline_ns(now_ns);
+    let devices = chip.next_deadline_ns().min(audio);
+    chip.set_armed_deadline_ns(devices);
+    let waiting = chip.vpic.peek().is_some() || mouse_cb_due();
+    if !waiting {
+        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+        devices
+    } else if vif(regs) {
+        regs.frame.rflags &= !u64::from(eflags::VIP_FLAG);
+        // At the nesting limit the poll refuses: the client unwinds first.
+        if can_nest(&dos_data().locked_stack) { now_ns } else { devices }
+    } else {
+        regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
+        audio
+    }
+}
+
+/// Room on the locked stack for one more delivery's continuations.
+fn can_nest(ls: &SharedLockedStack) -> bool {
+    (ls.depth as usize) + 2 < dos_abi::MAX_CONTINUATIONS
+}
+
+/// A mouse callback is owed: its condition mask matched, none is running.
+static mut MOUSE_CB_READY: bool = false;
+static mut MOUSE_CB_IN_FLIGHT: bool = false;
+
+fn mouse_cb_due() -> bool {
+    unsafe { MOUSE_CB_READY && !MOUSE_CB_IN_FLIGHT }
+}
+
 #[inline]
 fn vif(regs: &Regs) -> bool {
     (regs.frame.rflags & u64::from(eflags::VIF_FLAG)) != 0
@@ -805,10 +844,7 @@ fn apply_mouse_packet(dx: i16, dy: i16, buttons: u8) {
             dos_abi::DLL_MOUSE_STATE_ADDR as usize as *mut u8,
             out.len(),
         );
-        core::ptr::write_volatile(
-            &mut dos_runtime().mouse_cb_ready,
-            u8::from(sm.initialized != 0 && (sm.cb_mask & sm.pending_cond) != 0),
-        );
+        MOUSE_CB_READY = sm.initialized != 0 && (sm.cb_mask & sm.pending_cond) != 0;
     }
 }
 
@@ -850,13 +886,16 @@ fn poll_event_ring(
     }
 
     loop {
-        if (ls.depth as usize) + 2 >= dos_abi::MAX_CONTINUATIONS {
+        if !can_nest(ls) {
             if chip.vpic.peek().is_some() {
                 regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
             }
             return 2;
         }
         let Some(vec) = pick_pending_vec(chip, regs) else {
+            if vif(regs) && mouse_cb_due() {
+                deliver_mouse_callback(ls, regs);
+            }
             return 2;
         };
         let mode = deliver_pm_irq(ls, regs, chip, vec);
@@ -992,7 +1031,10 @@ fn deliver_mouse_callback(ls: &mut SharedLockedStack, regs: &mut Regs) {
     sm.pending_cond = 0;
     sm.last_dx = 0;
     sm.last_dy = 0;
-    unsafe { core::ptr::write_volatile(&mut dos_runtime().mouse_cb_ready, 0); }
+    unsafe {
+        MOUSE_CB_READY = false;
+        MOUSE_CB_IN_FLIGHT = true;
+    }
 
     if cb_is_pm {
         let (_, handler_use32) = seg_base_and_32(cb_seg);
@@ -1249,18 +1291,13 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         );
         &mut *p
     };
+    crate::gp::load_vcpu(ctx);
     let now_ns = crate::burst::dos_chipset_now_ns();
     let ls = &mut dos_data().locked_stack;
     let chip = chipset_mut(now_ns);
     let hw_irq_mode = match op {
         0 => deliver_pm_irq(ls, ctx, chip, arg as u8),
-        1 => {
-            let mode = resume_continuation_from_stub(ls, ctx);
-            if !vif(ctx) && chip.vpic.peek().is_some() {
-                ctx.frame.rflags |= u64::from(eflags::VIP_FLAG);
-            }
-            mode
-        }
+        1 => resume_continuation_from_stub(ls, ctx),
         2 => {
             ctx.set_cs32(u32::from(ROM_SEL));
             ctx.set_ip32(SYNTHETIC_HOST_IRET_EIP);
@@ -1272,13 +1309,9 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         5 => { vector_stub_reflect(ls, ctx); 2 }
         6 => { enter_dpmi_host_int(ctx, arg as u8); 2 }
         7 => { reflect_exc_to_real_mode(ls, ctx, arg as u8); 2 }
-        8 => { deliver_mouse_callback(ls, ctx); 2 }
         9 => {
-            let mode = mouse_callback_return(ls, ctx);
-            if !vif(ctx) && chip.vpic.peek().is_some() {
-                ctx.frame.rflags |= u64::from(eflags::VIP_FLAG);
-            }
-            mode
+            unsafe { MOUSE_CB_IN_FLIGHT = false };
+            mouse_callback_return(ls, ctx)
         }
         10 => { dpmi_exc_enter(ls, ctx, arg); 2 }
         11 => { dpmi_exc_sigreturn(ls, ctx); 2 }
@@ -1290,9 +1323,9 @@ pub(crate) extern "C" fn user_irq_dispatch(op: u32, arg: u32) -> ! {
         _ => {}
     }
     crate::audio::tick(now_ns, &mut chip.vpic);
-    let dl = chip.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
-    chip.set_armed_deadline_ns(dl);
-    let status = (u32::from(chip.vpic.peek().is_some()) << 16) | u32::from(chip.vpic.irr_mask());
+    let dl = wake_deadline(chip, ctx, now_ns);
+    let status = u32::from(chip.vpic.irr_mask());
+    crate::gp::publish_vcpu(ctx);
     let _ = os_syscall5(
         SYS_SIGRETURN,
         4,

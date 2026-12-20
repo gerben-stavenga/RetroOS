@@ -39,7 +39,11 @@ unsafe extern "C" {
     static arch_regs_page: [u8; 4096];
 }
 
-/// Virtual interrupt word (`VIF`/`VIP`) synced with Ring 0 via `UserTrapConfig::vcpu_va`.
+/// The protected-mode client's virtual `VIF`/`VIP`: DOS.DLL's own state.
+/// Without PVI the CPU never acts on these bits in protected mode, so they
+/// live here, not in EFLAGS; neither ring 0 nor the kernel reads them.
+/// Entries put the word into the client frame ([`crate::exc::record`],
+/// `user_irq_dispatch`); exits write it back ([`publish_vcpu`]).
 #[unsafe(no_mangle)]
 pub static mut DOS_VCPU: u32 = 0;
 
@@ -97,6 +101,27 @@ pub(crate) fn vcpu() -> *mut u32 {
     &raw mut DOS_VCPU
 }
 
+/// A client frame leaves DOS.DLL, resumed or handed to the kernel: its
+/// virtual IF becomes the word's (VIP too in protected mode; a VM86 frame
+/// carries its own VIP to ring 0). Every exit calls this: a change left in
+/// the frame alone is lost at the next entry, which loads the word.
+pub(crate) fn publish_vcpu(regs: &Regs) {
+    let bits = if regs.flags32() & VM_FLAG != 0 { VIF_FLAG } else { VIF_FLAG | VIP_FLAG };
+    let old = unsafe { core::ptr::read_volatile(vcpu()) };
+    let new = (old & !bits) | (regs.flags32() & bits);
+    if new != old {
+        unsafe { core::ptr::write_volatile(vcpu(), new) };
+    }
+}
+
+/// Put the word into a protected-mode client frame that entered DOS.DLL.
+pub(crate) fn load_vcpu(regs: &mut Regs) {
+    if regs.flags32() & VM_FLAG == 0 {
+        let bits = unsafe { core::ptr::read_volatile(vcpu()) } & (VIF_FLAG | VIP_FLAG);
+        regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG | VIP_FLAG)) | u64::from(bits);
+    }
+}
+
 /// The client registers Ring 0 last wrote in arch's regs page.
 pub(crate) fn trap_frame() -> Regs {
     let base = (&raw const arch_regs_page) as usize;
@@ -111,6 +136,7 @@ pub extern "C" fn dos_unhandled_trap() -> ! {
     let tf = trap_frame();
     let mut regs = crate::exc::record(tf.int_num as u8);
     regs.cr2 = GP_EVENT | u64::from(dos_abi::USER_TRAP_GP_EXCEPTION);
+    publish_vcpu(&regs);
     unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
     os_syscall3(SYS_SIGRETURN, 2, tf.cr2 as u32, 0);
     unreachable!()
@@ -129,6 +155,7 @@ enum Declined {
 fn decline(mut regs: Regs, event: Declined, info: u64) -> ! {
     regs.cr2 = GP_EVENT | event as u64;
     regs.err_code = info;
+    publish_vcpu(&regs);
     unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
     let _ = os_syscall3(SYS_SIGRETURN, 2, 0, 0);
     // The kernel never returns to a declined frame.

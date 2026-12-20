@@ -152,7 +152,6 @@ fn operation(message: &mut Exchange) {
             let mut cfg = arch_abi::UserTrapConfig {
                 handler32: (flags & 1 != 0).then_some((a[1] as u32, (a[1] >> 32) as u32)),
                 handler64: (flags & 2 != 0).then_some((a[2], a[3])),
-                vcpu_va: (flags & 8 != 0).then_some((a[4] >> 32) as u32),
             };
             call(arch_call::SET_USER_TRAP_CONFIG, &mut cfg);
         }

@@ -2932,6 +2932,8 @@ fn dos_dpmi_enter(frame: &mut TrapFrame16, rm_ss: u32, rm_sp: u32) -> u32 {
     }
     vif::reset();
     let _ = os_syscall3(SYS_MODIFY_LDT, 4, u32::from(use32), 0);
+    // The client starts with virtual interrupts enabled.
+    unsafe { *crate::gp::vcpu() |= arch_abi::eflags::VIF_FLAG };
 
     // Pack CLIENT_SS_SEL (low 16) and real_sp (high 16) into `frame.vector` for `dos_vm86_32`.
     frame.vector = (CLIENT_SS_SEL as u32) | ((real_sp as u32) << 16);

@@ -59,7 +59,6 @@ fn transition<E: paging::NativeEntry>(
     ctx: &mut crate::core_state::Core<crate::glue::Cpu<E>>,
     regs: &mut arch_abi::Regs,
     from: trap::Privilege,
-    vm86: bool,
     wide: bool,
 ) -> bool {
     let request = if from == trap::Privilege::Kernel && regs.int_num == trap::VEC_BREAKPOINT {
@@ -68,7 +67,7 @@ fn transition<E: paging::NativeEntry>(
     } else {
         crate::call::Request::Registers
     };
-    dispatch(ctx, regs, from, vm86, wide, request)
+    dispatch(ctx, regs, from, wide, request)
 }
 
 /// Main interrupt service routine.
@@ -126,9 +125,9 @@ pub unsafe extern "C" fn isr_handler(stack: &mut StackFrame, from_64: bool) -> b
     let to_64 = match from {
         None => from_64,
         Some(from) if unsafe { (*crate::glue::core_ptr()).paging.is_pae() } => {
-            transition(unsafe { crate::glue::core::<crate::paging::Entry64>() }, regs, from, vm86, from_64)
+            transition(unsafe { crate::glue::core::<crate::paging::Entry64>() }, regs, from, from_64)
         }
-        Some(from) => transition(unsafe { crate::glue::core::<crate::paging::Entry32>() }, regs, from, vm86, from_64),
+        Some(from) => transition(unsafe { crate::glue::core::<crate::paging::Entry32>() }, regs, from, from_64),
     };
     let ctx = unsafe { crate::glue::core::<crate::paging::Entry32>() };
     crate::segments::prepare_return(ctx, &mut regs.frame, to_64);

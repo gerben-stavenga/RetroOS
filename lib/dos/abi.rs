@@ -99,7 +99,6 @@ pub struct DosDllHeader {
     pub pm_vectors: u32,
     pub trap_entry: u32,
     pub trap_stack_page: u32,
-    pub vcpu_word: u32,
 }
 // `rm_bridge.asm` hard-codes the address of `data` (`DLL_HEADER_DATA_ADDR`).
 const _: () = assert!(core::mem::offset_of!(DosDllHeader, data) == 0x10);
@@ -544,7 +543,6 @@ pub struct DosRuntimePage {
     pub native_vga: u8,
     pub native_sb: u8,
     pub sb_hw_present: u8,
-    pub mouse_cb_ready: u8,
     pub voodoo_enabled: u8,
     /// The emulated VGA's planar window (`0xA0000..0xC0000`) traps: DOS.DLL
     /// emulates its page faults.

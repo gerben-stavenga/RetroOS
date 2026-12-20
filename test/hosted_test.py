@@ -31,6 +31,7 @@ import json
 import shutil
 import tarfile
 import tempfile
+import threading
 import time
 
 from artifacts import artifact_path
@@ -156,10 +157,39 @@ def main():
         cmdline += ["--host-c-root", args.host_c_root]
     cmdline.append(args.directory)
 
-    # Drive keys on stdin; capture the kernel log from stderr (the 0xE9 sink).
+    # Drive keys on stdin; capture the kernel log from stderr (the 0xE9 sink)
+    # as it arrives, so a log-only test can end once its verdict is in.
     proc = subprocess.Popen(cmdline, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE)
+    chunks = []
+    reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: proc.stderr.read1(65536), b"")),
+                              daemon=True)
+    reader.start()
+
+    def log_text():
+        return b"".join(chunks).decode("utf-8", "replace")
+
+    # The run is decided once every expected line is in (pass) or a
+    # forbidden one is (fail). Screen checks need the settled screen.
+    log_only = bool(args.expect_log) and not args.expect_screen and not args.screenshot
+    def decided():
+        if not log_only:
+            return False
+        log = log_text()
+        return (all(s in log for s in args.expect_log)
+                or any(s in log for s in args.forbid_log))
+
+    def wait(secs):
+        """Sleep `secs` (capped by the deadline); True once the run is decided."""
+        end = min(time.time() + secs, deadline)
+        while time.time() < end:
+            if decided():
+                return True
+            time.sleep(0.1)
+        return decided()
+
     deadline = time.time() + args.timeout
+    done = False
     try:
         if args.until_exit:
             # The program shuts the host down itself: a clean exit is the pass path.
@@ -173,7 +203,9 @@ def main():
             if time.time() > deadline:
                 break
             if kind == "wait":
-                time.sleep(val)
+                if wait(val):
+                    done = True
+                    break
             else:
                 try:
                     proc.stdin.write(val)
@@ -183,17 +215,20 @@ def main():
                 time.sleep(0.15)  # let the guest service the keystroke
         # Let the screenshot watcher (1 Hz) capture the settled screen.
         remaining = max(0.0, deadline - time.time())
-        time.sleep(0 if args.until_exit else min(1.5, remaining))
+        if not (args.until_exit or done):
+            wait(min(1.5, remaining))
     finally:
         # The host binary runs until we stop it; if it is already gone, it
         # crashed or aborted — that is a failure in itself, never a pass.
         died_early = proc.poll()
         proc.terminate()
         try:
-            log = proc.communicate(timeout=5)[1].decode("utf-8", "replace")
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-            log = proc.communicate()[1].decode("utf-8", "replace")
+            proc.wait()
+        reader.join(timeout=5)
+        log = log_text()
 
     screen = ""
     if os.path.exists(shot):
@@ -220,6 +255,10 @@ def main():
 
     if fails:
         print("FAIL:", "; ".join(fails))
+        out_dir = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
+        if out_dir:
+            with open(os.path.join(out_dir, "kernel.log"), "w") as f:
+                f.write(log)
         lines = log.splitlines()
         # Register dumps can push the actual panic out of a short tail.
         # Keep the panic and its complete diagnostic in CI failure output.

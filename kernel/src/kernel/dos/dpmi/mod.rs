@@ -12,7 +12,6 @@
 
 extern crate alloc;
 
-use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
 use crate::kernel::dos;
@@ -25,29 +24,6 @@ pub(in crate::kernel::dos) use self::descriptors::{
     desc_base, desc_limit, install_kernel_ldt_slots, seg_base, seg_is_32,
 };
 
-/// Dispatch PM traps from the ROM control slots (`0xFF70..0xFFAF`).
-#[inline(never)]
-pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
-    machine: &mut A,
-    _bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    _kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    slot: dos::ControlSlot,
-) -> thread::KernelAction {
-    use dos::ControlSlot;
-    match slot {
-        ControlSlot::ResumeContinuation => {
-            super::enter_user_irq(machine, regs, 1, 0);
-            thread::KernelAction::Done
-        }
-        ControlSlot::MouseCbRet => {
-            dos.pc.mouse.cb_in_flight = false;
-            super::enter_user_irq(machine, regs, 9, 0);
-            thread::KernelAction::Done
-        }
-    }
-}
 
 // ============================================================================
 // DPMI session activation (called by Ring-3 `DOS.DLL` via `SYS_MODIFY_LDT` op 4)
@@ -56,7 +32,6 @@ pub(in crate::kernel::dos) fn pm_stub_dispatch<A: crate::Core>(
 /// Attach kernel VIF state after Ring-3 `DOS.DLL` (`dos_dpmi_enter`) has
 /// installed `LDT[16..19]`, converted `PSP[0x2C]`, seeded `DLL_PSP_CACHE_ADDR`,
 /// populated `PM_VECTORS`, and written client metadata to `DosDllData`.
-/// Enables `VIF` so the client starts with virtual interrupts enabled.
 pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
     _machine: &mut A,
     dos: &mut thread::DosState<A>,
@@ -65,7 +40,6 @@ pub(in crate::kernel::dos) fn activate_from_dll<A: crate::Core>(
     let use32 = (regs.rcx as u32) != 0;
     dos.pm_dos = !use32;
     dos.dpmi_active = true;
-    regs.frame.rflags |= eflags::VIF_FLAG as u64;
     regs.rax = 0;
 }
 

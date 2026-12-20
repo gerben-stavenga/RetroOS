@@ -1200,6 +1200,7 @@ pub(crate) fn exec_int21_4b(
     ctx.frame.rflags = u64::from(
         eflags::VM_FLAG | eflags::IF_FLAG | eflags::VIF_FLAG | 0x2 | (viopl << eflags::IOPL_SHIFT),
     );
+    crate::gp::publish_vcpu(ctx);
     let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
     ExecResult::Ok
 }
@@ -1291,6 +1292,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
 
         let ctx = user_pf_ctx_mut();
         *ctx = parent.regs;
+        crate::gp::publish_vcpu(ctx);
         let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
         return;
     }
@@ -1347,6 +1349,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
                 ctx.frame.rflags = u64::from(
                     eflags::VM_FLAG | eflags::IF_FLAG | 0x2 | (viopl << eflags::IOPL_SHIFT),
                 );
+                crate::gp::publish_vcpu(ctx);
                 let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
                 return;
             }

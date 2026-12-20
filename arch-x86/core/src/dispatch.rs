@@ -6,7 +6,7 @@ use crate::call::{Request, arch_call};
 use crate::descriptors::RING1_CS;
 use crate::kernel_call::arch_dispatch;
 use crate::live_paging as paging;
-use crate::mapping::{load_user_vcpu_in, store_user_vcpu_in, write_user_bytes};
+use crate::mapping::write_user_bytes;
 use crate::trap::{self, GuestTrapAction, IrqAckAction, PfRoute, Privilege, Ring1TrapAction, is_hw_irq};
 use crate::x86_defs::ESPFIX_SS;
 use crate::{
@@ -15,7 +15,6 @@ use crate::{
 };
 use arch_abi::{ExecutionProfileStage as Stage, KernelEvent as KE, Regs, eflags};
 
-use arch_abi::trap_config::VCPU_BITS;
 
 // Keep the dispatch frame off the direct-to-IRET path.
 #[inline(never)]
@@ -23,7 +22,6 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     ctx: &mut Core<H>,
     regs: &mut Regs,
     from: Privilege,
-    vm86: bool,
     wide: bool,
     request: Request<'_, E, crate::x86_defs::FxState>,
 ) -> bool {
@@ -35,12 +33,6 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         from == Privilege::Kernel && regs.int_num == trap::VEC_BREAKPOINT && regs.rax == arch_call::EXECUTE;
     match from {
         Privilege::Guest => {
-            if !(vm86 && crate::cpu::vme_enabled(&ctx.hw)) {
-                if let Some(va) = ctx.state.user_trap_config.vcpu_va {
-                    let bits = load_user_vcpu_in(ctx, va) & VCPU_BITS;
-                    regs.frame.rflags = (regs.frame.rflags & !u64::from(VCPU_BITS)) | u64::from(bits);
-                }
-            }
             ctx.hw.time(Stage::Ring0ExitFrameIn);
             if let Outcome::ReturnToKernel(event) = guest_trap(ctx, regs) {
                 return_to_kernel(ctx, regs, event);
@@ -75,17 +67,6 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         Privilege::Arch => unreachable!(),
     }
 
-    // Publish the vCPU word before the reserve check: the store may privatize
-    // its page from the fault reserve, and the guest must not run on a reserve
-    // below `FAULT_PAGES`. A store left undone for lack of pages is repeated on
-    // the next entry, which the check below forces through the kernel.
-    let hardware_vif = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0 && crate::cpu::vme_enabled(&ctx.hw);
-    let guest_flags = crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif);
-    if guest_flags.is_some() && !hardware_vif {
-        if let Some(va) = ctx.state.user_trap_config.vcpu_va {
-            store_user_vcpu_in(ctx, va, regs.frame.rflags as u32 & VCPU_BITS);
-        }
-    }
     if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs)
         == Privilege::Guest
         && !ctx.state.supply.core.can_fault()

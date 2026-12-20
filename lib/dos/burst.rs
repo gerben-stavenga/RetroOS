@@ -454,9 +454,12 @@ pub(crate) fn resume_user_frame(regs: &Regs) -> ! {
 fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
     let mut regs = *regs;
     let vm86 = regs.flags32() & VM_FLAG != 0;
+    // The learner may interpret the window's closing `STI`/`POPF`/`IRET`:
+    // publish the virtual IF it leaves, not the one it was handed.
     if !vm86 && crate::vif::is_learning() && crate::vif::on_step(&mut regs) {
         step_user_frame(&regs);
     }
+    crate::gp::publish_vcpu(&regs);
     if let Some(kind) = sync {
         let force = matches!(kind, SyncKind::SbEoi(_) | SyncKind::Irq { force: true });
         if force || !crate::exc::probe_delay_active() {
@@ -465,10 +468,9 @@ fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
             }
             let now_ns = dos_chipset_now_ns();
             let chipset = crate::irq::chipset_mut(now_ns);
-            let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
-            chipset.set_armed_deadline_ns(dl);
-            let status = (u32::from(chipset.vpic.peek().is_some()) << 16)
-                | u32::from(chipset.vpic.irr_mask());
+            let dl = crate::irq::wake_deadline(chipset, &mut regs, now_ns);
+            let status = u32::from(chipset.vpic.irr_mask());
+            crate::gp::publish_vcpu(&regs);
             let kind_arg = match kind {
                 SyncKind::Irq { .. } => 0,
                 SyncKind::SbEoi(irq) => (3u32 << 24) | u32::from(irq),
@@ -514,17 +516,16 @@ fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
     }
     if vm86 {
         // Only ring 0 can set EFLAGS.VM: the kernel's frame resume enters VM86.
-        sync_vcpu(&regs);
         regs.frame.rflags &= !u64::from(TF_FLAG);
         resume_via_kernel(&regs);
     }
-    sync_vcpu(&regs);
     pm_jump(&regs, regs.ip32(), regs.code_seg());
 }
 
 /// Resume `regs` through ring 1 (`SYS_SIGRETURN(6)`, frame in
 /// `USER_PF_CTX_DATA`): the way into VM86, and into a stepped frame.
 pub(crate) fn resume_via_kernel(regs: &Regs) -> ! {
+    crate::gp::publish_vcpu(regs);
     unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, *regs) };
     let _ = os_syscall3(SYS_SIGRETURN, 6, 0, 0);
     unreachable!()
@@ -584,21 +585,11 @@ pub(crate) extern "C" fn dos_enter_rom_vm86() -> ! {
     resume_via_kernel(&regs);
 }
 
-/// Publish the client's virtual IF to the VCPU word ring 0 and the arch
-/// `#GP` handler read (VIP stays theirs).
-fn sync_vcpu(regs: &Regs) {
-    let vcpu = crate::gp::vcpu();
-    let old = unsafe { core::ptr::read_volatile(vcpu) };
-    let new = (old & !VIF_FLAG) | (regs.flags32() & VIF_FLAG);
-    if new != old {
-        unsafe { core::ptr::write_volatile(vcpu, new) };
-    }
-}
-
 /// Resume the client for exactly one instruction with TF set, via Ring 1
 /// (`SYS_SIGRETURN(6)`). The client stack is never touched. The `#DB` after
 /// the instruction comes back to DOS.DLL's exception-1 entry.
 pub(crate) fn step_user_frame(regs: &Regs) -> ! {
+    crate::gp::publish_vcpu(regs);
     crate::exc::arm_step(regs);
     let mut regs = *regs;
     regs.set_flag32(crate::exc::STEP_MARK);
@@ -613,6 +604,7 @@ pub(crate) fn step_user_frame(regs: &Regs) -> ! {
 /// travels in the flags image: only the arch step resume sets it. ID does
 /// (DOS.DLL's step mark, else the client's own).
 pub(crate) fn pm_jump(regs: &Regs, eip: u32, cs: u16) -> ! {
+    crate::gp::publish_vcpu(regs);
     let blk = PmResumeBlock {
         eip,
         cs,
@@ -660,6 +652,7 @@ pub(crate) fn pm_jump(regs: &Regs, eip: u32, cs: u16) -> ! {
 }
 
 fn decline_user_frame() -> ! {
+    crate::gp::publish_vcpu(unsafe { &*(&raw const USER_PF_CTX_DATA) });
     let _ = os_syscall3(SYS_SIGRETURN, 2, 0, 0);
     loop {
         unsafe { core::arch::asm!("ud2", options(noreturn)) };

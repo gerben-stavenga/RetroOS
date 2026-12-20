@@ -56,7 +56,14 @@ fn read_ipc_regs<A: crate::Core>(machine: &mut A) -> Regs {
 }
 
 /// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
+/// TMPDBG: [0..16) upcall ops, [16..24) sigreturn sub-ops, [24..32) sync kinds.
+pub static TMPDBG_COUNT: [core::sync::atomic::AtomicU32; 32] = [const { core::sync::atomic::AtomicU32::new(0) }; 32];
+fn tmpdbg(i: usize) { TMPDBG_COUNT[i.min(31)].fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
+
+pub static TMPDBG_CSIP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
+    tmpdbg(op as usize & 15);
+    TMPDBG_CSIP.store((regs.frame.cs << 32) | (regs.frame.rip & 0xFFFF_FFFF) | (regs.frame.rflags & 0x2_0000) << 47, core::sync::atomic::Ordering::Relaxed);
     let hdr = dos::dos_dll_header();
     let bytes = bytemuck::bytes_of(regs);
     crate::kernel::memory::ipc(machine)[..bytes.len()].copy_from_slice(bytes);
@@ -145,13 +152,12 @@ impl LaunchPolicy {
 /// mapped at `DOS_RUNTIME_VA`. Eliminates all Ring-1 `GuestBytes` accesses
 /// to live DOS runtime state.
 /// Build the DOS/Win16 Ring-3 `UserTrapConfig` pointing at `DOS.DLL`'s
-/// linker-exported `_dos_trap_entry`, `arch_regs_page` (//arch-abi:regs_page), `_dpmi_vec_table`, and `DOS_VCPU`.
+/// linker-exported `_dos_trap_entry`, `arch_regs_page` (//arch-abi:regs_page), and `_dpmi_vec_table`.
 pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
     let hdr = dosabi::dos_dll_header();
     arch_abi::UserTrapConfig {
         handler32: Some((hdr.trap_entry, hdr.trap_stack_page)),
         handler64: None,
-        vcpu_va: Some(hdr.vcpu_word),
     }
 }
 
@@ -238,12 +244,6 @@ impl DosRuntime {
     pub fn set_irq_deferred<A: crate::Core>(machine: &mut A, v: u8) {
         crate::kernel::memory::write(machine, runtime_offset!(irq_deferred), &[v])
             .expect("DOS runtime page is mapped");
-    }
-    pub fn mouse_cb_ready<A: crate::Core>(machine: &mut A) -> bool {
-        let mut b = [0u8; 1];
-        crate::kernel::memory::read(machine, runtime_offset!(mouse_cb_ready), &mut b)
-            .expect("DOS runtime page is mapped");
-        b[0] != 0
     }
     pub fn voodoo_base<A: crate::Core>(machine: &mut A) -> u32 {
         let mut b = [0u8; 4];
@@ -591,10 +591,10 @@ pub struct KernelExecScope {
 /// | Mode | Trap / CS:IP                        | Routes to                               | Slot space                       |
 /// |------|-------------------------------------|-----------------------------------------|----------------------------------|
 /// | VM86 | `0xCC` at `ROM_SEG:FE70..FF6F`     | `dos::rm_vector_dispatch`               | Vector table: `0..255`           |
-/// | VM86 | `0xCC` at `ROM_SEG:FF70..FFAF`     | `dos::rm_ctrl_dispatch`                 | Control/callback table: `0..63`  |
+/// | VM86 | `0xCC` at `ROM_SEG:FF70..FFAF`     | DOS.DLL continuation / mouse return     | Control/callback table: `0..63`  |
 /// | VM86 | `INT 31h` (IVT -> ROM `int3`)        | `dos::rm_native_syscall`                | Synth INT 31h (COMMAND.COM)      |
 /// | PM   | `0xCC` at `ROM_SEL:FE70..FF6F` | `mode_transitions::vector_stub_reflect` | Per-vector default reflection    |
-/// | PM   | `0xCC` at `ROM_SEL:FF70..FFAF` | `dpmi::pm_stub_dispatch`                | PM host-stub return trampolines  |
+/// | PM   | `0xCC` at `ROM_SEL:FF70..FFAF` | DOS.DLL continuation / mouse return     | PM host-stub return trampolines  |
 /// | PM   | `INT 31h`                           | `dpmi::dpmi_api`                        | DPMI services (by AX)            |
 ///
 /// Lives at the personality root because INT 31h spans both submodules
@@ -688,9 +688,6 @@ fn trace_interrupt(mode: crate::UserMode, cs: u16, regs: &Regs, trap_vector: u8)
 
 fn dispatch_rom_trap<A: crate::Core>(
     machine: &mut A,
-    bios_display: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
     regs: &mut Regs,
     trap: RomTrap,
 ) -> thread::KernelAction {
@@ -702,9 +699,10 @@ fn dispatch_rom_trap<A: crate::Core>(
         (UserMode::VM86, RomTrap::Vec(v)) => {
             lib::compact_panic!("VM86: unexpected ROM vector trap {:#04x}", v);
         }
-        (UserMode::VM86, RomTrap::Ctrl(slot)) => dos::rm_ctrl_dispatch(machine, kt, dos, regs, slot),
         (_, RomTrap::Vec(_))                  => { enter_user_irq(machine, regs, 5, 0); thread::KernelAction::Done }
-        (_, RomTrap::Ctrl(slot))              => dpmi::pm_stub_dispatch(machine, bios_display, kt, dos, regs, slot),
+        // Both modes: DOS.DLL resumes the interrupted client.
+        (_, RomTrap::Ctrl(ControlSlot::ResumeContinuation)) => { enter_user_irq(machine, regs, 1, 0); thread::KernelAction::Done }
+        (_, RomTrap::Ctrl(ControlSlot::MouseCbRet))         => { enter_user_irq(machine, regs, 9, 0); thread::KernelAction::Done }
     }
 }
 
@@ -772,12 +770,13 @@ fn handle_event_inner<A: crate::Core>(
                 if !is_vm86 && cs == arch_abi::USER_CS {
                     // SYS_MODIFY_LDT mutates dos.ldt/ldt_alloc; SYS_WRITE uses dos for putchar.
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN {
+                        tmpdbg(16 + (regs.rbx as usize & 7));
+                        if regs.rbx as u32 == 5 { tmpdbg(24 + ((regs.rcx as u32 >> 24) as usize & 7)); }
                         if regs.rbx as u32 == 4 {
                             let hw_irq_mode = regs.rcx as u32;
                             let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
                             let status = regs.rdi as u32;
                             dos.pc.next_timer_ns = dl;
-                            dos.pc.irq_pending = (status >> 16) != 0;
                             dos.pc.irq_lines.sync_irr(status as u16);
                             dos.pc.event_deferred = false;
                             if hw_irq_mode == 0 {
@@ -796,18 +795,21 @@ fn handle_event_inner<A: crate::Core>(
                                 let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
                                 let status = regs.rdi as u32;
                                 dos.pc.next_timer_ns = dl;
-                                dos.pc.irq_pending = (status >> 16) != 0;
                                 dos.pc.irq_lines.sync_irr(status as u16);
                                 match kind {
                                     0 => {} // SyncIrq
                                     3 => {
                                         dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
-                                        dos.pc.irq_pending = true;
+                                        // Its next block may be due: let DOS.DLL look now.
+                                        dos.pc.next_timer_ns = 0;
                                     }
                                     _ => {}
                                 }
                             } else {
+                                // Deliver now: the client enabled interrupts
+                                // with one latched.
                                 dos.pc.event_deferred = false;
+                                dos.pc.next_timer_ns = 0;
                             }
                             *regs = read_ipc_regs(machine);
                             return thread::KernelAction::Done;
@@ -1013,7 +1015,7 @@ fn handle_event_inner<A: crate::Core>(
                     return syscall(machine, kt, dos, regs);
                 }
                 if let Some(trap) = rom_trap_kind(regs.mode(), cs, ip) {
-                    return dispatch_rom_trap(machine, bios_display, kt, dos, regs, trap);
+                    return dispatch_rom_trap(machine, regs, trap);
                 }
             }
             if n == 0x31 {
@@ -1542,32 +1544,13 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         return;
     }
 
-    let vif = regs.frame.rflags & (eflags::VIF_FLAG as u64) != 0;
-    let vip = regs.frame.rflags & (eflags::VIP_FLAG as u64) != 0;
-    // When IF=0 (VIF=0) and VIP=1 is already latched for a pending IRQ, no
-    // maskable hardware IRQ can be delivered until STI/POPF/IRET traps under
-    // VME. Suppressing redundant PIT/RTC preemption wakeups avoids starving
-    // high-rate CLI polling loops (e.g. Battle Chess's 27 kHz PC speaker PWM).
-    let masked_and_latched = !vif && vip && dos.pc.irq_pending;
-    dos.pc.irq_masked_latched = masked_and_latched;
-    let mouse_ready = vif && !dos.pc.mouse.cb_in_flight && DosRuntime::mouse_cb_ready(machine);
-    if mouse_ready {
-        regs.clear_flag32(eflags::VIP_FLAG);
-        dos.pc.mouse.cb_in_flight = true;
-        enter_user_irq(machine, regs, 8, 0);
-        return;
-    }
-
-    let needs_poll = (!masked_and_latched && now >= dos.pc.next_timer_ns)
+    // Delivery is DOS.DLL's (it owns the virtual IF): wake it at the deadline
+    // it last reported, or for new input.
+    let needs_poll = now >= dos.pc.next_timer_ns
         || dos.pc.has_keys()
         || dos.pc.has_mouse()
-        || dos.pc.irq_lines.has_changes()
-        || (dos.pc.irq_pending && (vif || !vip))
-        || (!dos.pc.irq_pending && vip);
+        || dos.pc.irq_lines.has_changes();
     if !needs_poll {
-        if !dos.pc.irq_pending {
-            regs.clear_flag32(eflags::VIP_FLAG);
-        }
         return;
     }
 

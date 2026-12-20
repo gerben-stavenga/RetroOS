@@ -33,7 +33,7 @@
 //! `#GP` instruction closes its window just before it instead of just after
 //! it, as the `POPF` it stands for would have.
 
-use arch_abi::eflags::{ID_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
+use arch_abi::eflags::{ID_FLAG, NT_FLAG, TF_FLAG, VIF_FLAG, VM_FLAG};
 use arch_abi::Regs;
 
 use crate::irq::USER_PF_CTX_DATA;
@@ -61,11 +61,7 @@ pub(crate) fn install() {
 pub(crate) fn record(vector: u8) -> Regs {
     let mut regs = crate::gp::trap_frame();
     regs.int_num = u64::from(vector);
-    if regs.flags32() & VM_FLAG == 0 {
-        let bits = unsafe { core::ptr::read_volatile(crate::gp::vcpu()) }
-            & (VIF_FLAG | VIP_FLAG);
-        regs.frame.rflags = (regs.frame.rflags & !u64::from(VIF_FLAG | VIP_FLAG)) | u64::from(bits);
-    }
+    crate::gp::load_vcpu(&mut regs);
     regs
 }
 
@@ -168,6 +164,7 @@ fn report_probe_delay() -> bool {
 
 /// Ask the kernel's DPMI host to deliver exception `vector` to the client.
 fn raise(regs: Regs, vector: u8) -> ! {
+    crate::gp::publish_vcpu(&regs);
     unsafe { core::ptr::write(&raw mut USER_PF_CTX_DATA, regs) };
     let _ = os_syscall3(SYS_SIGRETURN, 8, u32::from(vector), 0);
     loop {

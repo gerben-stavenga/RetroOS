@@ -33,10 +33,6 @@ pub struct UserTrapConfig {
     /// jumps to `USER_CS64 : entry_rip` with `RSP = RDI = frame_va` and
     /// `RSI = vector`.
     pub handler64: Option<(u64, u64)>,
-
-    /// Optional 32-bit user VA of a 4-byte `VIF`/`VIP` word synced with
-    /// hardware `RFLAGS.{VIF,VIP}` across Ring-3 execution (VM86/DPMI).
-    pub vcpu_va: Option<u32>,
 }
 
 impl UserTrapConfig {
@@ -52,9 +48,6 @@ impl UserTrapConfig {
     }
 }
 
-
-/// Hardware `VIF` / `VIP` bits carried in [`UserTrapConfig::vcpu_va`].
-pub const VCPU_BITS: u32 = crate::eflags::VIF_FLAG | crate::eflags::VIP_FLAG;
 
 /// Bytes reserved at the top of a handler's `stack_page` for the [`Regs`]
 /// dump (27 × `u64` = 216, rounded to 16).

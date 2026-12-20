@@ -102,9 +102,8 @@ pub trait X86 {
     /// Whether this CPU/backend supports executing 64-bit user code.
     fn user_64_supported(&self) -> bool;
 
-    /// Install the Ring-3 trap reflection (`handler32`, `handler64`,
-    /// `vcpu_va`) for what runs next on this
-    /// CPU, and hand back the one it replaces.
+    /// Install the Ring-3 trap reflection (`handler32`, `handler64`) for what
+    /// runs next on this CPU, and hand back the one it replaces.
     fn swap_user_trap_config(&mut self, cfg: crate::UserTrapConfig) -> crate::UserTrapConfig;
 
 

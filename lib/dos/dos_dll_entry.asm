@@ -308,7 +308,6 @@ times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
     dd _PM_VECTORS_DATA
     dd _dos_trap_entry
     dd _arch_regs_page
-    dd _DOS_VCPU
 
 ; 0x0FD0: Ring-0 -> Ring-3 IRQ delivery / continuation entry (CS = USER_CS).
 times (0x0FD0 - ($ - _dpmi_vec_table)) db 0x90
@@ -1021,10 +1020,10 @@ _dos_trap_entry:
     jmp .dispatch
 
 .fast_sti:
-    mov eax, dword [_DOS_VCPU]
+    ; A latched IRQ (VIP) is delivered before the STI retires: the slow path.
+    test dword [_DOS_VCPU], TF_VIP
+    jnz .slow_gp
     or dword [_DOS_VCPU], TF_VIF
-    test eax, TF_VIP
-    jnz .fast_resume
     inc ecx
     jmp .fast_resume
 
@@ -1035,6 +1034,10 @@ _dos_trap_entry:
 .fast_resume:
     add dword [TF_BASE + TF_EIP], ecx
     jmp _arch_regs_resume32
+
+.slow_gp:
+    mov eax, 13
+    jmp .dispatch
 
 .dispatch:
     ; Flat DOS.DLL runtime faults (non-#DB, non-#PF) decline to kernel instead

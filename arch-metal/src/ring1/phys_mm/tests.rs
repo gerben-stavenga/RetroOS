@@ -87,7 +87,6 @@ fn reclaimed_page_can_be_donated_once() {
     assert_eq!(free_page_count(), 1);
 
     let mut pages = page_batch(64);
-    assert_eq!(pages.numbers(), &[258]);
     let page = Page::from_owned(pages.take().unwrap());
     assert_eq!(page.number(), 258);
     assert!(pages.is_empty());

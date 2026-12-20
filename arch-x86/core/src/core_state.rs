@@ -84,7 +84,6 @@ impl CoreState {
             user_trap_config: arch_abi::UserTrapConfig {
                 handler32: None,
                 handler64: None,
-                vcpu_va: None,
             },
             apic_id: None,
             clean_fx: FxState::zeroed(),

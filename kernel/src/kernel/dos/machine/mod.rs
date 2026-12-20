@@ -169,8 +169,6 @@ impl IrqLines {
 pub struct PcMachine {
     pub irq_lines: IrqLines,
     pub next_timer_ns: u64,
-    pub irq_pending: bool,
-    pub irq_masked_latched: bool,
     pub event_deferred: bool,
     pub key_queue: [u16; 32],
     pub key_head: u8,
@@ -280,7 +278,6 @@ impl PcMachine {
             || self.has_keys()
             || self.has_mouse()
             || self.irq_lines.has_changes()
-            || self.irq_pending
             || crate::kernel::net::lan::serial_has_rx()
     }
 }
@@ -315,13 +312,11 @@ impl AudioDevices {
 /// Mouse packets are delivered via `UserEventRing` (`USER_EV_MOUSE`) and
 /// processed entirely in Ring-3 `DOS.DLL`.
 pub struct MouseState {
-    pub cb_in_flight: bool,
 }
 
 impl MouseState {
     pub const fn new() -> Self {
         Self {
-            cb_in_flight: false,
         }
     }
 }
@@ -396,8 +391,6 @@ impl PcMachine {
         Box::init(init!(Self {
             irq_lines: IrqLines::new(),
             next_timer_ns: now_ns.saturating_add(54_925_400),
-            irq_pending: false,
-            irq_masked_latched: false,
             event_deferred: false,
             key_queue: [0; 32],
             key_head: 0,

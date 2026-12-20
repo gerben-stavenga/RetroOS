@@ -393,11 +393,7 @@ impl X86 for Interp {
             Some((e, s)) => { flags |= 2; (e, s) }
             None => (0, 0),
         };
-        let vc = match cfg.vcpu_va {
-            Some(v) => { flags |= 8; u64::from(v) << 32 }
-            None => 0,
-        };
-        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, vc, 0], |_| {}, |_| {});
+        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, 0, 0], |_| {}, |_| {});
         INSTALLED.with(|c| c.replace(cfg))
     }
     fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }

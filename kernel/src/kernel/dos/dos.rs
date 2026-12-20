@@ -8,7 +8,6 @@ mod lowmem;
 use arch_abi::eflags;
 use crate::Regs;
 use crate::kernel::thread;
-use crate::kernel::dos::machine::vm86_cs;
 pub(crate) use self::lowmem::{
     ControlSlot, ROM_BASE, ROM_CTRL_COUNT, ROM_CTRL_OFF,
     ROM_SEG, ROM_VEC_COUNT, ROM_VEC_OFF, dos_dll_data_addr, dos_dll_header,
@@ -23,36 +22,6 @@ pub(super) use self::lowmem::{
 pub(super) use self::console::dos_putchar;
 use self::console::log_dos_byte;
 
-/// Dispatch INT 31h from the stub array's CONTROL view (CS ==
-/// `ROM_SEG`): the far-call entry points and continuation parks the
-/// kernel hands out. Slot = (IP - STUB_BASE - 2) / 2 — the same arithmetic
-/// as PM's `pm_stub_dispatch` over `SPECIAL_STUB_SEL`. Far-call entries
-/// (XMS, save/restore) have a CS/IP frame to pop; everything else either
-/// switches mode outright or owns its unwind.
-#[inline(never)]
-pub(super) fn rm_ctrl_dispatch<A: crate::Core>(
-    machine: &mut A,
-    _kt: &mut thread::KernelThread<A>,
-    dos: &mut thread::DosState<A>,
-    regs: &mut Regs,
-    slot: ControlSlot,
-) -> thread::KernelAction {
-    debug_assert_eq!(vm86_cs(regs), ROM_SEG, "rm_ctrl_dispatch: CS must be ROM_SEG");
-
-    let action = match slot {
-        ControlSlot::ResumeContinuation => {
-            super::enter_user_irq(machine, regs, 1, 0);
-            thread::KernelAction::Done
-        }
-        ControlSlot::MouseCbRet => {
-            dos.pc.mouse.cb_in_flight = false;
-            super::enter_user_irq(machine, regs, 9, 0);
-            thread::KernelAction::Done
-        }
-    };
-
-    action
-}
 
 /// INT 31h from real mode user code. AH selects subfunction.
 /// On success: AX=0, CF=0. On error: AX=errno (unsigned), CF=1.

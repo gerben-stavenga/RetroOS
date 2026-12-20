@@ -92,7 +92,6 @@ thread_local! {
         const { core::cell::Cell::new(arch_abi::UserTrapConfig {
             handler32: None,
             handler64: None,
-            vcpu_va: None,
         }) };
 }
 
@@ -109,13 +108,6 @@ fn write_guest_bytes_32(va: u32, bytes: &[u8]) -> bool {
         unsafe { p.write_volatile(b); }
     }
     true
-}
-
-fn store_vcpu(bits: u32) {
-    if let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) {
-        let masked = bits & arch_abi::trap_config::VCPU_BITS;
-        let _ = write_guest_bytes_32(va, &masked.to_le_bytes());
-    }
 }
 
 /// Real-mode `INT`/fault reflection done *in place* on the live Unicorn state:
@@ -412,11 +404,6 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
         // access via `Deref<Target=Regs>`) is a safe reborrow of it.
         let vcpu = unsafe { &mut *(&raw mut vcpu::REGS) };
         let mode = vcpu.mode();
-        // Protected-mode virtual IF lives in the arch VCPU word while the
-        // guest runs (ring-3 handlers change it), as on metal without PVI.
-        if mode == UserMode::Mode32 {
-            store_vcpu(vcpu.flags32() & (eflags::VIF_FLAG | eflags::VIP_FLAG));
-        }
         // Internal resumes share this call's deadline. A new execute call
         // starts its own limit; no timer state survives the return.
         if crate::machine::now() >= deadline {
@@ -472,7 +459,6 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
                     // Check the reserve before resuming, not at the next fault.
                     if !crate::phys::can_fault() {
                         store_regs(uc, vcpu, mode);
-                        load_vcpu(vcpu);
                         return KernelEvent::Irq;
                     }
                     let eip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
@@ -491,7 +477,6 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
             run = uc.emu_start(eip, 0xFFFF_FFFF, 0, 1);
         }
         store_regs(uc, vcpu, mode);
-        load_vcpu(vcpu);
         // A page fault that demand-paging did not resolve is a genuine SEGV: the
         // kernel signals the thread. Carry CR2 + the #PF error code.
         if matches!(uc.get_data().pending_intr, Some(14) | Some(8)) && !uc.get_data().pending_is_int {
@@ -792,32 +777,18 @@ fn run_trampoline(uc: &mut Unicorn<'static, Ctx>, frame: &[u32], pre_segs: Optio
 }
 
 /// Configure Unicorn for `mode`, load `REGS`, and return the linear start PC.
-/// The EFLAGS a protected-mode client runs with on the CPU: virtual IF in the
-/// IF slot, real IOPL pinned to 1, NT and VM clear.
+/// The EFLAGS a protected-mode client runs with on the CPU, as on metal: the
+/// real IF on (a native `PUSHF` pushes IF=1; the virtual IF is DOS.DLL's own
+/// word), real IOPL pinned to 1, VM clear. NT is the client's, as on metal:
+/// a VIF carrier (`TF|NT`) its `POPF` loaded must survive a round trip
+/// through the kernel before its `#DB` (the trampoline `iretd` runs with
+/// EFLAGS = 2, so an NT in the popped image is harmless).
 fn pm_hardware_flags(r: &Regs) -> u32 {
-    vif_to_if((r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK & !eflags::NT_FLAG) | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE)
+    (r.flags32() & !eflags::VM_FLAG & !eflags::IOPL_MASK) | eflags::IF_FLAG | (1 << eflags::IOPL_SHIFT) | eflags::FIXED_ONE
 }
 
 /// DR6.BS: the `#DB` was a single step.
 const DR6_BS: u32 = 1 << 14;
-
-/// After the guest ran: protected-mode virtual IF comes back from the VCPU
-/// word (ring-3 handlers may have changed it).
-fn load_vcpu(vcpu: &mut crate::vcpu::Vcpu) {
-    if vcpu.mode() == UserMode::Mode32 {
-        let Some(va) = USER_TRAP_CONFIG.with(|c| c.get().vcpu_va) else { return; };
-        let mut raw = [0u8; 4];
-        for (i, b) in raw.iter_mut().enumerate() {
-            if let Some(p) = crate::paging::cpu_write_resolve(va.wrapping_add(i as u32)) {
-                *b = unsafe { p.read_volatile() };
-            } else {
-                return;
-            }
-        }
-        let bits = u64::from(u32::from_le_bytes(raw) & arch_abi::trap_config::VCPU_BITS);
-        vcpu.frame.rflags = (vcpu.frame.rflags & !u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG)) | bits;
-    }
-}
 
 /// Metal's `traps::user_exception`: reflect to registered Ring-3 `handler32`/`handler64`
 /// (or return `Some(KernelEvent::Exception(vector))` if unset / already on handler stack).
@@ -994,9 +965,9 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             r.frame.rflags = u64::from(if_to_vif(flags)) | u64::from(eflags::VM_FLAG);
         }
         UserMode::Mode32 => {
-            // The guest ran at CPL=3/IOPL=1, so CLI/STI #GP'd into the monitor;
-            // mirror the emulated IF (bit 9) into the canonical VIF (bit 19) and
-            // set the real IF = 1.
+            // The guest ran at CPL=3/IOPL=1 with the real IF on. VIF/VIP are
+            // inert in protected mode (no PVI): like the CPU on metal, the run
+            // hands back the ones it was entered with.
             //
             // Preserve the guest's *virtual* IOPL (bits 12-13): that is where the
             // thread's `IfMode` lives (Repair / Iopl3 / Iopl1), carried across the
@@ -1008,7 +979,8 @@ fn store_regs(uc: &mut Unicorn<'static, Ctx>, r: &mut Regs, mode: UserMode) {
             // hardware step, and it is the monitor that clears it when the window
             // closes. (Nothing else can set it: the client's own PUSHF/POPF go
             // through the monitor while a window is open.)
-            r.frame.rflags = u64::from(if_to_vif(flags));
+            let virt = r.frame.rflags & u64::from(eflags::VIF_FLAG | eflags::VIP_FLAG);
+            r.frame.rflags = u64::from((flags & !(eflags::VIF_FLAG | eflags::VIP_FLAG)) | eflags::IF_FLAG) | virt;
             // On a 16-bit stack/code segment only SP / IP are meaningful. The
             // ring-0 → ring-3 `iretd` trampoline leaves the high half of ESP
             // (and possibly EIP) holding stale bits from the trampoline's own
