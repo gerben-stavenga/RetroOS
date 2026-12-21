@@ -71,20 +71,8 @@ pub trait X86 {
     /// Load the LDT (write base+limit into the GDT slot and `LLDT`).
     fn load_ldt(&mut self, ldt: &[u64]);
 
-    /// Notify the backend that the active thread's LDT descriptors changed
-    /// (a DPMI descriptor edit). Metal reads the live hardware LDT, so the
-    /// default is a no-op; the interpreter uses it to re-materialize its
-    /// software copy of the descriptor tables before the next guest entry.
-    fn on_ldt_changed(&mut self) {}
-
     /// Set a per-thread TLS GDT entry. Returns the GDT index or -1 on error.
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32;
-
-    /// Linear base of selector `sel` from the current descriptor tables.
-    fn seg_base(sel: u16) -> u32;
-
-    /// Whether selector `sel` is a 32-bit (D=1) segment.
-    fn seg_is_32(sel: u16) -> bool;
 
     // FPU/SSE state
 
@@ -146,11 +134,6 @@ pub trait Memory {
     /// Replace consecutive entries with authorized backing. Returns unused
     /// table storage and reports the committed prefix on a partial failure.
     fn replace_mappings(&mut self, start: UserPage, entries: &[crate::mapping::Install<'_>], pages: PageInput)
-        -> (Result<(), MappingFailure>, PageInput);
-
-    /// Repeat the authorized entry across a range, retaining a reference for
-    /// each owned occurrence.
-    fn fill_mappings(&mut self, start: UserPage, count: usize, entry: crate::mapping::Install<'_>, pages: PageInput)
         -> (Result<(), MappingFailure>, PageInput);
 
     /// Install `incoming` as the active address space and return the displaced

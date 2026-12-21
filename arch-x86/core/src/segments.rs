@@ -114,7 +114,7 @@ fn descriptor_base(desc: u64) -> u32 {
 }
 
 /// Null selectors and entries outside the active table return zero.
-pub fn read_descriptor<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> u64 {
+fn read_descriptor<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> u64 {
     let offset = u32::from(sel & !7);
     if sel & 4 == 0 {
         let slot = offset as usize / 8;
@@ -132,13 +132,6 @@ pub fn read_descriptor<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> u64 {
         return 0;
     }
     ctx.hw.load::<u64>(descriptor_base(ldt).wrapping_add(offset) as usize)
-}
-
-pub fn seg_base<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> u32 {
-    descriptor_base(read_descriptor(ctx, sel))
-}
-pub fn seg_is_32<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> bool {
-    sel == 0 || read_descriptor(ctx, sel) & (1 << 54) != 0
 }
 
 /// Toggle between protected mode and long mode (compatibility)

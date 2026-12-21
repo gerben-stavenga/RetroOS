@@ -8,7 +8,7 @@
 
 use crate::x86::X86 as _;
 use crate::calls::{self, invoke};
-use crate::mapping::{Edit, Replace, Fill};
+use crate::mapping::{Edit, Replace};
 use arch_abi::{MappingFailure, UserPage};
 use crate::paging::AddressSpace;
 use crate::x86::FxState;
@@ -78,13 +78,6 @@ impl X86 for Metal {
     }
 
     fn clean_fx_template(&self) -> FxState { crate::x86::clean_fx_template() }
-
-
-
-    fn seg_base(sel: u16) -> u32 { crate::descriptors::seg_base(sel) }
-
-    fn seg_is_32(sel: u16) -> bool { crate::descriptors::seg_is_32(sel) }
-
 }
 
 impl Memory for Metal {
@@ -119,14 +112,6 @@ impl Memory for Metal {
         crate::memory::with_input(pages, || {
             let mut arguments = Replace { page, entries, result: Ok(()) };
             unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
-            arguments.result
-        })
-    }
-
-    fn fill_mappings(&mut self, page: UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || {
-            let mut arguments = Fill { page, count, entry: entry.entry(), result: Ok(()) };
-            unsafe { invoke(crate::arch_call::FILL_MAPPINGS, &mut arguments); }
             arguments.result
         })
     }

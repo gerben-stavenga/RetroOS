@@ -65,7 +65,7 @@ fn edit_loop(
                     _ => Access::CopyOnWrite,
                 }
             }
-            Edit::ReserveZero { .. } => unreachable!(),
+            Edit::ReserveZero { .. } | Edit::Intercept | Edit::Unmap => unreachable!(),
         };
         let owned = if copy {
             run = 1;
@@ -103,17 +103,22 @@ pub fn edit_range(ops: &mut impl EditMappings, start: UserPage, count: usize,
 ) -> Result<(), MappingFailure> {
     assert_user_range(start, count);
     if count == 0 { return Ok(()); }
-    if let Edit::ReserveZero { access, executable, .. } = operation {
-        let page_map = Mapping {
-            backing: Backing::Borrowed(zero),
-            attributes: Attributes::default().with_executable(executable),
-        };
-        let entry = match access {
-            Protection::None => PageEntry::NoAccess(page_map),
-            Protection::ReadOnly => PageEntry::ReadOnly(page_map),
-            Protection::ReadWrite => PageEntry::CopyOnWrite(page_map),
-        };
-        return ops.fill(start, count, entry);
+    match operation {
+        Edit::ReserveZero { access, executable } => {
+            let page_map = Mapping {
+                backing: Backing::Borrowed(zero),
+                attributes: Attributes::default().with_executable(executable),
+            };
+            let entry = match access {
+                Protection::None => PageEntry::NoAccess(page_map),
+                Protection::ReadOnly => PageEntry::ReadOnly(page_map),
+                Protection::ReadWrite => PageEntry::CopyOnWrite(page_map),
+            };
+            return ops.fill(start, count, entry);
+        }
+        Edit::Intercept => return ops.fill(start, count, PageEntry::Intercepted),
+        Edit::Unmap => return ops.fill(start, count, PageEntry::Absent),
+        Edit::Protect { .. } | Edit::Discard => {}
     }
     edit_loop(ops, start, count, operation, zero)
 }

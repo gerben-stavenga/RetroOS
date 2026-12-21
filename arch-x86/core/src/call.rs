@@ -52,10 +52,8 @@ pub mod arch_call {
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
     pub const REARRANGE_MAPPINGS: u64 = 0x133;
     pub const REPLACE_MAPPINGS: u64 = 0x12F;
-    pub const FILL_MAPPINGS: u64 = 0x130;
     pub const REFRESH_KERNEL: u64 = 0x12C;
     pub const FRAME_OPERATION: u64 = 0x129; // EDX=frame request
-    pub const TRANSFER_MEM: u64 = 0x128; // EDX=request pointer
     pub const EXECUTE: u64 = 0x100; // Swap kernel↔user regs
     pub const ACTIVATE: u64 = 0x101; // EDX=in/out page-table root
     pub const SWITCH_FX: u64 = 0x102; // Swap live FPU/SSE with EDX save area
@@ -90,10 +88,8 @@ pub enum Request<'a, E, Fx> {
         entries: &'a [arch_abi::mapping::Install<'a>],
         result: &'a mut Result<(), arch_abi::MappingFailure>,
     },
-    Fill(&'a mut mapping::Fill),
     Resolve(&'a mut mapping::ResolveUserPage),
     Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
-    Transfer(&'a mut crate::high_paging::Request),
     Activate(SavedRoot<'a, E>),
     SwitchFx(&'a mut Fx),
     Fork(SavedRoot<'a, E>),

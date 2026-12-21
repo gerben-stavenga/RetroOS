@@ -106,6 +106,8 @@ pub enum Edit {
     ReserveZero { access: Protection, executable: bool },
     Protect { access: Protection, executable: bool },
     Discard,
+    Intercept,
+    Unmap,
 }
 
 #[cfg(mapping_extract)]

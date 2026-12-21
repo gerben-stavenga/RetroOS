@@ -16,7 +16,7 @@
 //! it in the IF slot.
 
 use arch_abi::eflags::{self, IF_FLAG, IOPL_MASK, OF_FLAG, RF_FLAG, VIF_FLAG, VIP_FLAG, VM_FLAG};
-use arch_abi::{Regs, UserMode, X86};
+use arch_abi::{Regs, UserMode};
 use instruction::IoSize;
 use crate::KernelEvent;
 
@@ -99,7 +99,7 @@ pub(crate) fn resolve_bios<A: crate::Core, M: BiosMem>(
     }
     super::memory::service(machine);
     let pending = regs.flags32() & (VIF_FLAG | VIP_FLAG) == VIF_FLAG | VIP_FLAG;
-    match decode::<A, M>(mem, regs) {
+    match decode(mem, regs) {
         Some(KernelEvent::Fault) | None if pending => KernelEvent::Irq,
         Some(event) => event,
         None => KernelEvent::Irq,
@@ -126,12 +126,13 @@ fn apply_guest_flags(regs: &mut Regs, popped: u32, op32: bool, iret: bool) {
     regs.set_flags32((nf & eflags::DEFINED_MASK) | eflags::FIXED_ONE);
 }
 
-/// A segment as `(base, 32-bit)`.
-fn view<A: X86>(regs: &Regs, sel: u16) -> (u32, bool) {
+/// A segment as `(base, 32-bit)`. `gp_monitor` only runs for BIOS calls
+/// (VM86 real-mode segments, or flat 32-bit user segments).
+fn view(regs: &Regs, sel: u16) -> (u32, bool) {
     if regs.mode() == UserMode::VM86 {
         (u32::from(sel) << 4, false)
     } else {
-        (A::seg_base(sel), A::seg_is_32(sel))
+        (0, true)
     }
 }
 
@@ -206,11 +207,11 @@ fn vm86_cr0(regs: &mut Regs, opcode: u8, modrm: u8) -> bool {
 }
 
 /// Decode and complete the instruction. `None`: completed, resume.
-fn decode<A: X86, M: BiosMem>(mem: &mut M, regs: &mut Regs) -> Option<KernelEvent> {
+fn decode<M: BiosMem>(mem: &mut M, regs: &mut Regs) -> Option<KernelEvent> {
     use KernelEvent as E;
     let vm86 = regs.mode() == UserMode::VM86;
-    let (cs_base, cs32) = view::<A>(regs, regs.code_seg());
-    let (ss_base, ss32) = view::<A>(regs, regs.stack_seg());
+    let (cs_base, cs32) = view(regs, regs.code_seg());
+    let (ss_base, ss32) = view(regs, regs.stack_seg());
     let stack = Stack { base: ss_base, wide_sp: ss32 };
     let ip = regs.ip32();
     let byte = |mem: &M, i: u32| -> u8 {

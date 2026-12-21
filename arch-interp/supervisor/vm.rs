@@ -155,37 +155,22 @@ fn operation(message: &mut Exchange) {
             };
             call(arch_call::SET_USER_TRAP_CONFIG, &mut cfg);
         }
-        op::TRANSFER_MEM => {
-            let address = a[0];
-            let length = a[1];
-            let to_user = a[2] != 0;
-            let use_reserve = a[3] != 0;
-            assert!(length as usize <= vm::DATA_SIZE);
-            let mut req = arch_x86::HighPagingRequest {
-                address,
-                length,
-                to_user,
-                buffer: message.data.as_mut_ptr() as usize,
-                result: 0,
-            };
-            if use_reserve {
-                let _reserve = arch_x86::memory::FaultGuard::enter();
-                call(arch_call::TRANSFER_MEM, &mut req);
-            } else {
-                call(arch_call::TRANSFER_MEM, &mut req);
-            }
-            message.result[0] = (req.result == 0) as u64;
-        }
         op::RESOLVE_USER_PAGE => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,
                 Err(error) => { message.mapping_result(Err(error)); return; }
             };
             let write = a[1] != 0;
-            message.mapping_result(arch_x86::calls::arch_resolve_user_page(page, write).map(|_| ()));
+            let use_reserve = a[2] != 0;
+            let res = if use_reserve {
+                let _reserve = arch_x86::memory::FaultGuard::enter();
+                arch_x86::calls::arch_resolve_user_page(page, write)
+            } else {
+                arch_x86::calls::arch_resolve_user_page(page, write)
+            };
+            message.mapping_result(res.map(|_| ()));
         }
-        op::REPLACE_MAPPINGS | op::FILL_MAPPINGS
-        | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
+        op::REPLACE_MAPPINGS | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,
                 Err(error) => { message.mapping_result(Err(error)); return; }
@@ -201,11 +186,6 @@ fn operation(message: &mut Exchange) {
                         core::array::from_fn(|i| arch_abi::backend::install(message.entries[i]));
                     let mut request = mapping::Replace { page, entries: &entries[..count], result: Ok(()) };
                     call(arch_call::REPLACE_MAPPINGS, &mut request);
-                    batch(message, request.result);
-                }
-                op::FILL_MAPPINGS => {
-                    let mut request = mapping::Fill { page, count, entry: message.entries[0], result: Ok(()) };
-                    call(arch_call::FILL_MAPPINGS, &mut request);
                     batch(message, request.result);
                 }
                 _ => {
@@ -259,10 +239,6 @@ fn operation(message: &mut Exchange) {
                 trap(arch_call::SET_TLS_ENTRY as u32, a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32)
             };
             message.result[0] = eax as u64;
-        }
-        op::SEGMENT => {
-            message.result[0] = descriptors::seg_base(a[0] as u16) as u64;
-            message.result[1] = descriptors::seg_is_32(a[0] as u16) as u64;
         }
         op::FX_SWITCH => {
             let mut fx = arch_x86::x86::FxState::zeroed();

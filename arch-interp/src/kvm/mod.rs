@@ -84,9 +84,6 @@ impl Memory for Interp {
         }
         (Ok(()), pages)
     }
-    fn fill_mappings(&mut self, start: UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
-        request(op::FILL_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0], |m| { m.entries[0] = entry.entry(); m.put_pages(pages); }, |m| (batch_result(m), unsafe { m.take_pages() }))
-    }
     fn user_page(&mut self, page: UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], MappingError> {
         let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), false));
         match fast {
@@ -131,7 +128,7 @@ enum FastPath {
 
 // Read-only fast-path translation through the shared guest RAM mapping.
 // Never mutates page tables or FrameOwnership refcounts; any write that needs
-// demand allocation or COW dedup delegates to `arch-vm` via `op::TRANSFER_MEM`.
+// demand allocation or COW dedup delegates to `arch-vm` via `op::RESOLVE_USER_PAGE`.
 fn fast_resolve(cpu: &setup::KvmCpu, address: u64, write: bool) -> FastPath {
     use vm_abi::UserMemory;
     const PRESENT: u64 = 1;
@@ -196,13 +193,9 @@ fn vm_transfer_write(
 ) -> bool {
     let use_reserve = supplied.is_none();
     let message = unsafe { &mut *cpu.message };
-    message.operation = op::TRANSFER_MEM;
-    message.args = [address, n as u64, 1, use_reserve as u64, 0, 0];
+    message.operation = op::RESOLVE_USER_PAGE;
+    message.args = [address & !4095, 1, use_reserve as u64, 0, 0, 0];
     assert_eq!(message.page_count, 0, "unclaimed pages in exchange");
-    match src {
-        Some(ptr) => unsafe { core::ptr::copy_nonoverlapping(ptr, message.data.as_mut_ptr(), n); }
-        None => message.data[..n].fill(0),
-    }
     if let Some(pages) = supplied.take() {
         message.put_pages(pages);
     }
@@ -211,7 +204,17 @@ fn vm_transfer_write(
     if !use_reserve {
         *supplied = Some(unsafe { message.take_pages() });
     }
-    message.result[0] != 0
+    if message.mapping_status().is_err() {
+        return false;
+    }
+    let FastPath::Ready(pointer) = fast_resolve(cpu, address, true) else {
+        return false;
+    };
+    match src {
+        Some(ptr) => unsafe { core::ptr::copy_nonoverlapping(ptr, pointer, n); }
+        None => unsafe { core::ptr::write_bytes(pointer, 0, n); }
+    }
+    true
 }
 
 fn valid_range(address: u64, length: usize) -> bool {
@@ -361,6 +364,7 @@ fn descriptors_ready() {
         slot.set((pointer, length, false));
     });
 }
+#[cfg(test)]
 fn ldt_descriptor(selector: u16) -> Option<u64> {
     if selector & 4 == 0 { return None; }
     let index = (selector >> 3) as usize;
@@ -373,6 +377,7 @@ fn ldt_descriptor(selector: u16) -> Option<u64> {
         }
     })
 }
+#[cfg(test)]
 fn decode_seg_base(desc: u64) -> u32 {
     (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
 }
@@ -408,23 +413,8 @@ impl X86 for Interp {
     fn switch_fx(&mut self, fx: &mut Self::Fx) { fx_switch(fx); }
     fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
     fn load_ldt(&mut self, table: &[u64]) { assert!(table.len() <= 8192); LDT.with(|s| s.set((table.as_ptr(), table.len(), true))); descriptors_ready(); }
-    fn on_ldt_changed(&mut self) { LDT.with(|s| { let (p, n, _) = s.get(); s.set((p, n, true)); }); }
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, pages: bool) -> i32 {
         request(op::TLS, [index as u64, base as u64, limit as u64, pages as u64, 0, 0], |_| {}, |m| m.result[0] as i32)
-    }
-    fn seg_base(selector: u16) -> u32 {
-        if let Some(desc) = ldt_descriptor(selector) {
-            return decode_seg_base(desc);
-        }
-        descriptors_ready();
-        request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[0] as u32)
-    }
-    fn seg_is_32(selector: u16) -> bool {
-        if let Some(desc) = ldt_descriptor(selector) {
-            return (desc & (1u64 << 54)) != 0;
-        }
-        descriptors_ready();
-        request(op::SEGMENT, [selector as u64, 0, 0, 0, 0, 0], |_| {}, |m| m.result[1] != 0)
     }
 }
 pub fn fx_switch(fx: &mut crate::machine::FxState) {

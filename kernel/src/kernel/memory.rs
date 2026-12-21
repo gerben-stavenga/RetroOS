@@ -227,7 +227,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
     start.offset(count - 1).expect("invalid device mapping range");
     if flags & arch_abi::MAP_MMIO != 0 {
         fill_with(machine, start, count, |machine, start, count, pages|
-            machine.fill_mappings(start, count, Install::INTERCEPTED, pages))
+        machine.edit_mappings(start, count, Edit::Intercept, pages))
             .expect("cannot install intercepted aperture");
         return;
     }
@@ -271,7 +271,7 @@ pub(crate) fn unmap<A: Core>(machine: &mut A, start: UserPage, count: usize)
     -> Result<(), arch_abi::MappingError>
 {
     fill_with(machine, start, count, |machine, start, count, pages|
-        machine.fill_mappings(start, count, Install::ABSENT, pages))
+        machine.edit_mappings(start, count, Edit::Unmap, pages))
 }
 
 /// Change the permissions of backed pages in the range.

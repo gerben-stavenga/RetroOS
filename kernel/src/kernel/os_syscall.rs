@@ -1036,7 +1036,7 @@ pub fn dispatch<A: crate::Core>(
                                 }
                             }
                         }
-                        machine.on_ldt_changed();
+                        machine.load_ldt(view.ldt);
                         0
                     }
                 }
@@ -1063,7 +1063,7 @@ pub fn dispatch<A: crate::Core>(
                                     view.ldt[idx] = init;
                                     view.alloc[idx / 32] |= 1 << (idx % 32);
                                 }
-                                machine.on_ldt_changed();
+                                machine.load_ldt(view.ldt);
                                 first as i32
                             }
                             None => ENOMEM,
@@ -1103,7 +1103,7 @@ pub fn dispatch<A: crate::Core>(
                         d |= (((base >> 24) & 0xFF) as u64) << 56;
                         view.ldt[idx] = d;
                         view.alloc[idx / 32] |= 1 << (idx % 32);
-                        machine.on_ldt_changed();
+                        machine.load_ldt(view.ldt);
                         idx as i32
                     } else {
                         ENOMEM

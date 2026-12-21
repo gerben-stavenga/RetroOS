@@ -22,12 +22,6 @@ pub fn set_tls_entry(index: i32, base: u32, limit: u32, limit_in_pages: bool) ->
 pub fn load_ldt(base: u32, limit: u32) {
     crate::segments::load_ldt(ctx(), base, limit)
 }
-pub fn seg_base(sel: u16) -> u32 {
-    crate::segments::seg_base(ctx(), sel)
-}
-pub fn seg_is_32(sel: u16) -> bool {
-    crate::segments::seg_is_32(ctx(), sel)
-}
 pub fn setup_syscall() {
     crate::segments::setup_syscall(ctx());
     if crate::current_core_id() == 0 && x86::cpu_capabilities().long_mode() {

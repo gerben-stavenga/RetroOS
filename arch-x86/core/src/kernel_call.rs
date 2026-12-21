@@ -24,7 +24,6 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         Request::Replace { page, entries: incoming, result } => {
             *result = crate::mapping::replace_mappings(ctx, page, incoming);
         }
-        Request::Fill(req) => crate::mapping::fill_mappings(ctx, req),
         Request::Resolve(req) => crate::mapping::resolve_user_page(ctx, req),
         Request::Frame(req) => crate::frames::handle(ctx, req),
         Request::Supply(req) => {
@@ -32,9 +31,6 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
                 crate::memory::supply_pages_in(ctx, core::mem::take(&mut req.0));
             req.0 = unused;
             req.1 = needed;
-        }
-        Request::Transfer(request) => {
-            request.result = crate::high_paging::request(ctx, request);
         }
         Request::Activate(root) => paging::swap_and_activate(ctx, root),
         Request::Fork(root) => paging::fork_current(ctx, root),

@@ -16,13 +16,12 @@ pub mod memory;
 pub mod ring1;
 pub use arch_x86_core::mapping;
 use arch_x86_core::{
-    call, core_state, cpu, descriptors, dispatch, frames, hardware, high_paging, live_paging, native_frame, paging,
+    call, core_state, cpu, descriptors, dispatch, frames, hardware, live_paging, native_frame, paging,
     segments, trap, x86_defs,
 };
 
 pub use boot::{boot_mem, init_bsp};
 pub use glue::{descriptors as glue_descriptors, paging as glue_paging, traps, x86};
-pub use high_paging::Request as HighPagingRequest;
 pub use ring1::calls;
 pub use traps::arch_call;
 

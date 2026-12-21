@@ -20,14 +20,12 @@ pub const MAPPINGS: usize = 128;
 
 pub mod op {
     pub const EDIT_MAPPINGS: u64 = 29;
-    pub const TRANSFER_MEM: u64 = 31;
     pub const RESOLVE_USER_PAGE: u64 = 32;
     pub const SET_USER_TRAP_CONFIG: u64 = 33;
     pub const CONFIGURE: u64 = 0;
     pub const EXECUTE: u64 = 1;
     pub const SUPPLY: u64 = 2;
     pub const REPLACE_MAPPINGS: u64 = 4;
-    pub const FILL_MAPPINGS: u64 = 5;
     pub const ALIAS: u64 = 7;
     pub const SWAP: u64 = 8;
     pub const ACTIVATE: u64 = 9;
@@ -36,7 +34,6 @@ pub mod op {
     pub const DESTROY: u64 = 12;
     pub const LOAD_LDT: u64 = 17;
     pub const TLS: u64 = 18;
-    pub const SEGMENT: u64 = 19;
     pub const FX_SWITCH: u64 = 21;
 }
 
@@ -99,6 +96,8 @@ impl Exchange {
             Edit::ReserveZero { access, executable } => (0, access as u64, executable),
             Edit::Protect { access, executable } => (2, access as u64, executable),
             Edit::Discard => (3, 0, false),
+            Edit::Intercept => (4, 0, false),
+            Edit::Unmap => (5, 0, false),
         };
         self.args[2..5].copy_from_slice(&[kind, access, executable as u64]);
     }
@@ -114,6 +113,8 @@ impl Exchange {
             0 => Edit::ReserveZero { access, executable },
             2 => Edit::Protect { access, executable },
             3 => Edit::Discard,
+            4 => Edit::Intercept,
+            5 => Edit::Unmap,
             _ => panic!("invalid mapping edit"),
         }
     }

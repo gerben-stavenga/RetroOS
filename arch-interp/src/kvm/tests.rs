@@ -39,7 +39,11 @@ fn run_to_event() -> KernelEvent {
 }
 
 fn set_regs(regs: Regs) {
-    let base = if regs.mode() == arch_abi::UserMode::VM86 { u64::from(regs.code_seg()) << 4 } else { <crate::Interp as arch_abi::X86>::seg_base(regs.code_seg()) as u64 };
+    let base = if regs.mode() == arch_abi::UserMode::VM86 {
+        u64::from(regs.code_seg()) << 4
+    } else {
+        super::ldt_descriptor(regs.code_seg()).map_or(0, super::decode_seg_base) as u64
+    };
     crate::mmu_tests::executable(base + regs.frame.rip);
     // Seed the backend's live frame directly (arch-level proof, below the
     // kernel loop where `execute` would swap them in). Space is unchanged —
@@ -721,14 +725,14 @@ fn host_byte_access_never_enters_the_vm() {
     mem.destroy_space(&mut child);
 
     let page = UserPage::new(address & !4095).unwrap();
-    use arch_abi::mapping::{Edit, Install, Protection};
+    use arch_abi::mapping::{Edit, Protection};
     for (readable, step) in [(true, 0), (false, 1), (false, 2), (false, 3)] {
         let input = test_memory::input(5);
         match step {
             0 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::ReadOnly, executable: true }, input).0.unwrap(),
             1 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::None, executable: true }, input).0.unwrap(),
-            2 => mem.fill_mappings(page, 1, Install::INTERCEPTED, input).0.unwrap(),
-            _ => mem.fill_mappings(page, 1, Install::ABSENT, input).0.unwrap(),
+            2 => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Intercept, input).0.unwrap(),
+            _ => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Unmap, input).0.unwrap(),
         }
         let before = run::vm_entries();
         assert_eq!(mem.copy_to(address, &[1], test_memory::input(5)).0, None);

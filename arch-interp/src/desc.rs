@@ -144,30 +144,6 @@ impl Desc {
     }
 }
 
-/// Linear base of selector `sel`.
-pub fn seg_base(sel: u16) -> u32 {
-    let index = (sel >> 3) as usize;
-    let is_ldt = (sel >> 2) & 1 == 1;
-    DESC.with(|d| {
-        let d = d.borrow();
-        if is_ldt {
-            match d.ldt_desc(index) {
-                Some(desc) => {
-                    let b0 = ((desc >> 16) & 0xFFFF) as u32;
-                    let b1 = ((desc >> 32) & 0xFF) as u32;
-                    let b2 = ((desc >> 56) & 0xFF) as u32;
-                    b0 | (b1 << 16) | (b2 << 24)
-                }
-                None => 0,
-            }
-        } else if index >= TLS_MIN && index - TLS_MIN < TLS_SLOTS && d.tls[index - TLS_MIN].present {
-            d.tls[index - TLS_MIN].base
-        } else {
-            0 // flat kernel/user GDT segment
-        }
-    })
-}
-
 /// Whether selector `sel` is a 32-bit (D/B = 1) segment.
 pub fn seg_is_32(sel: u16) -> bool {
     if sel == 0 {

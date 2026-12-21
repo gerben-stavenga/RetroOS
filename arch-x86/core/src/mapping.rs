@@ -11,18 +11,12 @@ use crate::mapping_core::{
 use arch_abi::page_entry::{PageEntry, PhysicalFrame};
 use arch_abi::{MappingError, MappingFailure, UserPage};
 
-use arch_abi::backend::{EditMappings, Rearrange as RearrangeOps};
+use arch_abi::backend::Rearrange as RearrangeOps;
 
 // Each arch call borrows its own typed arguments until the trap returns.
 pub struct Replace<'a> {
     pub page: UserPage,
     pub entries: &'a [arch_abi::mapping::Install<'a>],
-    pub result: Result<(), MappingFailure>,
-}
-pub struct Fill {
-    pub page: UserPage,
-    pub entry: PageEntry,
-    pub count: usize,
     pub result: Result<(), MappingFailure>,
 }
 pub struct Edit {
@@ -91,15 +85,6 @@ pub(crate) fn replace_mappings<H: Hardware<Slot = E>, E: Entry>(
     // Invalidate successful prefixes even when a later replacement failed.
     paging::flush_tlb_for(ctx);
     result
-}
-
-pub(crate) fn fill_mappings<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    arguments: &mut Fill,
-) {
-    let _paging = ctx.hw.lock();
-    arguments.result = ctx.fill(arguments.page, arguments.count, arguments.entry);
-    paging::flush_tlb_for(ctx);
 }
 
 pub(crate) fn edit_mappings<H: Hardware<Slot = E>, E: Entry>(
@@ -278,30 +263,4 @@ pub(crate) fn resolve_user_page<H: Hardware<Slot = E>, E: Entry>(
 ) {
     let _paging = ctx.hw.lock();
     req.result = resolve_user_page_in(ctx, req.page, req.write);
-}
-
-/// Resolve a user buffer without touching its virtual address. Reads need no
-/// materialized tables; writes explicitly privatize tables and COW backing.
-pub(crate) fn resolve<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    address: u64,
-    write: bool,
-) -> Option<u64> {
-    let Ok(page) = UserPage::new(address & !4095) else {
-        return None;
-    };
-    let zero = zero_frame(&mut ctx.hw);
-    let Ok(entry) = read_low_page_core(&ctx.hw, zero, page) else {
-        return None;
-    };
-    let mapping = match entry {
-        PageEntry::ReadOnly(m) if !write => m,
-        PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
-        _ => return None,
-    };
-    if !write {
-        return Some(mapping.backing.frame().number());
-    }
-    low_write(ctx, page).ok()?;
-    Some(crate::live_paging::load_entry(&ctx.hw, page.address() as usize / 4096).page())
 }

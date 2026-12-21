@@ -49,10 +49,6 @@ impl X86 for Interp {
         crate::engine::fx_switch(fx);
     }
 
-    fn on_ldt_changed(&mut self) {
-        crate::desc::mark_ldt_dirty();
-    }
-
     fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
         crate::cpu::swap_user_trap_config(cfg)
     }
@@ -64,12 +60,6 @@ impl X86 for Interp {
     }
 
     fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
-
-
-
-    fn seg_base(sel: u16) -> u32 { crate::desc::seg_base(sel) }
-
-    fn seg_is_32(sel: u16) -> bool { crate::desc::seg_is_32(sel) }
 
 }
 
@@ -93,12 +83,6 @@ impl Memory for Interp {
     fn replace_mappings(&mut self, start: arch_abi::UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::phys::with_input(pages, || {
             crate::paging::mapping_batch(start, entries.len(), |page, index| crate::paging::replace_user_mapping(page, entries[index].entry()))
-        })
-    }
-
-    fn fill_mappings(&mut self, start: arch_abi::UserPage, count: usize, entry: arch_abi::mapping::Install<'_>, pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || {
-            crate::paging::mapping_batch(start, count, |page, _| crate::paging::replace_user_mapping(page, entry.entry()))
         })
     }
 

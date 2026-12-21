@@ -12,15 +12,6 @@ pub const END: u64 = 1 << 47;
 const RESERVED: u64 = 1 << 10;
 const BLOCKED: u64 = 1 << 8; // software: uniform NoAccess mapping
 
-#[repr(C)]
-pub struct Request {
-    pub address: u64,
-    pub length: u64,
-    pub to_user: bool,
-    pub buffer: usize,
-    pub result: i32,
-}
-
 fn supported(cpu: &paging::CpuPaging) -> bool {
     cpu.mode == paging::CpuMode::Compat
 }
@@ -84,80 +75,6 @@ pub(crate) fn fault<H: Hardware<Slot = E>, E: Entry>(
         return false;
     }
     crate::pf::handle_high_pf_guarded(address, error & 2 != 0, error & 16 != 0, ctx)
-}
-
-/// Byte access is independent of mapping policy.
-pub(crate) fn request<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    request: &Request,
-) -> i32 {
-    let _paging = ctx.hw.lock();
-    let result = copy_request(ctx, request);
-    // A failed copy can still have privatized and written its initial pages.
-    if request.to_user {
-        paging::flush_tlb_for(ctx);
-    }
-    result
-}
-
-fn resolve_high_read<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    zero: PhysicalFrame,
-    address: u64,
-) -> Option<u64> {
-    let Ok(page) = UserPage::new(address & !4095) else {
-        panic!("unaligned high page");
-    };
-    match read_run(ctx, zero, page, 1) {
-        Ok((PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m), _)) => {
-            Some(m.backing.frame().number())
-        }
-        _ => None,
-    }
-}
-
-fn copy_request<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    request: &Request,
-) -> i32 {
-    let Some(end) = request.address.checked_add(request.length) else {
-        return -22;
-    };
-    let low = end <= 0xc0000000;
-    if !low && (request.address < START || end > END || !supported(&ctx.state.paging)) {
-        return -22;
-    }
-    let Ok(zero) = PhysicalFrame::new(paging::physical_page_in(&mut ctx.hw, H::zero_page())) else {
-        panic!("invalid zero frame");
-    };
-    let mut offset = 0;
-    let mut err = 0;
-    while offset < request.length {
-        let address = request.address + offset;
-        let page = if low {
-            crate::mapping::resolve(ctx, address, request.to_user)
-        } else if request.to_user {
-            resolve(ctx, address, true, false)
-        } else {
-            resolve_high_read(ctx, zero, address)
-        };
-        let Some(page) = page else {
-            err = -14;
-            break;
-        };
-        let at = (address & 4095) as usize;
-        let count = (request.length - offset).min((4096 - at) as u64) as usize;
-        let Some(buffer) = request.buffer.checked_add(offset as usize) else {
-            err = -22;
-            break;
-        };
-        if !paging::transfer(&mut ctx.hw, page, at, buffer, count, request.to_user) {
-            err = -22;
-            break;
-        }
-        offset += count as u64;
-    }
-    err
 }
 
 use crate::core_state::Core;
