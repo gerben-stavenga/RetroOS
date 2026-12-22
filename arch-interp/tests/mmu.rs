@@ -38,7 +38,7 @@ fn execute_reports_supply_without_running_and_after_retiring_pages() {
         assert_eq!(needed, supply.needed);
         assert_eq!(pages.len(), returned.min(SUPPLY_CAPACITY));
         returned -= pages.len();
-        while let Some(page) = pages.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
+        while let Some(page) = pages.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
     }
     let (_, after) = machine.execute(&mut regs, &io, core::time::Duration::ZERO);
     assert_eq!(after.needed, supply.needed);
@@ -106,10 +106,10 @@ fn page_batches_return_rejected_and_unused_ownership() {
     init();
     let mut machine = current_core();
     let pages = test_memory::input(if cfg!(feature = "kvm") { 3 } else { 2 });
-    let numbers = arch_abi::backend::page_numbers(&pages).to_vec();
+    let numbers = arch_ring0::page_numbers(&pages).to_vec();
     let (needed, pages) = machine.supply_pages(pages);
     assert_eq!(needed, 0);
-    assert_eq!(arch_abi::backend::page_numbers(&pages), numbers.as_slice());
+    assert_eq!(arch_ring0::page_numbers(&pages), numbers.as_slice());
     let at = UserPage::new(HI as u64).unwrap();
     let (result, pages) = unsafe { test_memory::replace_mapping(&mut machine, at, PageEntry::Intercepted, pages) };
     result.unwrap();
@@ -117,12 +117,12 @@ fn page_batches_return_rejected_and_unused_ownership() {
     let (result, mut pages) = unsafe { test_memory::replace_mapping(&mut machine, at, PageEntry::Absent, pages) };
     result.unwrap();
     assert_eq!(pages.len(), 1, "reusing a table returns all unused backing");
-    while let Some(page) = pages.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
+    while let Some(page) = pages.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
     machine.free_user_pages();
     // Released table backing is returned as data, not through caller storage.
     let (_, mut retired) = machine.supply_pages(Default::default());
     assert!(!retired.is_empty());
-    while let Some(page) = retired.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
+    while let Some(page) = retired.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
 }
 
 #[test]
@@ -132,12 +132,12 @@ fn retired_pages_are_drained_in_bounded_batches() {
     let mut expected = std::collections::BTreeSet::new();
     for index in 1..=70 {
         let pages = test_memory::input(3);
-        let supplied = arch_abi::backend::page_numbers(&pages).to_vec();
+        let supplied = arch_ring0::page_numbers(&pages).to_vec();
         let page = UserPage::new(index * 0x40_0000).unwrap();
         let (result, mut unused) = unsafe { test_memory::replace_mapping(&mut machine, page, PageEntry::Intercepted, pages) };
         result.unwrap();
         for &page in &supplied[unused.len()..] { expected.insert(page); }
-        while let Some(page) = unused.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
+        while let Some(page) = unused.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
     }
     machine.free_user_pages();
     loop {
@@ -146,8 +146,8 @@ fn retired_pages_are_drained_in_bounded_batches() {
         assert!(pages.len() <= arch_abi::page_supply::SUPPLY_CAPACITY);
         if pages.is_empty() { break; }
         while let Some(page) = pages.take() {
-            assert!(expected.remove(&arch_abi::backend::owned_frame(&page)), "retired backing returned exactly once");
-            test_memory::free_phys_page(arch_abi::backend::page_number(page));
+            assert!(expected.remove(&arch_ring0::owned_frame(&page)), "retired backing returned exactly once");
+            test_memory::free_phys_page(arch_ring0::page_number(page));
         }
     }
     assert!(expected.is_empty());
@@ -166,7 +166,7 @@ fn init() {
 /// A deliberately simple test caller. Core receives ownership metadata and
 /// donated frames; it has no dependency on any kernel allocator.
 pub mod test_memory {
-    use arch_abi::backend::FrameRegion;
+    use arch_ring0::FrameRegion;
     use arch_abi::page_supply::{FrameOwnership, PageInput};
     use std::sync::{OnceLock, atomic::{AtomicU64, Ordering}};
     struct Pool { view: FrameOwnership, base: usize, bytes: usize, next: AtomicU64 }
@@ -199,7 +199,7 @@ pub mod test_memory {
         frame
     }
     pub fn alloc_owned_page() -> arch_abi::page_supply::OwnedPage {
-        arch_abi::backend::owned_page(alloc_backed_pages(1))
+        arch_ring0::owned_page(alloc_backed_pages(1))
     }
     #[cfg(feature = "tcg")]
     pub fn is_shared(frame: u64) -> bool { ownership().references(frame) > 1 }
@@ -211,7 +211,7 @@ pub mod test_memory {
         machine: &mut impl arch_abi::Memory, page: arch_abi::UserPage,
         entry: arch_abi::page_entry::PageEntry, pages: PageInput,
     ) -> (Result<(), arch_abi::MappingError>, PageInput) {
-        let install = arch_abi::backend::install(entry);
+        let install = arch_ring0::install(entry);
         let (result, pages) = machine.replace_mappings(page, core::slice::from_ref(&install), pages);
         (result.map_err(|failure| failure.error), pages)
     }
@@ -225,7 +225,7 @@ pub mod test_memory {
     }
     pub fn refill(machine: &mut impl arch_abi::Memory) {
         let (needed, mut returned) = machine.supply_pages(PageInput::new());
-        while let Some(page) = returned.take() { free_phys_page(arch_abi::backend::page_number(page)); }
+        while let Some(page) = returned.take() { free_phys_page(arch_ring0::page_number(page)); }
         assert_eq!(machine.supply_pages(input(needed)).1.len(), 0);
     }
     pub fn direct_frame(base: std::ptr::NonNull<u8>) -> u64 {

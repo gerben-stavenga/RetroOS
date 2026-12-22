@@ -50,7 +50,7 @@ pub struct MappingFailure {
 pub enum Access { None, ReadOnly, ReadWrite, CopyOnWrite }
 
 impl Access {
-    pub(crate) fn entry(self, page_map: Mapping) -> PageEntry {
+    pub fn entry(self, page_map: Mapping) -> PageEntry {
         match self {
             Self::None => PageEntry::NoAccess(page_map),
             Self::ReadOnly => PageEntry::ReadOnly(page_map),
@@ -111,4 +111,4 @@ pub enum Edit {
 }
 
 #[cfg(mapping_extract)]
-include!("backend/mapping.rs");
+include!("../ring0/mapping.rs");

@@ -13,10 +13,10 @@ filegroup(
 
 exports_files([
     "src/lib.rs",
-    "src/event.rs",
     "src/mapping.rs",
     "src/page_entry.rs",
-    "src/backend/page_supply_core.rs",
+    "src/page_supply_core.rs",
+    "ring0/mapping.rs",
 ])
 
 rust_library(
@@ -27,6 +27,20 @@ rust_library(
     deps = [
         "@crates__bytemuck-1.25.2//:bytemuck",
     ],
+    rustc_flags = [
+        "-Crelocation-model=static",
+    ] + panic_strategy(),
+)
+
+# Shared ring-0 / arch-backend helpers (`arch-x86`, `arch-metal`, `arch-interp`).
+# Separate target so `kernel/` cannot depend on backend internals.
+rust_library(
+    name = "ring0",
+    srcs = glob(["ring0/**/*.rs"]),
+    crate_name = "arch_ring0",
+    crate_root = "ring0/lib.rs",
+    edition = "2024",
+    deps = [":arch-abi"],
     rustc_flags = [
         "-Crelocation-model=static",
     ] + panic_strategy(),

@@ -82,7 +82,7 @@ impl Exchange {
     /// every frame named by the active slots, and be stopped while we take it.
     pub unsafe fn take_pages(&mut self) -> PageInput {
         let count = usize::try_from(core::mem::take(&mut self.page_count)).unwrap();
-        arch_abi::backend::page_input(self.pages, count)
+        arch_ring0::page_input(self.pages, count)
     }
     pub fn put_pages(&mut self, pages: PageInput) {
         assert_eq!(self.page_count, 0, "unclaimed pages in exchange");

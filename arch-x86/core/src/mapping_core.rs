@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::core_state::Core;
-use arch_abi::backend::{EditMappings, Rearrange};
+use arch_ring0::{EditMappings, Rearrange};
 use arch_abi::{MappingError, MappingFailure, UserPage};
 use crate::hardware::Hardware;
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
@@ -268,7 +268,7 @@ pub fn replace_low_page_core<E: Entry, H: Hardware<Slot = E>>(
     Ok(())
 }
 
-// The x86 primitives the shared range algorithms in `arch_abi::backend` run on.
+// The x86 primitives the shared range algorithms in `arch_ring0` run on.
 impl<H: Hardware> EditMappings for Core<H> {
     /// Read a homogeneous run of at most `maximum` pages starting at `page`.
     fn read_run(&mut self, page: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
@@ -300,7 +300,7 @@ impl<H: Hardware> EditMappings for Core<H> {
 
     /// Fill `[page, page + count)` with `entry` (low or high).
     fn fill(&mut self, page: UserPage, count: usize, entry: PageEntry) -> Result<(), MappingFailure> {
-        arch_abi::backend::assert_user_range(page, count);
+        arch_ring0::assert_user_range(page, count);
         if count == 0 {
             return Ok(());
         }

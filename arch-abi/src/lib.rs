@@ -7,17 +7,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-mod arch;
-pub use arch::{Core, X86, Memory, Vcpu};
 pub mod page_entry;
 pub mod mapping;
-pub mod trap_config;
-pub mod profile;
-pub mod backend;
+pub mod page_supply;
+#[doc(hidden)]
+pub mod page_supply_core;
 pub use mapping::{MappingError, MappingFailure, UserPage};
 pub use trap_config::UserTrapConfig;
-pub use profile::{Diagnostics, ExecutionProfile, ExecutionProfileStage};
-use backend::page_supply_core;
 
 
 /// Number of scalar x86 I/O ports covered by the guest TSS bitmap. Ports at
@@ -429,13 +425,298 @@ impl core::fmt::Debug for Regs {
 }
 
 // =============================================================================
+// Core architecture traits (`Core`, `X86`, `Memory`, `Vcpu`)
+// =============================================================================
+
+/// Execution and lifecycle of one core. A concrete core handle stays on its
+/// owning CPU or host thread. Parked address spaces can move between cores.
+pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
+    /// Run the active space with `regs` until an interruption (IRQ, syscall,
+    /// exception, or monitored instruction), and return that event with the
+    /// post-run registers and page-supply status.
+    fn execute(&mut self, regs: &mut Regs, io: &IoPolicy, max_time: core::time::Duration) -> (KernelEvent, page_supply::SupplyStatus);
+
+    /// Halt this core until an interruption or max_time elapses.
+    fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent;
+
+    /// Interrupt one processor to end its current CPU loan.
+    fn interrupt_processor(&mut self, _processor: u32) {}
+
+    /// Monotonic time in nanoseconds.
+    fn now(&self) -> u64;
+
+    /// Calibrated monotonic TSC clock parameters `(tsc_epoch, tsc_ns_mult)`.
+    fn tsc_clock(&self) -> Option<(u64, u64)> { None }
+
+    /// Power off / leave the host.
+    fn shutdown(&mut self) -> !;
+
+    /// Disable interrupts and halt forever (panic / shutdown failure).
+    fn halt_forever(&mut self) -> !;
+}
+
+/// x86 registers, port I/O, descriptor tables and ISA interrupt control.
+pub trait X86 {
+    fn inb(&mut self, port: u16) -> u8;
+    fn inw(&mut self, port: u16) -> u16;
+    fn inl(&mut self, port: u16) -> u32;
+    fn outb(&mut self, port: u16, val: u8);
+    fn outw(&mut self, port: u16, val: u16);
+    fn outl(&mut self, port: u16, val: u32);
+
+    /// Unmask a physical ISA IRQ line left masked after interrupt delivery.
+    fn isa_unmask_irq(&mut self, line: u8);
+
+    /// Configure and enable an ISA IRQ line (edge-triggered, active-high).
+    fn isa_enable_irq(&mut self, line: u8) { let _ = line; }
+
+    /// Load the LDT (write base+limit into the GDT slot and `LLDT`).
+    fn load_ldt(&mut self, ldt: &[u64]);
+
+    /// Set a per-thread TLS GDT entry. Returns the GDT index or -1 on error.
+    fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32;
+
+    /// Backend FPU/SSE save area (FXSAVE blob on metal; host snapshot on interp).
+    type Fx: Copy + Default + Send + 'static;
+
+    /// Swap the live FPU/SSE image with `fx`, independently of the address space.
+    fn switch_fx(&mut self, fx: &mut Self::Fx);
+
+    /// A clean FPU/SSE save area for a fresh thread.
+    fn clean_fx_template(&self) -> Self::Fx;
+
+    /// Whether this CPU/backend supports executing 64-bit user code.
+    fn user_64_supported(&self) -> bool;
+
+    /// Install the Ring-3 trap reflection (`handler32`, `handler64`) for what
+    /// runs next on this CPU, and hand back the one it replaces.
+    fn swap_user_trap_config(&mut self, cfg: UserTrapConfig) -> UserTrapConfig;
+}
+
+/// User address spaces, their mappings and supplied backing storage.
+pub trait Memory {
+    /// An opaque owned, move-only address space.
+    type AddressSpace: Default + Send;
+
+    fn edit_mappings(&mut self, start: UserPage, count: usize, edit: mapping::Edit, pages: page_supply::PageInput)
+        -> (Result<(), MappingFailure>, page_supply::PageInput);
+
+    fn alias_mappings(&mut self, source: UserPage, destination: UserPage, count: usize,
+        pages: page_supply::PageInput) -> (Result<(), MappingError>, page_supply::PageInput);
+
+    fn swap_mappings(&mut self, a: UserPage, b: UserPage, count: usize,
+        pages: page_supply::PageInput) -> (Result<(), MappingError>, page_supply::PageInput);
+
+    fn replace_mappings(&mut self, start: UserPage, entries: &[mapping::Install<'_>], pages: page_supply::PageInput)
+        -> (Result<(), MappingFailure>, page_supply::PageInput);
+
+    fn activate(&mut self, incoming: Self::AddressSpace) -> Self::AddressSpace;
+
+    fn user_fork(&mut self, child: &mut Self::AddressSpace, pages: page_supply::PageInput) -> ((), page_supply::PageInput);
+
+    fn destroy_space(&mut self, root: &mut Self::AddressSpace);
+
+    fn free_user_pages(&mut self);
+
+    fn supply_pages(&mut self, pages: page_supply::PageInput) -> (usize, page_supply::PageInput);
+
+    fn user_page(&mut self, page: UserPage) -> Result<&[u8; PAGE_SIZE], MappingError>;
+
+    fn user_page_mut(
+        &mut self,
+        page: UserPage,
+        pages: page_supply::PageInput,
+    ) -> (Result<&mut [u8; PAGE_SIZE], MappingError>, page_supply::PageInput);
+}
+
+/// A thread's saved execution context: its registers plus its owned, inactive address space.
+pub struct Vcpu<A: Core> {
+    pub regs: Regs,
+    pub space: A::AddressSpace,
+}
+
+impl<A: Core> core::ops::Deref for Vcpu<A> {
+    type Target = Regs;
+    fn deref(&self) -> &Regs { &self.regs }
+}
+impl<A: Core> core::ops::DerefMut for Vcpu<A> {
+    fn deref_mut(&mut self) -> &mut Regs { &mut self.regs }
+}
+
+impl<A: Core> Vcpu<A> {
+    pub const fn new(regs: Regs, space: A::AddressSpace) -> Self { Vcpu { regs, space } }
+    pub fn empty() -> Self { Vcpu { regs: Regs::empty(), space: A::AddressSpace::default() } }
+}
+
+// =============================================================================
 // Canonical kernel-visible event
 // =============================================================================
 
-pub mod event;
-pub use event::KernelEvent;
+/// Canonical arch-to-kernel exit event returned by `Core::execute`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum KernelEvent {
+    Irq,
+    Syscall,
+    Exception(u8),
+}
 
-pub mod page_supply;
+impl KernelEvent {
+    const IRQ:       u32 = 1;
+    const SYSCALL:   u32 = 2;
+    const EXCEPTION: u32 = 3;
+
+    #[inline]
+    pub fn encode(self) -> (u32, u64) {
+        match self {
+            KernelEvent::Irq          => (Self::IRQ, 0),
+            KernelEvent::Syscall      => (Self::SYSCALL, 0),
+            KernelEvent::Exception(v) => (Self::EXCEPTION | ((v as u32) << 8), 0),
+        }
+    }
+
+    pub fn try_decode(event: u32, _extra: u64) -> Option<Self> {
+        match event & 0xFF {
+            Self::IRQ       => Some(KernelEvent::Irq),
+            Self::SYSCALL   => Some(KernelEvent::Syscall),
+            Self::EXCEPTION => Some(KernelEvent::Exception(((event >> 8) & 0xFF) as u8)),
+            _ => None,
+        }
+    }
+
+    pub fn decode(event: u32, extra: u64) -> Self {
+        Self::try_decode(event, extra).expect("KernelEvent::decode: unknown tag")
+    }
+}
+
+// =============================================================================
+// Ring-3 trap reflection configuration
+// =============================================================================
+
+pub mod trap_config {
+    use crate::{PAGE_SIZE, Regs};
+
+    /// Optional Ring-3 trap reflection configuration for the active address space.
+    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+    pub struct UserTrapConfig {
+        pub handler32: Option<(u32, u32)>,
+        pub handler64: Option<(u64, u64)>,
+    }
+
+    impl UserTrapConfig {
+        pub fn assert_well_formed(&self) {
+            if let Some((_, page)) = self.handler32 {
+                assert!(u64::from(page) % PAGE_SIZE as u64 == 0, "handler32 stack page {page:#x} not page-aligned");
+            }
+            if let Some((_, page)) = self.handler64 {
+                assert!(page % PAGE_SIZE as u64 == 0, "handler64 stack page {page:#x} not page-aligned");
+            }
+        }
+    }
+
+    /// Bytes reserved at the top of a handler's `stack_page` for the [`Regs`] dump.
+    pub const REGS_FRAME_STACK_SIZE: u64 = (216 + 15) & !15;
+
+    #[cfg(not(charon_extract))]
+    const _: () = assert!(core::mem::size_of::<Regs>() == 216);
+
+    #[inline]
+    pub const fn in_stack_page(rsp: u64, stack_page: u64) -> bool {
+        rsp >= stack_page && rsp <= stack_page.saturating_add(PAGE_SIZE as u64)
+    }
+}
+
+// =============================================================================
+// Execution profiling and diagnostics
+// =============================================================================
+
+#[derive(Clone, Copy, Default)]
+pub struct ExecutionProfile {
+    pub calls: u64,
+    pub ring1: u64,
+    pub policy_lookup: u64,
+    pub policy_install: u64,
+    pub bridge_in: u64,
+    pub ring0_enter_frame_in: u64,
+    pub ring0_enter_dispatch: u64,
+    pub ring0_enter_frame_out: u64,
+    pub guest: u64,
+    pub ring0_exit_frame_in: u64,
+    pub ring0_exit_dispatch: u64,
+    pub ring0_exit_frame_out: u64,
+    pub bridge_out: u64,
+    pub decode: u64,
+    pub user_fault_calls: u64,
+    pub user_fault_cycles: u64,
+    pub kernel_fault_calls: u64,
+    pub kernel_fault_cycles: u64,
+}
+
+impl ExecutionProfile {
+    pub fn total_cycles(&self) -> u64 {
+        self.policy_lookup
+            .wrapping_add(self.ring1)
+            .wrapping_add(self.policy_install)
+            .wrapping_add(self.bridge_in)
+            .wrapping_add(self.ring0_enter_frame_in)
+            .wrapping_add(self.ring0_enter_dispatch)
+            .wrapping_add(self.ring0_enter_frame_out)
+            .wrapping_add(self.guest)
+            .wrapping_add(self.ring0_exit_frame_in)
+            .wrapping_add(self.ring0_exit_dispatch)
+            .wrapping_add(self.ring0_exit_frame_out)
+            .wrapping_add(self.bridge_out)
+            .wrapping_add(self.decode)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ExecutionProfileStage {
+    Ring1,
+    PolicyLookup,
+    PolicyInstall,
+    BridgeIn,
+    Ring0EnterFrameIn,
+    Ring0EnterDispatch,
+    Ring0EnterFrameOut,
+    Guest,
+    Ring0ExitFrameIn,
+    Ring0ExitDispatch,
+    Ring0ExitFrameOut,
+    BridgeOut,
+    Decode,
+}
+
+pub trait Diagnostics {
+    fn execution_profile_set(&mut self, _enabled: bool) {}
+    fn execution_profile_reset(&mut self) {}
+    fn execution_profile_begin(&mut self) {}
+    fn execution_profile_time(&mut self, _stage: ExecutionProfileStage) {}
+    fn execution_profile(&self) -> ExecutionProfile { ExecutionProfile::default() }
+}
+
+/// Low-level opaque-token bridges consumed by `//arch-abi:ring0`.
+#[doc(hidden)]
+pub mod raw {
+    use crate::page_supply::{OwnedPage, PageInput, SUPPLY_CAPACITY};
+    use crate::page_supply_core::BatchCore;
+
+    pub const IO_POLICY_BYTES: usize = crate::IO_POLICY_BYTES;
+
+    pub fn io_policy_bitmap(policy: &crate::IoPolicy) -> &[u8; IO_POLICY_BYTES] {
+        policy.denied_bytes()
+    }
+    pub fn owned_page(number: u64) -> OwnedPage { OwnedPage::new(number) }
+    pub fn owned_frame(page: &OwnedPage) -> u64 { page.number() }
+    pub fn page_number(page: OwnedPage) -> u64 { page.into_number() }
+    pub fn page_numbers(pages: &PageInput) -> &[u64] { pages.numbers() }
+    pub fn page_input(pages: [u64; SUPPLY_CAPACITY], count: usize) -> PageInput {
+        assert!(count <= SUPPLY_CAPACITY);
+        PageInput(BatchCore { pages, count })
+    }
+    pub fn install<'a>(entry: crate::page_entry::PageEntry) -> crate::mapping::Install<'a> {
+        crate::mapping::Install::new(entry)
+    }
+}
 
 
 

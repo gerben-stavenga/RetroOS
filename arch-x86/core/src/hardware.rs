@@ -117,7 +117,7 @@ pub fn slice_address(bytes: &[u8]) -> usize {
 /// The glue the core runs on: the instructions of [`X86`], plus the state
 /// that is not yet core data (shared kernel paging, frame refcounts, pending
 /// IRQs) and the diagnostics hooks.
-pub trait Hardware: X86 + arch_abi::backend::SupplyMemOps + arch_abi::backend::FrameRefs {
+pub trait Hardware: X86 + arch_ring0::SupplyMemOps + arch_ring0::FrameRefs {
     /// Entry format of the live tables (legacy or PAE).
     type Slot: Entry;
     /// The facts the BSP fixed during boot; immutable afterwards.

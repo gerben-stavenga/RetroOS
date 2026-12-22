@@ -1,7 +1,7 @@
 //! Native resources available during a supervisor transition.
 use super::Cpu;
 
-impl<T: crate::paging::Entry> arch_abi::backend::FrameRefs for Cpu<T> {
+impl<T: crate::paging::Entry> arch_ring0::FrameRefs for Cpu<T> {
     fn references(&self, frame: u64) -> u32 {
         super::memory::frame_refs().references(frame)
     }
@@ -13,7 +13,7 @@ impl<T: crate::paging::Entry> arch_abi::backend::FrameRefs for Cpu<T> {
     }
 }
 
-impl<T: crate::paging::Entry> arch_abi::backend::SupplyMemOps for Cpu<T> {
+impl<T: crate::paging::Entry> arch_ring0::SupplyMemOps for Cpu<T> {
     fn read_link(&mut self, page: u64) -> u64 {
         crate::live_paging::read_link(self, page)
     }

@@ -23,7 +23,7 @@ fn test_bootstrap(layout: &'static FrameLayout, occupied: &[core::ops::Range<u64
     let counts = unsafe { alloc_zeroed(storage) };
     assert!(!counts.is_null());
     let counts = unsafe {
-        core::slice::from_raw_parts(counts.cast::<arch_abi::backend::AtomicRefCount>(), layout.frame_count())
+        core::slice::from_raw_parts(counts.cast::<arch_ring0::AtomicRefCount>(), layout.frame_count())
     };
     let ownership = FrameOwnership::from_slices(layout.regions(), counts, u64::MAX);
     bootstrap(layout, ownership, occupied);

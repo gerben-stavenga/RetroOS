@@ -24,5 +24,5 @@ rust_library(
         "-Cforce-frame-pointers=yes",
     ],
     visibility = ["//arch-x86:__pkg__"],
-    deps = ["//arch-abi"],
+    deps = ["//arch-abi", "//arch-abi:ring0"],
 )

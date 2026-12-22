@@ -1,6 +1,6 @@
 //! Boot and Ring-1 access to the CPU-local supply and the mapped link word.
 use crate::glue::core_ptr;
-use arch_abi::backend::PageSupply;
+use arch_ring0::PageSupply;
 use arch_abi::page_supply::{FrameOwnership, PageInput};
 
 /// Raw pointer to `CoreState.supply` (for Ring-1 / boot callers outside `isr_handler`).

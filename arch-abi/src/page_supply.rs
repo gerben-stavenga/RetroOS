@@ -1,9 +1,10 @@
 //! Resident frame reference counts and explicitly donated per-CPU pages.
 //! No allocator or reclaim operation crosses this boundary.
 use core::sync::atomic::Ordering;
-pub use crate::backend::page_supply_core::{FAULT_PAGES, SUPPLY_CAPACITY};
-use crate::backend::page_supply::AtomicRefCount;
-use crate::backend::page_supply_core::{BatchCore, FrameRegion, RefCount};
+pub use crate::page_supply_core::{FAULT_PAGES, SUPPLY_CAPACITY};
+use crate::page_supply_core::{self, BatchCore, FrameRegion, PERMANENT_SHARED, RefCount};
+
+pub type AtomicRefCount = core::sync::atomic::AtomicU32;
 
 /// Owner-core reserve status on return from execution. Retired pages remain
 /// owned by arch until transferred through `Memory::supply_pages`.
@@ -14,7 +15,7 @@ pub struct SupplyStatus {
 }
 
 fn region_index(regions: &[FrameRegion], page: u64) -> Option<usize> {
-    crate::page_supply_core::region_index(regions, page)
+    page_supply_core::region_index(regions, page)
 }
 
 /// Platform-supplied physical byte range. Reservations override usable RAM.
@@ -129,7 +130,7 @@ impl FrameLayout {
     }
 
     pub fn frame(&self, index: usize) -> u64 {
-        crate::page_supply_core::region_frame(self.regions(), self.pages, index)
+        page_supply_core::region_frame(self.regions(), self.pages, index)
             .expect("frame index out of bounds")
     }
 }
@@ -191,7 +192,7 @@ impl FrameOwnership {
             Some(index) => self.count(index).map_or(0, |c| c.load(Ordering::Acquire)),
             None => 0,
         };
-        crate::page_supply_core::refcount_read(idx.is_some(), is_zero, stored)
+        page_supply_core::refcount_read(idx.is_some(), is_zero, stored)
     }
 
     /// Claim an unowned frame (`0 -> 1`) as exclusively owned.
@@ -201,7 +202,7 @@ impl FrameOwnership {
         let Some(count) = self.count(index) else { return; };
         let prev = count.swap(1, Ordering::AcqRel);
         assert!(
-            crate::page_supply_core::refcount_acquire(prev).is_some(),
+            page_supply_core::refcount_acquire(prev).is_some(),
             "double donation: acquired physical page already had refcount {}",
             prev,
         );
@@ -214,7 +215,7 @@ impl FrameOwnership {
         let Some(count) = self.count(index) else { return false; };
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "retained unowned physical page");
-            crate::page_supply_core::refcount_retain(old)
+            page_supply_core::refcount_retain(old)
         });
         true
     }
@@ -230,7 +231,7 @@ impl FrameOwnership {
         let mut freed = false;
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "double-free of physical page");
-            let (next, was_freed) = crate::page_supply_core::refcount_release(old);
+            let (next, was_freed) = page_supply_core::refcount_release(old);
             freed = was_freed;
             next
         });
@@ -242,7 +243,7 @@ impl FrameOwnership {
     pub fn pin_occupied(&self, page: u64) {
         let Some(index) = self.index(page) else { return; };
         let Some(count) = self.count(index) else { return; };
-        count.store(crate::backend::PERMANENT_SHARED, Ordering::Release);
+        count.store(PERMANENT_SHARED, Ordering::Release);
     }
 
     /// Try to claim a free frame slot by packed index (`0 -> 1`).
@@ -267,7 +268,7 @@ impl FrameOwnership {
         let mut unique = false;
         let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             debug_assert!(old != 0, "double-free of physical page");
-            if old == crate::backend::PERMANENT_SHARED || old == 0 {
+            if old == PERMANENT_SHARED || old == 0 {
                 unique = false;
                 None
             } else if old == 1 {
@@ -320,6 +321,8 @@ impl PageInput {
     pub fn into_raw_parts(self) -> ([u64; SUPPLY_CAPACITY], usize) {
         (self.0.pages, self.0.count)
     }
+    #[doc(hidden)]
+    pub fn batch_mut(&mut self) -> &mut BatchCore { &mut self.0 }
 }
 impl Default for PageInput { fn default() -> Self { Self::new() } }
 
@@ -327,7 +330,6 @@ impl Default for PageInput { fn default() -> Self { Self::new() } }
 mod tests {
     extern crate std;
     use super::*;
-    use crate::backend::PERMANENT_SHARED;
     #[test]
     fn frame_ownership_uses_the_frozen_layout_across_gaps() {
         let size = crate::PAGE_SIZE as u64;

@@ -18,9 +18,9 @@ impl KvmCpu {
         if address < vm::IMAGE_LIMIT { unsafe { self.image.add(address) } }
         else { crate::phys::frame_ptr(page) }
     }
-    pub(super) fn reserve(&mut self) -> &mut arch_abi::backend::PageReserve {
+    pub(super) fn reserve(&mut self) -> &mut arch_ring0::PageReserve {
         let address = unsafe { (*self.message).reserve_address as usize };
-        assert!(address % 8 == 0 && address + core::mem::size_of::<arch_abi::backend::PageReserve>() <= vm::IMAGE_LIMIT);
+        assert!(address % 8 == 0 && address + core::mem::size_of::<arch_ring0::PageReserve>() <= vm::IMAGE_LIMIT);
         unsafe { &mut *self.image.add(address).cast() }
     }
 }

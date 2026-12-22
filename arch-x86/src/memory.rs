@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 pub use crate::glue::memory::{configure, reserve_address};
 pub use crate::ring1::memory::{FaultGuard, fault_pages_used, supply_pages, supply_status, with_input};
-use arch_abi::backend::PageBootstrap;
+use arch_ring0::PageBootstrap;
 
 pub fn bootstrap(boot: &mut PageBootstrap) {
     configure(boot.ownership);
@@ -11,7 +11,7 @@ pub fn bootstrap(boot: &mut PageBootstrap) {
     }
 }
 
-pub use arch_abi::backend::{PERMANENT_SHARED, RefCount};
+pub use arch_ring0::{PERMANENT_SHARED, RefCount};
 
 pub fn physical_page_limit() -> u64 {
     core!(ctx => arch_x86_core::memory::physical_page_limit_for(ctx))

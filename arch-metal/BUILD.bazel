@@ -18,7 +18,7 @@ rust_library(
         "-Cforce-frame-pointers=yes",
         "-Ztls-model=local-exec",
     ],
-    deps = ["//arch-x86", "//arch-abi", "//lib", "//lib:compact_fmt", "@crates//:spin"],
+    deps = ["//arch-x86", "//arch-abi", "//arch-abi:ring0", "//lib", "//lib:compact_fmt", "@crates//:spin"],
 )
 
 # Internal Ring-0 test library for `smp_example` only (never visible outside arch-metal).
@@ -35,7 +35,7 @@ rust_library(
         "-Cforce-frame-pointers=yes",
         "-Ztls-model=local-exec",
     ],
-    deps = ["//arch-x86", "//arch-abi", "//lib", "//lib:compact_fmt", "@crates//:spin"],
+    deps = ["//arch-x86", "//arch-abi", "//arch-abi:ring0", "//lib", "//lib:compact_fmt", "@crates//:spin"],
 )
 
 # Small allocation-owning consumer of the same BSP/AP entry ABI as the kernel.
@@ -50,7 +50,7 @@ rust_binary(
         "-Clink-arg=-T$(location //kernel:kernel_ld)",
         "-Clink-arg=$(location :entry)", "-Clink-arg=-nostdlib", "-Clink-arg=-no-pie",
     ],
-    deps = [":arch-metal-ring0-test", "//arch-x86", "//arch-abi", "//lib"],
+    deps = [":arch-metal-ring0-test", "//arch-x86", "//arch-abi", "//arch-abi:ring0", "//lib"],
 )
 
 rust_test(
@@ -74,7 +74,7 @@ rust_library(
     crate_name = "physical_memory",
     edition = "2024",
     rustc_flags = ["-Cpanic=abort"],
-    deps = ["//arch-abi", "@crates//:spin"],
+    deps = ["//arch-abi", "//arch-abi:ring0", "@crates//:spin"],
 )
 
 rust_test(

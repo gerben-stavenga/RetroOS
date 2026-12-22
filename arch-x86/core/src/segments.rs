@@ -29,7 +29,7 @@ pub fn build_machine(machine: &mut Machine, caps: crate::cpu::CpuCapabilities, v
 }
 
 pub fn install_io_policy<H: Hardware>(ctx: &mut Core<H>, policy: &arch_abi::IoPolicy) {
-    let bitmap = install_io_policy_core(arch_abi::backend::io_policy_bitmap(policy));
+    let bitmap = install_io_policy_core(arch_ring0::io_policy_bitmap(policy));
     ctx.state.tss32.iopb = bitmap;
     ctx.state.tss64.iopb = bitmap;
 }

@@ -10,8 +10,8 @@ use arch_x86::{mapping, glue_descriptors as descriptors, glue_paging as paging, 
 
 #[unsafe(no_mangle)]
 static mut VM_EXCHANGE: Exchange = Exchange::new();
-static mut REGIONS: [arch_abi::backend::FrameRegion; 256] =
-    [arch_abi::backend::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
+static mut REGIONS: [arch_ring0::FrameRegion; 256] =
+    [arch_ring0::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
 // Up to 2M frame counters at four bytes each, with 512 PTEs per PAE table.
 static mut COUNTS_TABLES: [paging::RawPage; 4] = [const { paging::RawPage([0; 4096]) }; 4];
 static mut LDT: [u64; 8192] = [0; 8192];
@@ -58,7 +58,7 @@ fn configure_ring0(message: &mut Exchange) {
     assert!(region_count <= 256 && count <= 2 * 1024 * 1024);
     for (index, bytes) in message.data[..region_count * 24].chunks_exact(24).enumerate() {
         unsafe {
-            REGIONS[index] = arch_abi::backend::FrameRegion {
+            REGIONS[index] = arch_ring0::FrameRegion {
                 first: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
                 end: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
                 offset: u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize,
@@ -83,7 +83,7 @@ fn configure_ring0(message: &mut Exchange) {
     let (regions, counts) = unsafe {
         (
             &(&*(&raw const REGIONS))[..region_count],
-            core::slice::from_raw_parts(vm::COUNTS_VIRTUAL as *const arch_abi::backend::AtomicRefCount, count),
+            core::slice::from_raw_parts(vm::COUNTS_VIRTUAL as *const arch_ring0::AtomicRefCount, count),
         )
     };
     arch_x86::memory::configure(arch_abi::page_supply::FrameOwnership::from_slices(
@@ -183,7 +183,7 @@ fn operation(message: &mut Exchange) {
                 }
                 op::REPLACE_MAPPINGS => {
                     let entries: [arch_abi::mapping::Install<'_>; vm::MAPPINGS] =
-                        core::array::from_fn(|i| arch_abi::backend::install(message.entries[i]));
+                        core::array::from_fn(|i| arch_ring0::install(message.entries[i]));
                     let mut request = mapping::Replace { page, entries: &entries[..count], result: Ok(()) };
                     call(arch_call::REPLACE_MAPPINGS, &mut request);
                     batch(message, request.result);

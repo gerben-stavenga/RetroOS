@@ -45,13 +45,13 @@ impl Page {
     pub fn into_owned(self) -> OwnedPage {
         let num = self.0.get();
         core::mem::forget(self);
-        arch_abi::backend::owned_page(num)
+        arch_ring0::owned_page(num)
     }
 
     /// Reconstruct a `Page` from an `OwnedPage` returned by Ring 0 (`PageInput::take`),
     /// which still carries `refcount == 1`.
     pub fn from_owned(page: OwnedPage) -> Self {
-        Self(NonZeroU64::new(arch_abi::backend::page_number(page)).expect("owned page zero"))
+        Self(NonZeroU64::new(arch_ring0::page_number(page)).expect("owned page zero"))
     }
 
     /// Transfer the reference through a frame-number interface without dropping.

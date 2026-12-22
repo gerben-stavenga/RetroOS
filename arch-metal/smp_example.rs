@@ -4,7 +4,7 @@
 #![feature(thread_local)]
 extern crate alloc;
 use arch_x86::x86::X86 as _;
-use arch_abi::backend::PageBootstrap;
+use arch_ring0::PageBootstrap;
 use arch_abi::page_supply::{FrameOwnership, MemoryRegion};
 use arch_metal::smp;
 use arch_metal as arch;
@@ -271,7 +271,7 @@ pub unsafe extern "C" fn boot_kernel(core_id: u32, _magic: u32, _info: *const u8
     let occupied = [image_frames.clone(), 8..9];
     let zero_page = paging::physical_page(&arch_x86::ZERO_PAGE as *const _ as usize);
     let counts = unsafe {
-        core::slice::from_raw_parts(counts.cast::<arch_abi::backend::AtomicRefCount>(), layout.frame_count())
+        core::slice::from_raw_parts(counts.cast::<arch_ring0::AtomicRefCount>(), layout.frame_count())
     };
     let ownership = FrameOwnership::from_slices(layout.regions(), counts, zero_page);
     phys_mm::bootstrap(layout, ownership, &occupied);

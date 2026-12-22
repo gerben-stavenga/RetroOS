@@ -37,7 +37,7 @@ pub struct CoreStart {
     pub tls: *mut u8,
     pub entry: extern "C" fn(u32, usize) -> !,
     pub argument: usize,
-    pub memory: arch_abi::backend::PageBootstrap,
+    pub memory: arch_ring0::PageBootstrap,
     /// Written with Release after CPU-local initialization, before `entry`.
     pub ready: &'static AtomicU32,
 }
@@ -214,7 +214,7 @@ pub unsafe fn start_core(
         let tp = start.tls.add((&raw const TLS_SIZE) as usize);
         tp.cast::<u32>().write(tp as u32);
         let offset = (START.get() as usize).wrapping_sub(x86::cpu().thread_pointer() as usize);
-        let memory = arch_abi::backend::PageBootstrap::new(
+        let memory = arch_ring0::PageBootstrap::new(
             start.memory.ownership, start.memory.take_pages(),
         );
         tp.wrapping_add(offset)

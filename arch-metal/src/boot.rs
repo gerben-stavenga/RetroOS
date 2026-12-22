@@ -9,7 +9,7 @@
 //! Neither the BSP nor any AP enters `kernel` until it is already in Ring 1.
 
 use crate::x86::X86 as _;
-use arch_abi::backend::PageBootstrap;
+use arch_ring0::PageBootstrap;
 use arch_abi::page_supply::{FAULT_PAGES, FrameLayout, FrameOwnership, MemoryRegion};
 use core::mem::MaybeUninit;
 use core::ops::Range;
@@ -524,7 +524,7 @@ unsafe fn start_aps(
                 .expect("cannot reserve AP kernel stack");
             let fault_pages = core::array::from_fn::<_, FAULT_PAGES, _>(|_| {
                 let f = carver.alloc_any().expect("out of AP fault reserve pages");
-                arch_abi::backend::owned_page(f)
+                arch_ring0::owned_page(f)
             });
             let logical = selected + 1;
             apic_ids[logical] = id;
@@ -680,7 +680,7 @@ unsafe fn prepare_ring0(
     ).expect("cannot reserve frame ownership table");
     // The carved storage is zeroed, resident and exclusively the table's from here on.
     let counts = unsafe {
-        core::slice::from_raw_parts(ownership_storage.cast::<arch_abi::backend::AtomicRefCount>(), layout.frame_count())
+        core::slice::from_raw_parts(ownership_storage.cast::<arch_ring0::AtomicRefCount>(), layout.frame_count())
     };
     let ownership = FrameOwnership::from_slices(layout.regions(), counts, zero_page);
     memory::configure(ownership);

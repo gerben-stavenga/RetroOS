@@ -1,7 +1,7 @@
 #[cfg(not(mapping_extract))]
-use crate::mapping::{Access, Edit, MappingError, MappingFailure, Protection, UserPage};
+use arch_abi::mapping::{Access, Edit, MappingError, MappingFailure, Protection, UserPage};
 #[cfg(not(mapping_extract))]
-use crate::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
+use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 
 /// Backend operations under the paging lock. Copies hold a temporary owned
 /// reference until fill retains one for the mapping or returns an error.
@@ -127,12 +127,12 @@ pub fn edit_range(ops: &mut impl EditMappings, start: UserPage, count: usize,
 /// Preparation may consume supplied frames; replacement after preparation must
 /// not need more table storage. No operation allocates host/kernel storage.
 pub trait Rearrange {
-    fn read(&mut self, page: UserPage) -> Result<crate::page_entry::PageEntry, MappingError>;
+    fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError>;
     fn prepare(&mut self, page: UserPage) -> Result<(), MappingError>;
     fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError>;
-    fn replace(&mut self, page: UserPage, entry: crate::page_entry::PageEntry) -> Result<(), MappingError>;
-    fn retain(&mut self, entry: crate::page_entry::PageEntry);
-    fn release(&mut self, entry: crate::page_entry::PageEntry);
+    fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError>;
+    fn retain(&mut self, entry: PageEntry);
+    fn release(&mut self, entry: PageEntry);
 }
 
 fn rearrange_prepare(

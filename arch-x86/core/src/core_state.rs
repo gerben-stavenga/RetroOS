@@ -5,7 +5,7 @@
 //! zero TLS statics (the `#[thread_local]` cell lives in `glue`).
 
 use arch_abi::Regs;
-use arch_abi::backend::PageSupply;
+use arch_ring0::PageSupply;
 use arch_abi::page_supply::PageInput;
 
 use crate::cpu::CpuCapabilities;

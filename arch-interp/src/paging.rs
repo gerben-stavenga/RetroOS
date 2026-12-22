@@ -1132,7 +1132,7 @@ pub(crate) fn mapping_batch(start: arch_abi::UserPage, count: usize,
     mut apply: impl FnMut(arch_abi::UserPage, usize) -> Result<(), arch_abi::MappingError>,
 ) -> Result<(), arch_abi::MappingFailure> {
     let _paging = PagingGuard::lock();
-    arch_abi::backend::assert_user_range(start, count);
+    arch_ring0::assert_user_range(start, count);
     for completed in 0..count {
         apply(start.offset(completed).unwrap(), completed)
             .map_err(|error| arch_abi::MappingFailure { completed, error })?;
@@ -1266,7 +1266,7 @@ pub(crate) fn edit_mappings(start: UserPage, count: usize, operation: arch_abi::
     -> Result<(), arch_abi::MappingFailure>
 {
     let _paging = PagingGuard::lock();
-    arch_abi::backend::edit_range(&mut Mappings, start, count, operation,
+    arch_ring0::edit_range(&mut Mappings, start, count, operation,
         PhysicalFrame::new(zero_frame()).unwrap())
 }
 
@@ -1280,7 +1280,7 @@ fn copy_frame(source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {
 }
 
 struct Mappings;
-impl arch_abi::backend::EditMappings for Mappings {
+impl arch_ring0::EditMappings for Mappings {
     fn read_run(&mut self, start: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
         read_mapping_run(start, maximum)
     }
@@ -1292,7 +1292,7 @@ impl arch_abi::backend::EditMappings for Mappings {
     }
     fn release(&mut self, frame: PhysicalFrame) { phys::release(frame.number()); }
 }
-impl arch_abi::backend::Rearrange for Mappings {
+impl arch_ring0::Rearrange for Mappings {
     fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError> { read_mapping(page) }
     fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
         let entry = self.read(page)?;
@@ -1330,5 +1330,5 @@ pub(crate) fn rearrange_mappings(a: UserPage, b: UserPage, count: usize, swap: b
     let _paging = PagingGuard::lock();
     // Reject unsupported high ranges before any preparation on the low range.
     if count != 0 && (a.address() >= 0xc0000000 || b.address() >= 0xc0000000) { return Err(MappingError::Unsupported); }
-    arch_abi::backend::rearrange(&mut Mappings, a, b, count, swap)
+    arch_ring0::rearrange(&mut Mappings, a, b, count, swap)
 }

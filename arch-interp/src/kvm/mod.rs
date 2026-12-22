@@ -430,7 +430,7 @@ pub(crate) mod paging {
         let mut old = machine.activate(crate::AddressSpace::empty());
         machine.destroy_space(&mut old);
         let mut pages = arch_abi::page_supply::PageInput::new();
-        pages.push(arch_abi::backend::owned_page(storage));
+        pages.push(arch_ring0::owned_page(storage));
         assert!(machine.supply_pages(pages).1.is_empty());
     }
 }

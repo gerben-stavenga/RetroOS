@@ -143,7 +143,7 @@ pub fn frame_ownership() -> arch_abi::page_supply::FrameOwnership {
 
 /// Zeroed, page-aligned counters for `frames` frames, living for the process.
 /// Page alignment lets the KVM engine map the same storage into the VM.
-pub(crate) fn counter_storage(frames: usize) -> &'static [arch_abi::backend::AtomicRefCount] {
+pub(crate) fn counter_storage(frames: usize) -> &'static [arch_ring0::AtomicRefCount] {
     let layout = arch_abi::page_supply::FrameOwnership::storage_layout(frames);
     let storage = unsafe { std::alloc::alloc_zeroed(layout) };
     assert!(!storage.is_null());
@@ -191,7 +191,7 @@ use crate::test_memory;
 #[cfg(any(feature = "tcg", test))]
 use arch_abi::page_supply::PageInput;
 #[cfg(feature = "tcg")]
-use arch_abi::backend::PageSupply;
+use arch_ring0::PageSupply;
 #[cfg(feature = "tcg")]
 thread_local! {
     static SUPPLY: core::cell::UnsafeCell<PageSupply> = const { core::cell::UnsafeCell::new(PageSupply::new()) };
@@ -225,7 +225,7 @@ pub(crate) fn configure(ownership: arch_abi::page_supply::FrameOwnership) { OWNE
 struct TcgSupplyOps;
 
 #[cfg(feature = "tcg")]
-impl arch_abi::backend::SupplyMemOps for TcgSupplyOps {
+impl arch_ring0::SupplyMemOps for TcgSupplyOps {
     fn read_link(&mut self, page: u64) -> u64 {
         unsafe { frame_ptr(page).cast::<u64>().read() }
     }
@@ -244,7 +244,7 @@ pub(crate) fn supply_pages(mut pages: PageInput) -> (usize, PageInput) {
 pub(crate) fn can_fault() -> bool { unsafe { (*supply()).core.can_fault() } }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_input() -> Option<u64> {
-    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(arch_abi::backend::page_number(page)))
+    INPUT.with(|p| p.borrow_mut().take()).map(|page| zero(arch_ring0::page_number(page)))
 }
 #[cfg(feature = "tcg")]
 pub(crate) fn take_fault() -> Option<u64> {
@@ -280,7 +280,7 @@ pub(crate) fn release(page: u64) {
 #[cfg(test)]
 pub(crate) fn refill_test_reserve() {
     let (needed, mut returned) = supply_pages(PageInput::new());
-    while let Some(page) = returned.take() { test_memory::free_phys_page(arch_abi::backend::page_number(page)); }
+    while let Some(page) = returned.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
     let mut pages = PageInput::new();
     for _ in 0..needed { pages.push(test_memory::alloc_owned_page()); }
     assert_eq!(supply_pages(pages).1.len(), 0);

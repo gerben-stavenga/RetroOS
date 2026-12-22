@@ -24,5 +24,5 @@ rust_library(
         "-Cforce-frame-pointers=yes",
         "-Ztls-model=local-exec",
     ],
-    deps = ["//arch-abi", "//arch-x86/core", "//lib", "//lib:compact_fmt"],
+    deps = ["//arch-abi", "//arch-abi:ring0", "//arch-x86/core", "//lib", "//lib:compact_fmt"],
 )

@@ -21,7 +21,7 @@ rust_library(
         "-Crelocation-model=static",
     ],
     visibility = ["//visibility:public"],
-    deps = ["//arch-abi"],
+    deps = ["//arch-abi", "//arch-abi:ring0"],
 )
 
 rust_library(
@@ -42,6 +42,7 @@ rust_library(
     deps = [
         ":vm_abi",
         "//arch-abi",
+        "//arch-abi:ring0",
         "//lib",
         "@crates//:libc",
         "@crates//:unicorn-engine",
@@ -64,6 +65,7 @@ rust_library(
     deps = [
         ":vm_abi",
         "//arch-abi",
+        "//arch-abi:ring0",
         "//lib",
         "@crates//:kvm-bindings",
         "@crates//:kvm-ioctls",
