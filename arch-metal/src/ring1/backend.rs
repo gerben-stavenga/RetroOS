@@ -11,8 +11,7 @@ use crate::calls::{self, invoke};
 use crate::mapping::{Edit, Replace};
 use arch_abi::{MappingFailure, UserPage};
 use crate::paging::AddressSpace;
-use crate::x86::FxState;
-use arch_abi::{Core, Diagnostics, ExecutionProfile, ExecutionProfileStage, KernelEvent, Memory, Regs, X86};
+use arch_abi::{Core, Diagnostics, ExecutionProfile, ExecutionProfileStage, FxState, KernelEvent, Memory, Regs, X86};
 
 /// Zero-sized handle to the current CPU. Trap state lives in CPU-local TLS;
 /// machine-wide resources remain shared.
@@ -37,10 +36,6 @@ impl X86 for Metal {
         unsafe { invoke(crate::arch_call::SET_USER_TRAP_CONFIG, &mut cfg); }
         cfg
     }
-    type Fx = FxState;
-
-
-
     fn inb(&mut self, port: u16) -> u8 { crate::x86::cpu().inb(port) }
 
     fn inw(&mut self, port: u16) -> u16 { crate::x86::cpu().inw(port) }
@@ -59,17 +54,11 @@ impl X86 for Metal {
         arch_x86::x86::cpu_capabilities().long_mode()
     }
 
-    fn switch_fx(&mut self, fx: &mut Self::Fx) {
-        calls::arch_switch_fx(fx);
-    }
-
     fn load_ldt(&mut self, ldt: &[u64]) { calls::arch_load_ldt(ldt) }
 
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
         calls::arch_set_tls_entry(index, base, limit, limit_in_pages)
     }
-
-    fn clean_fx_template(&self) -> FxState { crate::x86::clean_fx_template() }
 }
 
 impl Memory for Metal {
@@ -151,15 +140,24 @@ impl Core for Metal {
     }
 
     #[allow(clippy::deref_addrof)]
-    fn execute(&mut self, regs: &mut Regs, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+    fn execute(&mut self, regs: &mut Regs, fx: &mut FxState, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
         let max_ns = max_time.as_nanos().min(u64::MAX as u128) as u64;
         if arch_x86::traps::has_pending_irqs() || !crate::irq::prepare_execute(max_ns) {
             return (KernelEvent::Irq, crate::memory::supply_status());
         }
+        let mut guest_fx = if arch_ring0::fx_is_initialized(fx) {
+            crate::x86::FxState(*arch_ring0::fx_bytes(fx))
+        } else {
+            crate::x86::clean_fx_template()
+        };
         crate::descriptors::install_io_policy(io);
         crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
         crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
+        calls::arch_switch_fx(&mut guest_fx);
         let (event, irq_vec) = calls::do_arch_execute_raw(regs);
+        calls::arch_switch_fx(&mut guest_fx);
+        *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
+        arch_ring0::fx_set_initialized(fx);
         crate::exec_profile::time(ExecutionProfileStage::BridgeOut);
         let ev = KernelEvent::decode(event, irq_vec);
         crate::exec_profile::time(ExecutionProfileStage::Decode);

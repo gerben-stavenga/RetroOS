@@ -1832,7 +1832,7 @@ pub fn handle_event<A: crate::Core>(
         crate::KernelEvent::Irq => {
             let ip = regs.ip32();
             if !(state.gate_stub_lo..state.gate_stub_hi).contains(&ip)
-                && !threads::schedule(machine, state, regs)
+                && !threads::schedule(machine, state, &mut kt.fx_state, regs)
             {
                 kt.state = thread::ThreadState::Blocked;
             }
@@ -1894,13 +1894,13 @@ pub fn handle_event<A: crate::Core>(
                     }
                 }
             finish(machine, regs, gate, result);
-            if !threads::schedule(machine,state,regs) {kt.state=thread::ThreadState::Blocked;}
+            if !threads::schedule(machine,state,&mut kt.fx_state,regs) {kt.state=thread::ThreadState::Blocked;}
             thread::KernelAction::Done
         }
         // Metal reports an unhandled #GP from its instruction monitor as
         // Fault. Wine must receive it too (e.g. restoring a freed selector).
         crate::KernelEvent::Exception(13 | 14) | crate::KernelEvent::Fault
-            if exceptions::deliver(machine,state,regs,0xc0000005) => thread::KernelAction::Done,
+            if exceptions::deliver(machine,state,&mut kt.fx_state,regs,0xc0000005) => thread::KernelAction::Done,
         crate::KernelEvent::PageFault { .. } => {
             unreachable!("page faults are handled by the event loop")
         }

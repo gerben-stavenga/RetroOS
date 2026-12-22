@@ -41,7 +41,7 @@ pub(crate) fn profile_cpu() -> usize { PROFILE_CPU.get() }
 
 struct Loan<A: Core> {
     space: A::AddressSpace,
-    fx: A::Fx,
+    fx: arch_abi::FxState,
     regs: Regs,
     event: KernelEvent,
     deadline: u64,
@@ -118,7 +118,6 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
         let loan = &mut *guard;
         let (entry, base, limit, pages) = loan.tls;
         if entry >= 0 { machine.set_tls_entry(entry, base, limit, pages); }
-        machine.switch_fx(&mut loan.fx);
         let old = machine.activate(core::mem::take(&mut loan.space));
         let old_traps = machine.swap_user_trap_config(loan.linux.trap_config());
         super::memory::ensure_ipc(&mut machine);
@@ -126,7 +125,6 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
         PEAK.fetch_max(active, Ordering::Relaxed);
         loan.event = run_linux(&mut machine, loan, slot);
         ACTIVE.fetch_sub(1, Ordering::AcqRel);
-        machine.switch_fx(&mut loan.fx);
         let _ = machine.swap_user_trap_config(old_traps);
         loan.space = machine.activate(old);
         drop(guard);
@@ -138,7 +136,7 @@ fn run_linux<A: Core>(machine: &mut A, loan: &mut Loan<A>, slot: &Slot<A>) -> Ke
     loop {
         if slot.cancel.load(Ordering::Acquire) { return KernelEvent::Irq; }
         super::platform::refresh_kernel_mappings();
-        let (event, supply) = machine.execute(&mut loan.regs, &arch_abi::IoPolicy::deny_all(), core::time::Duration::from_nanos(loan.deadline.saturating_sub(machine.now())));
+        let (event, supply) = machine.execute(&mut loan.regs, &mut loan.fx, &arch_abi::IoPolicy::deny_all(), core::time::Duration::from_nanos(loan.deadline.saturating_sub(machine.now())));
         super::memory::replenish(machine, supply);
         let event = KernelEvent::from_arch(event, &loan.regs);
         if matches!(event, KernelEvent::Irq) {
@@ -257,13 +255,9 @@ impl Parallel {
             let task = &mut threads[tid];
             let deferred = matches!(&task.personality, thread::Personality::Linux(linux) if linux.has_deferred_resume());
             if !deferred { continue; }
-            let mut fx = task.kernel.fx_state;
-            machine.switch_fx(&mut fx);
             let empty = machine.activate(core::mem::take(&mut task.kernel.vcpu.space));
             task.personality.on_resume(machine);
-            machine.switch_fx(&mut fx);
             task.kernel.vcpu.space = machine.activate(empty);
-            task.kernel.fx_state = fx;
         }
         let all = slots::<A>();
         for (cpu, &tid) in chosen.iter().enumerate().skip(1) {

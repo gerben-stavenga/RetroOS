@@ -639,7 +639,7 @@ pub struct KernelThread<A: crate::Core> {
     /// root. Bundled so the kernel manipulates one "thing to run" rather than
     /// two loosely-coupled fields (see arch::Vcpu).
     pub vcpu: crate::Vcpu<A>,
-    pub fx_state: A::Fx,
+    pub fx_state: arch_abi::FxState,
     pub exit_code: i32,
     pub cpu_hash: u64,
     pub fds: alloc::boxed::Box<[FdKind; MAX_FDS]>,
@@ -666,9 +666,6 @@ impl<A: crate::Core> Thread<A> {
     pub fn materialize(&mut self, machine: &mut A, regs: Regs) {
         self.personality.on_suspend(machine);
         self.kernel.vcpu.regs = regs;
-        let mut fx = machine.clean_fx_template();
-        machine.switch_fx(&mut fx);
-        self.kernel.fx_state = fx;
         self.kernel.vcpu.space = machine.activate(Default::default());
         self.kernel.cpu_hash = hash_regs(&regs);
     }
@@ -676,8 +673,6 @@ impl<A: crate::Core> Thread<A> {
     /// Make this materialized thread the CPU's current context. Does not run it.
     pub fn resume(&mut self, machine: &mut A) -> Regs {
         crate::kernel::exec_ctx::verify_kernel_cpu_hash(&self.kernel, "resume");
-        let mut fx = self.kernel.fx_state;
-        machine.switch_fx(&mut fx);
         let _empty = machine.activate(core::mem::take(&mut self.kernel.vcpu.space));
         crate::kernel::memory::ensure_ipc(machine);
         self.personality.on_resume(machine);
@@ -978,7 +973,7 @@ pub fn create_thread<'a, A: crate::Core>(threads: &'a mut ThreadTable<A>, machin
             k.pending_action = None;
             k.time = machine.now() / 1_000_000;
             k.vcpu = crate::Vcpu::new(Regs::empty(), root);
-            k.fx_state = machine.clean_fx_template();
+            k.fx_state = arch_abi::FxState::default();
             k.exit_code = 0;
             k.cpu_hash = 0;
             let mut linux = LinuxState::new();
@@ -1016,7 +1011,7 @@ pub fn reserve_live_child<'a, A: crate::Core>(
             k.pending_action = None;
             k.time = machine.now() / 1_000_000;
             k.vcpu.regs = Regs::empty();
-            k.fx_state = machine.clean_fx_template();
+            k.fx_state = arch_abi::FxState::default();
             k.exit_code = 0;
             k.cpu_hash = 0;
             let mut linux = LinuxState::new();

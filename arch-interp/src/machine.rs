@@ -21,10 +21,6 @@ impl Default for FxState {
 
 impl FxState {
     pub const fn zeroed() -> Self { Self([0; 512]) }
-    /// No-op on the interpreter (FPU state is the software core's; M2 wires the
-    /// real save/restore through `Core::switch_fx`).
-    pub fn save(&mut self) {}
-    pub fn restore(&self) {}
 }
 
 /// A clean FPU template for seeding a new thread's save area — like metal's

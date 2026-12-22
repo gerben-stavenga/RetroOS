@@ -1126,7 +1126,6 @@ fn back_vga_window_if_emulated<A: crate::Core>(machine: &mut A) {
 /// kernel-only workspace in `bios_display`.
 pub struct DosTemplate<A: crate::Core> {
     vcpu: crate::Vcpu<A>,
-    fx: A::Fx,
 }
 
 impl<A: crate::Core> DosTemplate<A> {
@@ -1138,16 +1137,13 @@ impl<A: crate::Core> DosTemplate<A> {
         machine.free_user_pages();
         Self {
             vcpu: crate::Vcpu::new(regs, space),
-            fx: machine.clean_fx_template(),
         }
     }
 
     fn activate_clone(&mut self, machine: &mut A) {
-        machine.switch_fx(&mut self.fx);
         let previous = machine.activate(core::mem::take(&mut self.vcpu.space));
         let mut child = A::AddressSpace::default();
         crate::kernel::memory::fork(machine, &mut child);
-        machine.switch_fx(&mut self.fx);
         self.vcpu.space = machine.activate(child);
         let mut previous = previous;
         machine.destroy_space(&mut previous);

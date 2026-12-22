@@ -774,8 +774,9 @@ mod space_ops {
         regs.init_user_process(code as u32, 0x80000);
         let mut exhausted = false;
         let mut finished = false;
+        let mut fx = arch_abi::FxState::default();
         for _ in 0..1000 {
-            let (event, supply) = machine.execute(&mut regs, &arch_abi::IoPolicy::default(), std::time::Duration::from_millis(10));
+            let (event, supply) = machine.execute(&mut regs, &mut fx, &arch_abi::IoPolicy::default(), std::time::Duration::from_millis(10));
             assert_eq!(supply, phys::supply_status());
             match event {
                 KernelEvent::Irq => {

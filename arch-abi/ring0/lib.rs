@@ -11,8 +11,8 @@ pub use arch_abi::page_supply::{
     AtomicRefCount, FrameRegion, PERMANENT_SHARED, RefCount,
 };
 pub use arch_abi::raw::{
-    IO_POLICY_BYTES, install, io_policy_bitmap, owned_frame, owned_page, page_input, page_number,
-    page_numbers,
+    IO_POLICY_BYTES, fx_bytes, fx_bytes_mut, fx_is_initialized, fx_set_initialized, install,
+    io_policy_bitmap, owned_frame, owned_page, page_input, page_number, page_numbers,
 };
 
 use arch_abi::page_supply::{

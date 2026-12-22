@@ -394,7 +394,7 @@ fn configure_config_serial(boot: &crate::BootConfig, master_env: &[u8]) {
 /// line, or fw_cfg `opt/mcp`) wins over RETROOS.INI `MCP=`. The port must not
 /// share the ambient log UART: the stream may contain arbitrary
 /// bytes.
-fn configure_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootConfig, master_env: &[u8]) {
+fn configure_serial_control<A: crate::Core>(_machine: &mut A, boot: &crate::BootConfig, master_env: &[u8]) {
     if let Some(port) = boot.mcp_port {
         start_serial_control(boot, master_env, port);
         return;
@@ -1993,7 +1993,7 @@ fn event_loop<A: crate::Core>(
                 }
                 ctx.prepare_io(bios_workspace, &threads[ctx.tid].personality);
                 machine.execution_profile_time(arch_abi::ExecutionProfileStage::PolicyLookup);
-                let (event, supply) = machine.execute(&mut ctx.regs, &ctx.io_policy,
+                let (event, supply) = machine.execute(&mut ctx.regs, &mut threads[ctx.tid].kernel.fx_state, &ctx.io_policy,
                     core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())));
                 super::memory::replenish(machine, supply);
                 ctx.device_cycles = super::dos::planar::collect();
@@ -3079,9 +3079,6 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
         // frame (including the successful child-TID return registers), so its
         // integrity hash must be advanced at the same boundary.
         thread::refresh_cpu_hash(parent);
-        let mut clean_child_fx = machine.clean_fx_template();
-        machine.switch_fx(&mut clean_child_fx);
-        parent.kernel.fx_state = clean_child_fx;
         *vcpu = child.kernel.vcpu.regs;
     }
     Some(child_tid)

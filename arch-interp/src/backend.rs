@@ -20,10 +20,6 @@ impl Interp {
 
 #[cfg(feature = "tcg")]
 impl X86 for Interp {
-    type Fx = crate::machine::FxState;
-
-
-
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
 
     fn inw(&mut self, port: u16) -> u16 { crate::machine::inw(port) }
@@ -43,10 +39,6 @@ impl X86 for Interp {
         cfg!(feature = "kvm")
     }
 
-    fn switch_fx(&mut self, fx: &mut Self::Fx) {
-        crate::engine::fx_switch(fx);
-    }
-
     fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
         crate::cpu::swap_user_trap_config(cfg)
     }
@@ -56,9 +48,6 @@ impl X86 for Interp {
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
         crate::calls::arch_set_tls_entry(index, base, limit, limit_in_pages)
     }
-
-    fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
-
 }
 
 #[cfg(feature = "tcg")]
@@ -159,14 +148,20 @@ impl Memory for Interp {
 
 impl Core for Interp {
     #[allow(clippy::deref_addrof)]
-    fn execute(&mut self, regs: &mut Regs, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+    fn execute(&mut self, regs: &mut Regs, fx: &mut arch_abi::FxState, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
         crate::suite_control::gate();
-        // Bridge the loop-owned registers to the backend's live frame for the
-        // run, then read them
-        // back. Swap, not copy — `Regs` is Copy but swap keeps a single source.
+        let mut guest_fx = if arch_ring0::fx_is_initialized(fx) {
+            crate::machine::FxState(*arch_ring0::fx_bytes(fx))
+        } else {
+            crate::machine::clean_fx_template()
+        };
         let live = unsafe { &mut *(&raw mut vcpu::REGS) };
         core::mem::swap(&mut live.regs, regs);
+        crate::engine::fx_switch(&mut guest_fx);
         let ev = crate::engine::execute(max_time);
+        crate::engine::fx_switch(&mut guest_fx);
+        *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
+        arch_ring0::fx_set_initialized(fx);
         core::mem::swap(&mut live.regs, regs);
         (ev, crate::phys::supply_status())
     }
@@ -225,7 +220,8 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
             machine.write::<u16>(0x7000, 0x202);
         }
         let mut pending = vm86(eflags::VIP_FLAG);
-        let (event, _) = machine.execute(&mut pending, &io, limit);
+        let mut fx = arch_abi::FxState::default();
+        let (event, _) = machine.execute(&mut pending, &mut fx, &io, limit);
         assert!(matches!(event, KernelEvent::Exception(13)), "opcode {opcode:x}: {event:?}");
         assert_eq!(pending.ip32(), CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
     }

@@ -28,6 +28,7 @@ mod imp {
 
 #[cfg(feature = "kvm")]
 mod imp {
+    pub use crate::kvm::fx_switch;
     pub fn execute(max_time: core::time::Duration) -> arch_abi::KernelEvent {
         crate::kvm::execute(max_time)
     }

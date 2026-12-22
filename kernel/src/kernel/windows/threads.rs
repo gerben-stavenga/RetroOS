@@ -1,7 +1,6 @@
 //! Windows threads share one address space and switch at API gates and interrupts.
 //! Each context owns its registers, stack, stable TEB address, TLS values and last error.
 use super::*;
-use alloc::boxed::Box;
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -13,7 +12,7 @@ enum Status {
 }
 struct Context {
     regs: Regs,
-    fx: Box<dyn core::any::Any>,
+    fx: arch_abi::FxState,
     id: u32,
     handle: u32,
     status: Status,
@@ -53,7 +52,7 @@ pub(super) struct State {
     polling: bool,
 }
 
-fn ensure<A: crate::Core>(machine: &mut A, state: &mut WindowsState, t: &mut State, regs: &Regs) {
+fn ensure<A: crate::Core>(_machine: &mut A, state: &mut WindowsState, t: &mut State, regs: &Regs) {
     if !t.contexts.is_empty() {
         return;
     }
@@ -63,7 +62,7 @@ fn ensure<A: crate::Core>(machine: &mut A, state: &mut WindowsState, t: &mut Sta
         wait_all: false,
         alerted: false,
         regs: *regs,
-        fx: Box::new(machine.clean_fx_template()),
+        fx: arch_abi::FxState::default(),
         id,
         handle: 0,
         status: Status::Ready,
@@ -177,7 +176,7 @@ pub(super) fn call<A: crate::Core>(
     gate: Gate,
 ) -> Option<thread::KernelAction> {
     if gate.api == Api::RestoreContext {
-        let result = exceptions::restore(machine, state, regs);
+        let result = exceptions::restore(machine, state, &mut kt.fx_state, regs);
         if result != 0 {
             finish(machine, regs, gate, result);
         }
@@ -189,7 +188,7 @@ pub(super) fn call<A: crate::Core>(
         let out = arg(machine, regs, 2);
         let result = native(machine, state, regs, op, params, out);
         finish(machine, regs, gate, result);
-        if !schedule(machine, state, regs) {
+        if !schedule(machine, state, &mut kt.fx_state, regs) {
             if state
                 .threads
                 .contexts
@@ -253,7 +252,7 @@ pub(super) fn call<A: crate::Core>(
         };
         finish(machine, regs, gate, result);
         state.threads = t;
-        if !schedule(machine, state, regs) {
+        if !schedule(machine, state, &mut kt.fx_state, regs) {
             kt.state = thread::ThreadState::Blocked;
         }
         return Some(thread::KernelAction::Done);
@@ -264,6 +263,7 @@ pub(super) fn call<A: crate::Core>(
 pub(super) fn schedule<A: crate::Core>(
     machine: &mut A,
     state: &mut WindowsState,
+    fx: &mut arch_abi::FxState,
     regs: &mut Regs,
 ) -> bool {
     if state.threads.contexts.is_empty() || state.callback.is_some() {
@@ -314,9 +314,8 @@ pub(super) fn schedule<A: crate::Core>(
         .find(|&i| matches!(t.contexts[i].status, Status::Ready));
     if let Some(next) = next {
         if next != t.active {
-            let mut fx = *t.contexts[next].fx.downcast_ref::<A::Fx>().unwrap();
-            machine.switch_fx(&mut fx);
-            *t.contexts[t.active].fx.downcast_mut::<A::Fx>().unwrap() = fx;
+            t.contexts[t.active].fx = *fx;
+            *fx = t.contexts[next].fx;
         }
         t.active = next;
         t.polling = false;
@@ -456,7 +455,7 @@ pub(super) fn poll<A: crate::Core>(
     regs: &mut Regs,
 ) {
     if state.threads.polling {
-        kt.state = if schedule(machine, state, regs) {
+        kt.state = if schedule(machine, state, &mut kt.fx_state, regs) {
             thread::ThreadState::Ready
         } else {
             thread::ThreadState::Blocked
@@ -692,7 +691,7 @@ fn native<A: crate::Core>(
         state.next_object += 4;
         state.threads.contexts.push(Context {
             regs: child,
-            fx: Box::new(machine.clean_fx_template()),
+            fx: arch_abi::FxState::default(),
             id,
             handle,
             status: if p[4] & 1 != 0 {

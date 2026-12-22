@@ -1,9 +1,8 @@
 //! Saved CPU state transport. Wine owns SEH traversal and instruction recovery.
 use super::*;
-use alloc::boxed::Box;
 #[derive(Default)]
 pub(super) struct State {
-    frames: Vec<(u32, Box<dyn core::any::Any>)>,
+    frames: Vec<(u32, arch_abi::FxState)>,
 }
 const WORDS: usize = 16;
 fn words(r: &Regs) -> [u32; WORDS] {
@@ -29,6 +28,7 @@ fn words(r: &Regs) -> [u32; WORDS] {
 pub(super) fn deliver<A: crate::Core>(
     machine: &mut A,
     state: &mut WindowsState,
+    fx: &mut arch_abi::FxState,
     regs: &mut Regs,
     code: u32,
 ) -> bool {
@@ -59,9 +59,8 @@ pub(super) fn deliver<A: crate::Core>(
         ipc_write_u32(ipc, 4036, regs.frame.ss as u32);
         ipc_write_u32(ipc, 4040, flat.frame.ss as u32);
     }
-    let mut fx = machine.clean_fx_template();
-    machine.switch_fx(&mut fx);
-    state.exceptions.frames.push((state.teb_base, Box::new(fx)));
+    state.exceptions.frames.push((state.teb_base, *fx));
+    *fx = arch_abi::FxState::default();
     let fs = regs.fs;
     regs.init_user_process(entry, sp);
     regs.fs = fs;
@@ -98,6 +97,7 @@ fn selector(state: &WindowsState, value: u32, kind: u32) -> bool {
 pub(super) fn restore<A: crate::Core>(
     machine: &mut A,
     state: &mut WindowsState,
+    fx: &mut arch_abi::FxState,
     regs: &mut Regs,
 ) -> u32 {
     let w: [u32; WORDS] = {
@@ -116,9 +116,8 @@ pub(super) fn restore<A: crate::Core>(
         .iter()
         .rposition(|f| f.0 == state.teb_base)
     {
-        let (_, fx) = state.exceptions.frames.remove(i);
-        let mut fx = *fx.downcast::<A::Fx>().unwrap();
-        machine.switch_fx(&mut fx);
+        let (_, saved_fx) = state.exceptions.frames.remove(i);
+        *fx = saved_fx;
     }
     regs.rdi = w[0] as u64;
     regs.rsi = w[1] as u64;

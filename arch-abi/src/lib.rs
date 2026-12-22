@@ -180,6 +180,30 @@ pub struct RawPage(pub [u8; PAGE_SIZE]);
 // Register / interrupt-frame layout
 // =============================================================================
 
+/// Opaque per-thread FPU/SSE save area.
+///
+/// The kernel never inspects its contents; `FxState::default()` represents a
+/// fresh FPU state that the backend seeds from its clean hardware template on
+/// first execution.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxState {
+    bytes: [u8; 512],
+    initialized: bool,
+}
+
+impl Default for FxState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FxState {
+    pub const fn new() -> Self {
+        Self { bytes: [0; 512], initialized: false }
+    }
+}
+
 /// CPU-pushed interrupt frame for 64-bit mode.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -429,7 +453,13 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
     /// Run the active space with `regs` until an interruption (IRQ, syscall,
     /// exception, or monitored instruction), and return that event with the
     /// post-run registers and page-supply status.
-    fn execute(&mut self, regs: &mut Regs, io: &IoPolicy, max_time: core::time::Duration) -> (KernelEvent, page_supply::SupplyStatus);
+    fn execute(
+        &mut self,
+        regs: &mut Regs,
+        fx: &mut FxState,
+        io: &IoPolicy,
+        max_time: core::time::Duration,
+    ) -> (KernelEvent, page_supply::SupplyStatus);
 
     /// Halt this core until an interruption or max_time elapses.
     fn idle(&mut self, max_time: core::time::Duration) -> KernelEvent;
@@ -464,15 +494,6 @@ pub trait X86 {
 
     /// Set a per-thread TLS GDT entry. Returns the GDT index or -1 on error.
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32;
-
-    /// Backend FPU/SSE save area (FXSAVE blob on metal; host snapshot on interp).
-    type Fx: Copy + Default + Send + 'static;
-
-    /// Swap the live FPU/SSE image with `fx`, independently of the address space.
-    fn switch_fx(&mut self, fx: &mut Self::Fx);
-
-    /// A clean FPU/SSE save area for a fresh thread.
-    fn clean_fx_template(&self) -> Self::Fx;
 
     /// Whether this CPU/backend supports executing 64-bit user code.
     fn user_64_supported(&self) -> bool;
@@ -702,6 +723,10 @@ pub mod raw {
     pub fn install<'a>(entry: crate::page_entry::PageEntry) -> crate::mapping::Install<'a> {
         crate::mapping::Install::new(entry)
     }
+    pub fn fx_bytes(fx: &crate::FxState) -> &[u8; 512] { &fx.bytes }
+    pub fn fx_bytes_mut(fx: &mut crate::FxState) -> &mut [u8; 512] { &mut fx.bytes }
+    pub fn fx_is_initialized(fx: &crate::FxState) -> bool { fx.initialized }
+    pub fn fx_set_initialized(fx: &mut crate::FxState) { fx.initialized = true; }
 }
 
 

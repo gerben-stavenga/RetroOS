@@ -2742,10 +2742,7 @@ pub(crate) fn handle_fork<A: crate::Core>(
         child.kernel.vcpu.regs.frame.rsp = child_stack as u64;
     }
 
-    let mut snapshot = machine.clean_fx_template();
-    machine.switch_fx(&mut snapshot);
-    child.kernel.fx_state = snapshot;
-    machine.switch_fx(&mut snapshot);
+    child.kernel.fx_state = parent.kernel.fx_state;
     parent.kernel.dup_all_fds(&mut child.kernel);
     if !shared_until_exec {
         parent.kernel.fork_pipes(machine, &mut child.kernel);

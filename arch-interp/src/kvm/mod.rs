@@ -401,7 +401,6 @@ impl X86 for Interp {
         request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, 0, 0], |_| {}, |_| {});
         INSTALLED.with(|c| c.replace(cfg))
     }
-    type Fx = crate::machine::FxState;
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
     fn inw(&mut self, port: u16) -> u16 { crate::machine::inw(port) }
     fn inl(&mut self, port: u16) -> u32 { crate::machine::inl(port) }
@@ -409,8 +408,6 @@ impl X86 for Interp {
     fn outw(&mut self, port: u16, value: u16) { crate::machine::outw(port, value) }
     fn outl(&mut self, port: u16, value: u32) { crate::machine::outl(port, value) }
     fn user_64_supported(&self) -> bool { true }
-    fn switch_fx(&mut self, fx: &mut Self::Fx) { fx_switch(fx); }
-    fn clean_fx_template(&self) -> Self::Fx { crate::machine::clean_fx_template() }
     fn load_ldt(&mut self, table: &[u64]) { assert!(table.len() <= 8192); LDT.with(|s| s.set((table.as_ptr(), table.len(), true))); descriptors_ready(); }
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, pages: bool) -> i32 {
         request(op::TLS, [index as u64, base as u64, limit as u64, pages as u64, 0, 0], |_| {}, |m| m.result[0] as i32)

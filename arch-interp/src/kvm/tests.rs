@@ -291,11 +291,12 @@ fn kvm_engine_proofs() {
     crate::mmu_tests::executable(code as u64);
     crate::phys::refill_test_reserve();
     let io = arch_abi::IoPolicy::deny_all();
-    let (_, before) = mem.execute(&mut r, &io, core::time::Duration::ZERO);
+    let mut fx = arch_abi::FxState::default();
+    let (_, before) = mem.execute(&mut r, &mut fx, &io, core::time::Duration::ZERO);
     assert_eq!(before.needed, 0);
     let mut finished = false;
     for _ in 0..1000 {
-        let (event, supply) = mem.execute(&mut r, &io, core::time::Duration::from_millis(100));
+        let (event, supply) = mem.execute(&mut r, &mut fx, &io, core::time::Duration::from_millis(100));
         assert_eq!(supply.needed, mem.supply_pages(PageInput::new()).0);
         if matches!(event, KernelEvent::Irq) { continue; }
         assert!(matches!(event, KernelEvent::Syscall), "PM int 0x80: {event:?}");

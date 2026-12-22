@@ -4,7 +4,6 @@
 //! floating-point state. These are process resources, never host OS threads.
 use super::*;
 use alloc::{
-    boxed::Box,
     sync::Arc,
     vec::Vec,
 };
@@ -27,7 +26,7 @@ enum Wait {
 }
 struct Context {
     regs: Regs,
-    fx: Box<dyn core::any::Any + Send>,
+    fx: arch_abi::FxState,
     id: i32,
     comm: [u8; 16],
     clear_tid: u64,
@@ -99,7 +98,7 @@ pub(super) fn debug_waits<A: crate::Core>(kt: &thread::KernelThread<A>, state: &
 }
 
 fn ensure<A: crate::Core>(
-    machine: &mut A,
+    _machine: &mut A,
     kt: &thread::KernelThread<A>,
     s: &mut State,
     regs: &Regs,
@@ -109,7 +108,7 @@ fn ensure<A: crate::Core>(
     }
     s.contexts.push(Context {
         regs: *regs,
-        fx: Box::new(machine.clean_fx_template()),
+        fx: kt.fx_state,
         id: kt.tid,
         comm: kt.comm,
         clear_tid: 0,
@@ -652,13 +651,9 @@ pub(super) fn clone_vm_ipc<A: crate::Core>(
     if flags & 0x80000 != 0 {
         child.fs = tls;
     }
-    let mut snapshot = machine.clean_fx_template();
-    machine.switch_fx(&mut snapshot);
-    let inherited_fx = snapshot;
-    machine.switch_fx(&mut snapshot);
     let context = Context {
         regs: child,
-        fx: Box::new(inherited_fx),
+        fx: kt.fx_state,
         id,
         comm: s.contexts[s.active].comm,
         clear_tid: if flags & 0x200000 != 0 { ctid } else { 0 },
@@ -789,9 +784,8 @@ pub(super) fn schedule<A: crate::Core>(
         .find(|&i| matches!(s.contexts[i].wait, Wait::Ready));
     if let Some(next) = next {
         if next != s.active {
-            let mut fx = *s.contexts[next].fx.downcast_ref::<A::Fx>().unwrap();
-            machine.switch_fx(&mut fx);
-            *s.contexts[s.active].fx.downcast_mut::<A::Fx>().unwrap() = fx;
+            s.contexts[s.active].fx = kt.fx_state;
+            kt.fx_state = s.contexts[next].fx;
         }
         s.active = next;
         if s.parked { kt.state = thread::ThreadState::Ready; }

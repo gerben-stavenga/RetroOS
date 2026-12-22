@@ -1061,7 +1061,8 @@ mod execution_tests {
             }
             regs.set_ip32(0x8000);
             regs.set_flags32(eflags::VIF_FLAG | 2 | carry);
-            assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
+            let mut fx = arch_abi::FxState::default();
+            assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Syscall));
             assert_eq!(regs.rax as u8, expected);
         }
     }
@@ -1092,13 +1093,14 @@ mod execution_tests {
             r
         };
         let io = arch_abi::IoPolicy::deny_all();
+        let mut fx = arch_abi::FxState::default();
 
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::ZERO).0, KernelEvent::Irq));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::ZERO).0, KernelEvent::Irq));
         assert_eq!(regs.ip32(), 0x7c00, "zero budget must not retire instructions");
         crate::machine::post_irq(Irq::Key(lib::KeyEvent::press(0x2e)));
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
         let mut queued = 0;
         drain_input(&mut |event, _| {
             assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::press(0x2e)));
@@ -1107,9 +1109,9 @@ mod execution_tests {
         assert_eq!(queued, 1);
 
         let mut regs = vm86_at(0x7e00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(1)).0, KernelEvent::Irq));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(1)).0, KernelEvent::Irq));
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
 
 
         let poster = std::thread::spawn(|| {
@@ -1117,10 +1119,10 @@ mod execution_tests {
             crate::machine::post_irq(Irq::Key(lib::KeyEvent::release(0x2e)));
         });
         let mut regs = vm86_at(0x7e00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Irq));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Irq));
         poster.join().unwrap();
         let mut regs = vm86_at(0x7c00);
-        assert!(matches!(machine.execute(&mut regs, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
+        assert!(matches!(machine.execute(&mut regs, &mut fx, &io, core::time::Duration::from_millis(100)).0, KernelEvent::Exception(13)));
         drain_input(&mut |event, _| assert!(matches!(event, Irq::Key(k) if k == lib::KeyEvent::release(0x2e))));
     }
 

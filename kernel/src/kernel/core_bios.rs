@@ -462,7 +462,6 @@ struct NativeBiosWorkspace<A: Core> {
     /// Persistent firmware view, used only for native video-ROM calls.
     bios_vcpu: Vcpu<A>,
     scratch: crate::kernel::memory::SharedPages,
-    fx: A::Fx,
     modes: Vec<crate::kernel::platform::VbeMode>,
     state_bytes: Option<usize>,
     state_probed: bool,
@@ -555,7 +554,6 @@ impl<A: Core> NativeBiosWorkspace<A> {
         Some(Self {
             bios_vcpu: Vcpu::new(Regs::empty(), bios_space),
             scratch,
-            fx: machine.clean_fx_template(),
             modes: Vec::new(),
             state_bytes: None,
             state_probed: false,
@@ -875,11 +873,9 @@ impl<A: Core> NativeBiosWorkspace<A> {
         bank: u16,
     ) -> Result<(), BiosError> {
         let mut regs = self.bios_vcpu.regs;
-        machine.switch_fx(&mut self.fx);
         let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
         let io = crate::kernel::io_policy::bios_display(display);
         let completed = call_bank(machine, &self.scratch, &mut regs, bank, &io);
-        machine.switch_fx(&mut self.fx);
         self.bios_vcpu.space = machine.activate(caller_space);
         completed
     }
@@ -1129,7 +1125,6 @@ impl<A: Core> NativeBiosWorkspace<A> {
         let aperture = crate::kernel::drivers::vga_hw::banked_framebuffer(
             display, mode.window_segment, window_size,
         ).ok_or(BiosError::InvalidFrame)?;
-        machine.switch_fx(&mut self.fx);
         let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
         let io = crate::kernel::io_policy::bios_display(display);
 
@@ -1259,7 +1254,6 @@ impl<A: Core> NativeBiosWorkspace<A> {
             Ok(out_w * out_h)
         })();
 
-        machine.switch_fx(&mut self.fx);
         self.bios_vcpu.space = machine.activate(caller_space);
         result
     }
@@ -1428,7 +1422,6 @@ impl<A: Core> NativeBiosWorkspace<A> {
         regs: &mut Regs,
         mut transfer: BiosTransfer<'_>,
     ) -> Result<(), BiosError> {
-        machine.switch_fx(&mut self.fx);
         let caller_space = machine.activate(core::mem::take(&mut self.bios_vcpu.space));
         let request = *regs;
         prepare_bios_int10(&self.scratch, regs);
@@ -1455,7 +1448,6 @@ impl<A: Core> NativeBiosWorkspace<A> {
                 BiosTransfer::None | BiosTransfer::Input(..) => {}
             }
         }
-        machine.switch_fx(&mut self.fx);
         self.bios_vcpu.space = machine.activate(caller_space);
         completed
     }
@@ -1735,8 +1727,9 @@ fn run_bios_loop<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
     mem: &mut M,
     returned: impl Fn(&Regs, &crate::KernelEvent) -> bool,
 ) -> Result<(), BiosError> {
+    let mut fx = arch_abi::FxState::default();
     loop {
-        let (event, supply) = machine.execute(regs, io, core::time::Duration::from_millis(10));
+        let (event, supply) = machine.execute(regs, &mut fx, io, core::time::Duration::from_millis(10));
         crate::kernel::memory::replenish(machine, supply);
         let event = crate::kernel::gp_monitor::resolve_bios(machine, regs, event, mem);
         if returned(regs, &event) {
