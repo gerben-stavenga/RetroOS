@@ -37,14 +37,6 @@ impl X86 for Metal {
         unsafe { invoke(crate::arch_call::SET_USER_TRAP_CONFIG, &mut cfg); }
         cfg
     }
-    fn isa_unmask_irq(&mut self, line: u8) {
-        crate::irq::isa_unmask_irq(line);
-    }
-
-    fn isa_enable_irq(&mut self, line: u8) {
-        crate::irq::isa_enable_irq(line);
-    }
-
     type Fx = FxState;
 
 

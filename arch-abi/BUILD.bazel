@@ -6,19 +6,6 @@ load("//toolchain:panic.bzl", "panic_strategy")
 
 package(default_visibility = ["//visibility:public"])
 
-filegroup(
-    name = "rust_srcs",
-    srcs = glob(["src/**/*.rs"]),
-)
-
-exports_files([
-    "src/lib.rs",
-    "src/mapping.rs",
-    "src/page_entry.rs",
-    "src/page_supply_core.rs",
-    "ring0/mapping.rs",
-])
-
 rust_library(
     name = "arch-abi",
     srcs = glob(["src/**/*.rs"]),

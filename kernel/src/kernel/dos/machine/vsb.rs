@@ -264,9 +264,9 @@ impl EmulatedSb {
 
 impl SoundBlaster {
     /// Complete the guest IRQ acknowledgement on a passed-through card.
-    pub fn acknowledge_irq<A: crate::Core>(&self, machine: &mut A, irq: u8) {
+    pub fn acknowledge_irq(&self, irq: u8) {
         if irq == self.blaster.irq && let SbDevice::Native { pt, .. } = &self.device {
-            machine.isa_unmask_irq(pt.card.irq);
+            crate::kernel::platform::isa_unmask_irq(pt.card.irq);
         }
     }
 

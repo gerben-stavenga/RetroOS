@@ -30,8 +30,3 @@ pub fn arch_load_ldt(ldt: &[u64]) {
 pub fn arch_set_tls_entry(index: i32, base: u32, limit: u32, _limit_in_pages: bool) -> i32 {
     crate::desc::set_tls_entry(index, base, limit)
 }
-
-/// Re-arm a deferred-ack IRQ line. (M2 virtual device layer)
-pub fn arch_isa_unmask_irq(_line: u8) {
-    unimplemented!("M2: virtual IRQ rearm")
-}

@@ -401,7 +401,6 @@ impl X86 for Interp {
         request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, 0, 0], |_| {}, |_| {});
         INSTALLED.with(|c| c.replace(cfg))
     }
-    fn isa_unmask_irq(&mut self, _: u8) { panic!("hosted has no physical ISA interrupt controller"); }
     type Fx = crate::machine::FxState;
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
     fn inw(&mut self, port: u16) -> u16 { crate::machine::inw(port) }

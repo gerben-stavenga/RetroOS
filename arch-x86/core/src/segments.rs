@@ -199,7 +199,6 @@ pub fn setup_syscall<H: Hardware>(ctx: &mut Core<H>) {
 
 /// Bytes in this CPU's ESPFIX slot (`[u32; 6]`), the whole `ESPFIX_SS` segment.
 pub const ESPFIX_SLOT_BYTES: usize = 24;
-#[cfg(not(charon_extract))]
 const _: () = assert!(core::mem::size_of::<[u32; 6]>() == ESPFIX_SLOT_BYTES);
 
 /// IRET to a 16-bit stack restores only SP. Use this CPU's POP ESP slot

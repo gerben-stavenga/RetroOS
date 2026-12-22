@@ -10,8 +10,6 @@
 pub mod page_entry;
 pub mod mapping;
 pub mod page_supply;
-#[doc(hidden)]
-pub mod page_supply_core;
 pub use mapping::{MappingError, MappingFailure, UserPage};
 pub use trap_config::UserTrapConfig;
 
@@ -184,8 +182,7 @@ pub struct RawPage(pub [u8; PAGE_SIZE]);
 
 /// CPU-pushed interrupt frame for 64-bit mode.
 #[repr(C)]
-#[derive(Clone, Copy)]
-#[cfg_attr(not(charon_extract), derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Frame64 {
     pub rip: u64,
     pub cs: u64,
@@ -213,8 +210,7 @@ pub enum UserMode { VM86, Mode32, Mode64 }
 /// CPU register state saved by the interrupt handler.
 /// Also used as the saved CPU state in Thread (identical layout).
 #[repr(C)]
-#[derive(Clone, Copy)]
-#[cfg_attr(not(charon_extract), derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Regs {
     // Segment registers (zero-extended)
     pub gs: u64,
@@ -248,7 +244,6 @@ pub struct Regs {
     pub frame: Frame64,
 }
 
-#[cfg(not(charon_extract))]
 impl Regs {
     /// The register image as the bytes arch dumps for a ring-3 handler.
     pub fn as_bytes(&self) -> &[u8] {
@@ -464,12 +459,6 @@ pub trait X86 {
     fn outw(&mut self, port: u16, val: u16);
     fn outl(&mut self, port: u16, val: u32);
 
-    /// Unmask a physical ISA IRQ line left masked after interrupt delivery.
-    fn isa_unmask_irq(&mut self, line: u8);
-
-    /// Configure and enable an ISA IRQ line (edge-triggered, active-high).
-    fn isa_enable_irq(&mut self, line: u8) { let _ = line; }
-
     /// Load the LDT (write base+limit into the GDT slot and `LLDT`).
     fn load_ldt(&mut self, ldt: &[u64]);
 
@@ -616,7 +605,6 @@ pub mod trap_config {
     /// Bytes reserved at the top of a handler's `stack_page` for the [`Regs`] dump.
     pub const REGS_FRAME_STACK_SIZE: u64 = (216 + 15) & !15;
 
-    #[cfg(not(charon_extract))]
     const _: () = assert!(core::mem::size_of::<Regs>() == 216);
 
     #[inline]
@@ -698,7 +686,6 @@ pub trait Diagnostics {
 #[doc(hidden)]
 pub mod raw {
     use crate::page_supply::{OwnedPage, PageInput, SUPPLY_CAPACITY};
-    use crate::page_supply_core::BatchCore;
 
     pub const IO_POLICY_BYTES: usize = crate::IO_POLICY_BYTES;
 
@@ -710,8 +697,7 @@ pub mod raw {
     pub fn page_number(page: OwnedPage) -> u64 { page.into_number() }
     pub fn page_numbers(pages: &PageInput) -> &[u64] { pages.numbers() }
     pub fn page_input(pages: [u64; SUPPLY_CAPACITY], count: usize) -> PageInput {
-        assert!(count <= SUPPLY_CAPACITY);
-        PageInput(BatchCore { pages, count })
+        PageInput::from_raw_parts(pages, count)
     }
     pub fn install<'a>(entry: crate::page_entry::PageEntry) -> crate::mapping::Install<'a> {
         crate::mapping::Install::new(entry)

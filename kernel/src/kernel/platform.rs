@@ -774,6 +774,22 @@ pub(crate) fn unmap_kernel_pages(vpage: usize, pages: usize) {
     map_kernel_physical(vpage, pages, 0, arch_abi::KernelMapMode::Unmap);
 }
 
+/// Unmask a physical ISA IRQ line previously left masked on interrupt entry.
+pub(crate) fn isa_unmask_irq(line: u8) {
+    #[cfg(target_arch = "x86")]
+    crate::arch::isa_unmask_irq(line);
+    #[cfg(not(target_arch = "x86"))]
+    let _ = line;
+}
+
+/// Route and unmask a physical ISA edge-triggered IRQ line (bare metal only).
+pub(crate) fn isa_enable_irq(line: u8) {
+    #[cfg(target_arch = "x86")]
+    crate::arch::isa_enable_irq(line);
+    #[cfg(not(target_arch = "x86"))]
+    let _ = line;
+}
+
 const TEXT_PAGES: usize = 8;
 static TEXT_FRAME: spin::Once<u64> = spin::Once::new();
 

@@ -88,14 +88,14 @@ fn uart() -> Option<Uart16550> {
     }
 }
 
-pub fn init<A: crate::Core>(machine: &mut A, port: ComPort) -> bool {
+pub fn init(port: ComPort) -> bool {
     let endpoint = Uart16550::new(port);
     if !endpoint.is_present() { return false; }
     endpoint.initialize(UartConfig::UART_115200_8N1);
     endpoint.drain_rx();
     PORT.store(match port { ComPort::Com1 => 1, ComPort::Com2 => 2 }, Ordering::Relaxed);
     LIVE.store(true, Ordering::Relaxed);
-    machine.isa_enable_irq(endpoint.irq());
+    crate::kernel::platform::isa_enable_irq(endpoint.irq());
     endpoint.receive_interrupts(true);
     true
 }
@@ -576,7 +576,7 @@ pub(super) fn poll<A: crate::Core>(machine: &mut A, events: &mut alloc::vec::Vec
         }
     }
     RX_PENDING.store(pending, Ordering::Relaxed);
-    if receive { machine.isa_unmask_irq(endpoint.irq()); }
+    if receive { crate::kernel::platform::isa_unmask_irq(endpoint.irq()); }
     dump
 }
 

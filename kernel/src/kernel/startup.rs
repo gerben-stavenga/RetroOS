@@ -325,7 +325,7 @@ fn prepare_audio<A: crate::Core>(
         // polls DMA position, so routing its completion line would create a
         // wakeup and acknowledgement path with no accounting purpose.
         if matches!(platform.audio, crate::kernel::platform::Audio::NativeSb) {
-            machine.isa_enable_irq(card.irq);
+            crate::kernel::platform::isa_enable_irq(card.irq);
             crate::compact_println!("Audio: SB IRQ{} routed", card.irq);
         }
 
@@ -396,7 +396,7 @@ fn configure_config_serial(boot: &crate::BootConfig, master_env: &[u8]) {
 /// bytes.
 fn configure_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootConfig, master_env: &[u8]) {
     if let Some(port) = boot.mcp_port {
-        start_serial_control(machine, boot, master_env, port);
+        start_serial_control(boot, master_env, port);
         return;
     }
     let Some(value) = crate::kernel::dos::config_var(master_env, b"MCP") else {
@@ -409,7 +409,7 @@ fn configure_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootC
         crate::compact_println!("serial-control: invalid RETROOS.INI MCP value");
         return;
     };
-    start_serial_control(machine, boot, master_env, port);
+    start_serial_control(boot, master_env, port);
 }
 
 fn config_serial_port(master_env: &[u8]) -> Option<lib::ComPort> {
@@ -418,14 +418,14 @@ fn config_serial_port(master_env: &[u8]) -> Option<lib::ComPort> {
         .and_then(lib::ComPort::parse_ascii)
 }
 
-fn start_serial_control<A: crate::Core>(machine: &mut A, boot: &crate::BootConfig, master_env: &[u8], port: lib::ComPort) {
+fn start_serial_control(boot: &crate::BootConfig, master_env: &[u8], port: lib::ComPort) {
     if boot.serial_console_port == Some(port)
         || config_serial_port(master_env) == Some(port)
     {
         crate::compact_println!("serial-control: {:?} already has another owner", port);
         return;
     }
-    if crate::kernel::serial_control::init(machine, port) {
+    if crate::kernel::serial_control::init(port) {
         crate::compact_println!("serial-control: {:?} enabled at 115200 8N1", port);
     } else {
         crate::compact_println!("serial-control: {:?} unavailable", port);
@@ -2207,7 +2207,7 @@ fn apply_sound_mode_request<A: crate::Core>(
         SoundModeRequest::Native => {
             if let Some(hda) = sink.as_mut().filter(|sink| sink.is_hda()) {
                 let Some(card) = hda.take_parked_sb() else { return; };
-                machine.isa_enable_irq(card.irq);
+                crate::kernel::platform::isa_enable_irq(card.irq);
                 *sb_handoff = match thread::get_thread(threads, tid) {
                     Some(thread) => thread.personality.adopt_sb(machine, Some(card)),
                     None => Some(card),
@@ -2227,7 +2227,7 @@ fn apply_sound_mode_request<A: crate::Core>(
                 };
                 let card = hda.take_parked_sb().expect("SB sink carried its card");
                 *sink = Some(hda);
-                machine.isa_enable_irq(card.irq);
+                crate::kernel::platform::isa_enable_irq(card.irq);
                 *sb_handoff = match thread::get_thread(threads, tid) {
                     Some(thread) => thread.personality.adopt_sb(machine, Some(card)),
                     None => Some(card),
@@ -2238,7 +2238,7 @@ fn apply_sound_mode_request<A: crate::Core>(
             let Some(card) = sink.take().and_then(crate::kernel::sound::Sink::into_sb) else {
                 return;
             };
-            machine.isa_enable_irq(card.irq);
+            crate::kernel::platform::isa_enable_irq(card.irq);
             *sb_handoff = match thread::get_thread(threads, tid) {
                 Some(thread) => thread.personality.adopt_sb(machine, Some(card)),
                 None => Some(card),

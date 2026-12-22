@@ -799,7 +799,7 @@ fn handle_event_inner<A: crate::Core>(
                                 match kind {
                                     0 => {} // SyncIrq
                                     3 => {
-                                        dos.pc.audio.lock().sb.acknowledge_irq(machine, arg as u8);
+                                        dos.pc.audio.lock().sb.acknowledge_irq(arg as u8);
                                         // Its next block may be due: let DOS.DLL look now.
                                         dos.pc.next_timer_ns = 0;
                                     }

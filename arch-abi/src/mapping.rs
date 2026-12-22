@@ -1,6 +1,5 @@
 //! User mapping addresses and errors.
 use crate::page_entry::{Attributes, Backing, EncodingError, Mapping, PageEntry, PhysicalFrame};
-#[cfg(not(mapping_extract))]
 use crate::page_supply::OwnedPage;
 
 /// A page-aligned user virtual address, independent of the kernel pointer width.
@@ -62,12 +61,10 @@ impl Access {
 
 /// Authorization to install a mapping. A PageEntry read from arch is only
 /// a snapshot and cannot be used to construct this value.
-#[cfg(not(mapping_extract))]
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct Install<'a>(PageEntry, core::marker::PhantomData<&'a OwnedPage>);
 
-#[cfg(not(mapping_extract))]
 impl<'a> Install<'a> {
     pub const ABSENT: Self = Self(PageEntry::Absent, core::marker::PhantomData);
     pub const INTERCEPTED: Self = Self(PageEntry::Intercepted, core::marker::PhantomData);
@@ -109,6 +106,3 @@ pub enum Edit {
     Intercept,
     Unmap,
 }
-
-#[cfg(mapping_extract)]
-include!("../ring0/mapping.rs");

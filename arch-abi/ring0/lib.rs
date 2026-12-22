@@ -7,9 +7,8 @@
 pub mod mapping;
 
 pub use mapping::{EditMappings, Rearrange, assert_user_range, edit_range, rearrange};
-pub use arch_abi::page_supply::AtomicRefCount;
-pub use arch_abi::page_supply_core::{
-    BatchCore, FrameRegion, PERMANENT_SHARED, RefCount, ReserveCore, SupplyCore, SupplyMemOps,
+pub use arch_abi::page_supply::{
+    AtomicRefCount, FrameRegion, PERMANENT_SHARED, RefCount,
 };
 pub use arch_abi::raw::{
     IO_POLICY_BYTES, install, io_policy_bitmap, owned_frame, owned_page, page_input, page_number,
@@ -19,7 +18,32 @@ pub use arch_abi::raw::{
 use arch_abi::page_supply::{
     FAULT_PAGES, FrameOwnership, OwnedPage, PageInput, SUPPLY_CAPACITY, SupplyStatus,
 };
-use arch_abi::page_supply_core::{release_page_core, supply_pages_core, take_page_core};
+
+/// Fixed-width donated-page stack (per-CPU fault reserve).
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct ReserveCore {
+    pub pages: [u64; SUPPLY_CAPACITY],
+    pub count: u64,
+}
+
+impl ReserveCore {
+    pub const fn new() -> Self {
+        Self { pages: [0; SUPPLY_CAPACITY], count: 0 }
+    }
+    pub fn len(&self) -> usize { self.count as usize }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub fn pop(&mut self) -> Option<u64> {
+        if self.count == 0 { return None; }
+        self.count -= 1;
+        Some(self.pages[self.count as usize])
+    }
+    pub fn push(&mut self, page: u64) {
+        assert!((self.count as usize) < SUPPLY_CAPACITY);
+        self.pages[self.count as usize] = page;
+        self.count += 1;
+    }
+}
 
 #[repr(transparent)]
 pub struct PageReserve(pub ReserveCore);
@@ -29,6 +53,54 @@ impl PageReserve {
     pub fn len(&self) -> usize { self.0.len() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn donate(&mut self, page: OwnedPage) { self.0.push(page_number(page)); }
+}
+
+/// Per-CPU page-supply accounting and reserve/freelist state.
+#[derive(Clone, Copy)]
+pub struct SupplyCore {
+    pub reserve: ReserveCore,
+    pub returned_head: u64,
+    pub returned_count: usize,
+    pub fault_depth: usize,
+    pub fault_pages_used: usize,
+    pub fault_pages_current: usize,
+    pub fault_pages_peak: usize,
+}
+
+impl SupplyCore {
+    pub const fn new() -> Self {
+        Self {
+            reserve: ReserveCore::new(),
+            returned_head: 0,
+            returned_count: 0,
+            fault_depth: 0,
+            fault_pages_used: 0,
+            fault_pages_current: 0,
+            fault_pages_peak: 0,
+        }
+    }
+    pub fn can_fault(&self) -> bool {
+        self.fault_depth != 0 || self.reserve.len() >= FAULT_PAGES
+    }
+    pub fn fault_enter(&mut self) {
+        if self.fault_depth == 0 { self.fault_pages_current = 0; }
+        self.fault_depth += 1;
+    }
+    pub fn fault_exit(&mut self) {
+        self.fault_depth -= 1;
+        if self.fault_depth == 0 {
+            if self.fault_pages_current > self.fault_pages_peak {
+                self.fault_pages_peak = self.fault_pages_current;
+            }
+            assert!(self.fault_pages_current <= FAULT_PAGES);
+        }
+    }
+}
+
+/// Platform callbacks for intrusive freelist link access in physical frames.
+pub trait SupplyMemOps {
+    fn read_link(&mut self, page: u64) -> u64;
+    fn write_link(&mut self, page: u64, next: u64);
 }
 
 pub struct PageSupply {
@@ -44,13 +116,40 @@ impl PageSupply {
         if self.core.fault_depth != 0 { !self.core.reserve.is_empty() } else { !input.is_empty() }
     }
     pub fn supply<O: SupplyMemOps>(&mut self, pages: &mut PageInput, ops: &mut O) -> usize {
-        supply_pages_core(&mut self.core, pages.batch_mut(), ops)
+        assert!(self.core.fault_depth == 0);
+        while self.core.reserve.len() < SUPPLY_CAPACITY {
+            match pages.take() {
+                Some(page) => self.core.reserve.push(page_number(page)),
+                None => break,
+            }
+        }
+        while pages.len() < SUPPLY_CAPACITY && self.core.returned_head != 0 {
+            let page = self.core.returned_head;
+            self.core.returned_head = ops.read_link(page);
+            self.core.returned_count -= 1;
+            pages.push(owned_page(page));
+        }
+        SUPPLY_CAPACITY - self.core.reserve.len()
     }
     pub fn take_page(&mut self, input: &mut PageInput) -> Option<u64> {
-        take_page_core(&mut self.core, input.batch_mut())
+        if self.core.fault_depth != 0 {
+            let page = self.core.reserve.pop()?;
+            self.core.fault_pages_current += 1;
+            self.core.fault_pages_used += 1;
+            Some(page)
+        } else {
+            input.take().map(page_number)
+        }
     }
     pub fn release_page<O: SupplyMemOps>(&mut self, page: u64, unique: bool, ops: &mut O) {
-        release_page_core(&mut self.core, page, unique, ops);
+        if !unique { return; }
+        if self.core.reserve.len() < SUPPLY_CAPACITY {
+            self.core.reserve.push(page);
+            return;
+        }
+        ops.write_link(page, self.core.returned_head);
+        self.core.returned_head = page;
+        self.core.returned_count += 1;
     }
     pub fn retire(&mut self, page: u64) -> u64 {
         let prev = self.core.returned_head;

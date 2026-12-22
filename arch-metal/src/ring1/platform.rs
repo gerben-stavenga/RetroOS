@@ -8,7 +8,7 @@ pub use arch_x86::KERNEL_PHYS;
 
 pub use crate::boot::{BootHandoff, MultibootInfo, MULTIBOOT_INFO_FRAMEBUFFER};
 pub use crate::boot_irq::timer_delivery_selftest;
-pub use crate::irq::{MSI_SOURCE_COUNT, drain_pending_irqs, isa_unmask_irq, msi_target, now};
+pub use crate::irq::{MSI_SOURCE_COUNT, drain_pending_irqs, isa_enable_irq, isa_unmask_irq, msi_target, now};
 pub use crate::smp::{MAX_CORES, current_core_id, stack_return_addresses};
 pub use arch_x86::boot_mem::allocate_permanent;
 pub use arch_x86::calls::{

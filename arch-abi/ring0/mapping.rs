@@ -1,6 +1,4 @@
-#[cfg(not(mapping_extract))]
 use arch_abi::mapping::{Access, Edit, MappingError, MappingFailure, Protection, UserPage};
-#[cfg(not(mapping_extract))]
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 
 /// Backend operations under the paging lock. Copies hold a temporary owned

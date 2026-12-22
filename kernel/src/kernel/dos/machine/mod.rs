@@ -542,7 +542,7 @@ pub fn queue_irq<A: crate::Core>(machine: &mut A, pc: &mut PcMachine, _regs: &mu
                 return;
             }
             if !pt.relay_irq(machine) {
-                machine.isa_unmask_irq(line);
+                crate::kernel::platform::isa_unmask_irq(line);
                 return;
             }
             if !pc.irq_lines.is_requested(irq) {

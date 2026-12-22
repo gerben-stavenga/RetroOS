@@ -20,8 +20,6 @@ impl Interp {
 
 #[cfg(feature = "tcg")]
 impl X86 for Interp {
-    fn isa_unmask_irq(&mut self, line: u8) { crate::calls::arch_isa_unmask_irq(line) }
-
     type Fx = crate::machine::FxState;
 
 
