@@ -67,7 +67,6 @@ pub struct Install<'a>(PageEntry, core::marker::PhantomData<&'a OwnedPage>);
 
 impl<'a> Install<'a> {
     pub const ABSENT: Self = Self(PageEntry::Absent, core::marker::PhantomData);
-    pub const INTERCEPTED: Self = Self(PageEntry::Intercepted, core::marker::PhantomData);
 
     /// Authorize `entry` as given. Backends only (`backend::install`).
     pub(crate) fn new(entry: PageEntry) -> Self {

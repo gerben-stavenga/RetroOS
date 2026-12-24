@@ -30,7 +30,6 @@ pub struct Rearrange {
     pub a: UserPage,
     pub b: UserPage,
     pub count: usize,
-    pub swap: bool,
     pub result: Result<(), MappingError>,
 }
 
@@ -102,7 +101,7 @@ pub(crate) fn rearrange_mappings<H: Hardware<Slot = E>, E: Entry>(
     args: &mut Rearrange,
 ) {
     let _paging = ctx.hw.lock();
-    args.result = arch_ring0::rearrange(ctx, args.a, args.b, args.count, args.swap);
+    args.result = arch_ring0::rearrange(ctx, args.a, args.b, args.count);
     paging::flush_tlb_for(ctx);
 }
 

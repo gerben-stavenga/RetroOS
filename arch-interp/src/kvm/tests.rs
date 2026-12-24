@@ -267,7 +267,7 @@ fn kvm_engine_proofs() {
     mem.copy_to(0x8C00, &[0xB8, 0x78, 0x56, 0xF4], crate::test_memory::input(5));
     let first_page = arch_abi::UserPage::new(0x7000).unwrap();
     let second_page = arch_abi::UserPage::new(0x8000).unwrap();
-    mem.swap_mappings(first_page, second_page, 1, test_memory::input(5)).0.unwrap();
+    mem.alias_mappings(second_page, first_page, 1, test_memory::input(5)).0.unwrap();
     let mut remapped = r;
     remapped.set_ip32(0x7C00);
     set_regs(remapped);

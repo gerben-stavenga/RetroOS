@@ -1307,29 +1307,15 @@ impl arch_ring0::Rearrange for Mappings {
         let entry = PageEntry::Writable(mapping);
         let result = self.replace(page, entry);
         // replace retained the mapping; release our temporary owned reference.
-        self.release(entry);
+        phys::release(frame.number());
         result
     }
     fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError> { replace_user_mapping(page, entry) }
-    fn retain(&mut self, entry: PageEntry) {
-        if let Some(frame) = owned_backing(entry) { phys::retain(frame.number()); }
-    }
-    fn release(&mut self, entry: PageEntry) {
-        if let Some(frame) = owned_backing(entry) { phys::release(frame.number()); }
-    }
-}
-fn owned_backing(entry: PageEntry) -> Option<PhysicalFrame> {
-    match entry {
-        PageEntry::NoAccess(m) | PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => {
-            match m.backing { Backing::Owned(frame) => Some(frame), Backing::Borrowed(_) => None }
-        }
-        _ => None,
-    }
 }
 
-pub(crate) fn rearrange_mappings(a: UserPage, b: UserPage, count: usize, swap: bool) -> Result<(), MappingError> {
+pub(crate) fn rearrange_mappings(a: UserPage, b: UserPage, count: usize) -> Result<(), MappingError> {
     let _paging = PagingGuard::lock();
     // Reject unsupported high ranges before any preparation on the low range.
     if count != 0 && (a.address() >= 0xc0000000 || b.address() >= 0xc0000000) { return Err(MappingError::Unsupported); }
-    arch_ring0::rearrange(&mut Mappings, a, b, count, swap)
+    arch_ring0::rearrange(&mut Mappings, a, b, count)
 }

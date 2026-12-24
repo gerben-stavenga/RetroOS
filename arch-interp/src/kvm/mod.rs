@@ -56,9 +56,6 @@ impl Memory for Interp {
     fn alias_mappings(&mut self, a: UserPage, b: UserPage, count: usize, pages: PageInput) -> (Result<(), MappingError>, PageInput) {
         request(op::ALIAS, [a.address(), count as u64, b.address(), 0, 0, 0], |m| m.put_pages(pages), |m| (m.mapping_status(), unsafe { m.take_pages() }))
     }
-    fn swap_mappings(&mut self, a: UserPage, b: UserPage, count: usize, pages: PageInput) -> (Result<(), MappingError>, PageInput) {
-        request(op::SWAP, [a.address(), count as u64, b.address(), 0, 0, 0], |m| m.put_pages(pages), |m| (m.mapping_status(), unsafe { m.take_pages() }))
-    }
     fn edit_mappings(&mut self, start: UserPage, count: usize, operation: arch_abi::mapping::Edit,
         pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
         request(op::EDIT_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0],

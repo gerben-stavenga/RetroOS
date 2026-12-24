@@ -923,7 +923,8 @@ pub fn dispatch<A: crate::Core>(
                 if !old_in_user || new_addr < 0x10_0000 || (old_addr < new_end && new_addr < old_end) {
                     EINVAL
                 } else {
-                    crate::kernel::memory::swap(machine, old_addr / 4096, new_addr / 4096, len / 4096);
+                    crate::kernel::memory::alias(machine, old_addr / 4096, new_addr / 4096, len / 4096);
+                    let _ = crate::kernel::memory::unmap(machine, arch_abi::UserPage::new(old_addr as u64).unwrap(), len / 4096);
                     0
                 }
             } else if a4 == 1 {

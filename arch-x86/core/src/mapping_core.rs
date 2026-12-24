@@ -372,16 +372,4 @@ impl<H: Hardware> Rearrange for Core<H> {
             replace_low_page_core(self, page, entry)
         }
     }
-
-    fn retain(&mut self, entry: PageEntry) {
-        if let Some(frame) = owned_backing(entry) {
-            assert!(self.hw.retain(frame.number()));
-        }
-    }
-
-    fn release(&mut self, entry: PageEntry) {
-        if let Some(frame) = owned_backing(entry) {
-            crate::paging::release_page(self, frame.number());
-        }
-    }
 }

@@ -514,9 +514,6 @@ pub trait Memory {
     fn alias_mappings(&mut self, source: UserPage, destination: UserPage, count: usize,
         pages: page_supply::PageInput) -> (Result<(), MappingError>, page_supply::PageInput);
 
-    fn swap_mappings(&mut self, a: UserPage, b: UserPage, count: usize,
-        pages: page_supply::PageInput) -> (Result<(), MappingError>, page_supply::PageInput);
-
     fn replace_mappings(&mut self, start: UserPage, entries: &[mapping::Install<'_>], pages: page_supply::PageInput)
         -> (Result<(), MappingFailure>, page_supply::PageInput);
 

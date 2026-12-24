@@ -170,7 +170,7 @@ fn operation(message: &mut Exchange) {
             };
             message.mapping_result(res.map(|_| ()));
         }
-        op::REPLACE_MAPPINGS | op::ALIAS | op::SWAP | op::EDIT_MAPPINGS => {
+        op::REPLACE_MAPPINGS | op::ALIAS | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,
                 Err(error) => { message.mapping_result(Err(error)); return; }
@@ -193,7 +193,7 @@ fn operation(message: &mut Exchange) {
                         Ok(page) => page,
                         Err(error) => { message.mapping_result(Err(error)); return; }
                     };
-                    let mut request = mapping::Rearrange { a: page, b, count, swap: message.operation == op::SWAP, result: Ok(()) };
+                    let mut request = mapping::Rearrange { a: page, b, count, result: Ok(()) };
                     call(arch_call::REARRANGE_MAPPINGS, &mut request);
                     message.mapping_result(request.result);
                 }

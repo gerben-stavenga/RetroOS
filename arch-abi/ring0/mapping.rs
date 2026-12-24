@@ -129,8 +129,6 @@ pub trait Rearrange {
     fn prepare(&mut self, page: UserPage) -> Result<(), MappingError>;
     fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError>;
     fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError>;
-    fn retain(&mut self, entry: PageEntry);
-    fn release(&mut self, entry: PageEntry);
 }
 
 fn rearrange_prepare(
@@ -138,15 +136,12 @@ fn rearrange_prepare(
     a: UserPage,
     b: UserPage,
     count: usize,
-    swap: bool,
 ) -> Result<(), MappingError> {
     let mut i = 0;
     while i < count {
         let left = a.offset(i)?;
         ops.prepare(left)?;
-        if !swap {
-            ops.private_alias(left)?;
-        }
+        ops.private_alias(left)?;
         let right = b.offset(i)?;
         ops.prepare(right)?;
         i += 1;
@@ -159,30 +154,16 @@ fn rearrange_apply(
     a: UserPage,
     b: UserPage,
     count: usize,
-    swap: bool,
 ) -> Result<(), MappingError> {
     // Aliases have memmove semantics. Preparing all sources first and copying
     // in this direction preserves the original source snapshot on overlap.
     let mut step = 0;
     while step < count {
-        let i = if !swap && b.address() > a.address() { count - 1 - step } else { step };
+        let i = if b.address() > a.address() { count - 1 - step } else { step };
         let left = a.offset(i)?;
         let right = b.offset(i)?;
         let l = ops.read(left)?;
-        if swap {
-            let r = ops.read(right)?;
-            ops.retain(l);
-            ops.retain(r);
-            let result = match ops.replace(left, r) {
-                Ok(()) => ops.replace(right, l),
-                Err(e) => Err(e),
-            };
-            ops.release(l);
-            ops.release(r);
-            result?;
-        } else {
-            ops.replace(right, l)?;
-        }
+        ops.replace(right, l)?;
         step += 1;
     }
     Ok(())
@@ -190,11 +171,11 @@ fn rearrange_apply(
 
 /// No destination changes occur until preparation succeeds. NeedPages can be
 /// retried with more supplied storage: prepared tables and private COW sources
-/// persist, but no aliases or swaps have yet been applied.
-pub fn rearrange(ops: &mut impl Rearrange, a: UserPage, b: UserPage, count: usize, swap: bool) -> Result<(), MappingError> {
+/// persist, but no aliases have yet been applied.
+pub fn rearrange(ops: &mut impl Rearrange, a: UserPage, b: UserPage, count: usize) -> Result<(), MappingError> {
     assert_user_range(a, count);
     assert_user_range(b, count);
     if count == 0 || a == b { return Ok(()); }
-    rearrange_prepare(ops, a, b, count, swap)?;
-    rearrange_apply(ops, a, b, count, swap)
+    rearrange_prepare(ops, a, b, count)?;
+    rearrange_apply(ops, a, b, count)
 }

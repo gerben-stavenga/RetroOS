@@ -293,17 +293,6 @@ pub fn alias<A: Core>(machine: &mut A, source: usize, destination: usize, count:
     }
 }
 
-/// Request pairwise swaps; arch preserves both references across replacement.
-pub fn swap<A: Core>(machine: &mut A, a: usize, b: usize, count: usize) {
-    if count == 0 || a == b { return; }
-    loop {
-        match with_pages(machine, 5, |machine, pages| machine.swap_mappings(page(a), page(b), count, pages)) {
-            Err(arch_abi::MappingError::NeedPages) => continue,
-            result => { result.expect("swap mappings"); return; }
-        }
-    }
-}
-
 fn fill_with<A: Core>(machine: &mut A, mut start: UserPage, mut count: usize,
     mut operation: impl FnMut(&mut A, UserPage, usize, PageInput) ->
         (Result<(), arch_abi::MappingFailure>, PageInput),

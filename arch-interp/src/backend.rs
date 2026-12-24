@@ -54,12 +54,7 @@ impl X86 for Interp {
 impl Memory for Interp {
     fn alias_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, false))
-    }
-
-    fn swap_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
-        pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count, true))
+        crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count))
     }
 
     fn edit_mappings(&mut self, start: arch_abi::UserPage, count: usize, operation: arch_abi::mapping::Edit,
