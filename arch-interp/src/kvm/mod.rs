@@ -5,7 +5,8 @@ pub(crate) mod setup;
 #[cfg(test)] mod tests;
 pub use run::execute;
 pub(crate) use setup::kick;
-use arch_abi::{Memory, X86, UserPage, MappingError, MappingFailure, page_supply::PageInput};
+use arch_abi::{Memory, X86, UserPage, MappingError, page_supply::{OwnedPage, PageInput}};
+use arch_ring0::MappingFailure;
 use vm_abi::{self as vm, Exchange, op};
 use crate::{backend::Interp, space::AddressSpace};
 
@@ -48,35 +49,62 @@ impl Memory for Interp {
     fn supply_pages(&mut self, pages: PageInput) -> (usize, PageInput) {
         request(op::SUPPLY, [0; 6], |m| m.put_pages(pages), |m| (m.result[0] as usize, unsafe { m.take_pages() }))
     }
-    fn user_fork(&mut self, root: &mut AddressSpace, pages: PageInput) -> ((), PageInput) { ((), root_operation(op::FORK, root, pages)) }
+    fn user_fork(&mut self, root: &mut AddressSpace, tables: &mut [Option<OwnedPage>; 3]) {
+        arch_ring0::with_budget(tables, |pages| ((), root_operation(op::FORK, root, pages)));
+    }
     fn free_user_pages(&mut self) { empty(op::CLEAN); }
     fn destroy_space(&mut self, root: &mut AddressSpace) {
         assert!(root_operation(op::DESTROY, root, PageInput::new()).is_empty());
     }
-    fn edit_mappings(&mut self, start: UserPage, count: usize, operation: arch_abi::mapping::Edit,
-        pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
-        request(op::EDIT_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0],
-            |message| { message.put_edit(operation); message.put_pages(pages); },
-            |message| (batch_result(message), unsafe { message.take_pages() }))
+    fn edit_mappings(
+        &mut self,
+        start: UserPage,
+        count: usize,
+        operation: arch_abi::mapping::Edit,
+        tables: &mut [Option<OwnedPage>; 3],
+    ) -> Result<(), MappingError> {
+        if !start.within_pt_window(count) {
+            return Err(MappingError::InvalidAddress);
+        }
+        arch_ring0::with_budget(tables, |pages| {
+            request(op::EDIT_MAPPINGS, [start.address(), count as u64, 0, 0, 0, 0],
+                |message| { message.put_edit(operation); message.put_pages(pages); },
+                |message| (batch_result(message).map_err(|f| f.error), unsafe { message.take_pages() }))
+        })
     }
 
-    fn map_pages(&mut self, start: UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], mut pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
+    fn map_pages(
+        &mut self,
+        start: UserPage,
+        mappings: &[arch_abi::mapping::PageMapping<'_>],
+        tables: &mut [Option<OwnedPage>; 3],
+    ) -> Result<(), MappingError> {
+        if !start.within_pt_window(mappings.len()) {
+            return Err(MappingError::InvalidAddress);
+        }
         if !mappings.is_empty() {
-            if let Err(error) = start.offset(mappings.len() - 1) { return (Err(MappingFailure { error, completed: 0 }), pages); }
+            start.offset(mappings.len() - 1)?;
         }
-        for (chunk, mappings) in mappings.chunks(vm::MAPPINGS).enumerate() {
-            let base = chunk * vm::MAPPINGS;
-            let page = match start.offset(base) { Ok(page) => page, Err(error) => return (Err(MappingFailure { error, completed: base }), pages) };
-            let (result, unused) = request(op::REPLACE_MAPPINGS, [page.address(), mappings.len() as u64, 0, 0, 0, 0],
-                |m| {
-                    for (slot, &mapping) in m.entries.iter_mut().zip(mappings) { *slot = arch_ring0::to_page_entry(mapping); }
-                    m.put_pages(pages);
-                },
-                |m| (batch_result(m), unsafe { m.take_pages() }));
-            pages = unused;
-            if let Err(mut error) = result { error.completed += base; return (Err(error), pages); }
-        }
-        (Ok(()), pages)
+        arch_ring0::with_budget(tables, |mut pages| {
+            for (chunk, mappings) in mappings.chunks(vm::MAPPINGS).enumerate() {
+                let base = chunk * vm::MAPPINGS;
+                let page = match start.offset(base) {
+                    Ok(page) => page,
+                    Err(error) => return (Err(error), pages),
+                };
+                let (result, unused) = request(op::REPLACE_MAPPINGS, [page.address(), mappings.len() as u64, 0, 0, 0, 0],
+                    |m| {
+                        for (slot, &mapping) in m.entries.iter_mut().zip(mappings) { *slot = arch_ring0::to_page_entry(mapping); }
+                        m.put_pages(pages);
+                    },
+                    |m| (batch_result(m), unsafe { m.take_pages() }));
+                pages = unused;
+                if let Err(failure) = result {
+                    return (Err(failure.error), pages);
+                }
+            }
+            (Ok(()), pages)
+        })
     }
     fn user_page(&mut self, page: UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], MappingError> {
         let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), false));
@@ -92,24 +120,29 @@ impl Memory for Interp {
             FastPath::Denied => Err(MappingError::InvalidAddress),
         }
     }
-    fn user_page_mut(&mut self, page: UserPage, pages: PageInput) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], MappingError>, PageInput) {
+    fn user_page_mut(
+        &mut self,
+        page: UserPage,
+        pages: &mut [Option<OwnedPage>; 4],
+    ) -> Result<&mut [u8; arch_abi::PAGE_SIZE], MappingError> {
         let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), true));
         match fast {
-            FastPath::Ready(p) => (Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }), pages),
+            FastPath::Ready(p) => Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }),
             FastPath::NeedsVm => {
-                let (res, unused) = request(
-                    op::RESOLVE_USER_PAGE,
-                    [page.address(), 1, 0, 0, 0, 0],
-                    |m| m.put_pages(pages),
-                    |m| (m.mapping_status(), unsafe { m.take_pages() }),
-                );
-                let out = res.and_then(|()| setup::with(|cpu| match fast_resolve(cpu, page.address(), true) {
+                let res = arch_ring0::with_budget(pages, |input| {
+                    request(
+                        op::RESOLVE_USER_PAGE,
+                        [page.address(), 1, 0, 0, 0, 0],
+                        |m| m.put_pages(input),
+                        |m| (m.mapping_status(), unsafe { m.take_pages() }),
+                    )
+                });
+                res.and_then(|()| setup::with(|cpu| match fast_resolve(cpu, page.address(), true) {
                     FastPath::Ready(p) => Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }),
                     _ => Err(MappingError::InvalidAddress),
-                }));
-                (out, unused)
+                }))
             }
-            FastPath::Denied => (Err(MappingError::InvalidAddress), pages),
+            FastPath::Denied => Err(MappingError::InvalidAddress),
         }
     }
 }

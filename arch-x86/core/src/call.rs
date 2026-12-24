@@ -84,7 +84,7 @@ pub enum Request<'a, E, Fx> {
     Replace {
         page: arch_abi::UserPage,
         entries: &'a [arch_ring0::page_entry::PageEntry],
-        result: &'a mut Result<(), arch_abi::MappingFailure>,
+        result: &'a mut Result<(), arch_ring0::MappingFailure>,
     },
     Resolve(&'a mut mapping::ResolveUserPage),
     Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),

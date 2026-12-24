@@ -52,14 +52,36 @@ impl X86 for Interp {
 
 #[cfg(feature = "tcg")]
 impl Memory for Interp {
-    fn edit_mappings(&mut self, start: arch_abi::UserPage, count: usize, operation: arch_abi::mapping::Edit,
-        pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation))
+    fn edit_mappings(
+        &mut self,
+        start: arch_abi::UserPage,
+        count: usize,
+        operation: arch_abi::mapping::Edit,
+        tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3],
+    ) -> Result<(), arch_abi::MappingError> {
+        if !start.within_pt_window(count) {
+            return Err(arch_abi::MappingError::InvalidAddress);
+        }
+        arch_ring0::with_budget(tables, |pages| {
+            crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation).map_err(|f| f.error))
+        })
     }
 
-    fn map_pages(&mut self, start: arch_abi::UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || {
-            crate::paging::mapping_batch(start, mappings.len(), |page, index| crate::paging::replace_user_mapping(page, arch_ring0::to_page_entry(mappings[index])))
+    fn map_pages(
+        &mut self,
+        start: arch_abi::UserPage,
+        mappings: &[arch_abi::mapping::PageMapping<'_>],
+        tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3],
+    ) -> Result<(), arch_abi::MappingError> {
+        if !start.within_pt_window(mappings.len()) {
+            return Err(arch_abi::MappingError::InvalidAddress);
+        }
+        arch_ring0::with_budget(tables, |pages| {
+            crate::phys::with_input(pages, || {
+                crate::paging::mapping_batch(start, mappings.len(), |page, index| {
+                    crate::paging::replace_user_mapping(page, arch_ring0::to_page_entry(mappings[index]))
+                }).map_err(|f| f.error)
+            })
         })
     }
 
@@ -75,10 +97,10 @@ impl Memory for Interp {
     fn supply_pages(&mut self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
         crate::phys::supply_pages(pages)
     }
-    fn user_fork(&mut self, child: &mut AddressSpace, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || {
-            crate::calls::arch_user_fork(child)
-        })
+    fn user_fork(&mut self, child: &mut AddressSpace, tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3]) {
+        arch_ring0::with_budget(tables, |pages| {
+            crate::phys::with_input(pages, || crate::calls::arch_user_fork(child))
+        });
     }
 
     fn free_user_pages(&mut self) { crate::calls::arch_free_user_pages() }
@@ -101,38 +123,40 @@ impl Memory for Interp {
     fn user_page_mut(
         &mut self,
         page: arch_abi::UserPage,
-        pages: arch_abi::page_supply::PageInput,
-    ) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
+        pages: &mut [Option<arch_abi::page_supply::OwnedPage>; 4],
+    ) -> Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
         use arch_ring0::page_entry::{Backing, Mapping, PageEntry, PhysicalFrame};
-        let (res, unused) = crate::phys::with_input(pages, || {
-            let existing = crate::paging::read_mapping(page)?;
-            let mapping = match existing {
-                PageEntry::Writable(m) => {
-                    if let Backing::Owned(f) = m.backing {
-                        if !crate::phys::shared(f.number()) {
-                            return Ok(crate::phys::frame_ptr(f.number()) as *mut [u8; arch_abi::PAGE_SIZE]);
+        let res = arch_ring0::with_budget(pages, |input| {
+            crate::phys::with_input(input, || {
+                let existing = crate::paging::read_mapping(page)?;
+                let mapping = match existing {
+                    PageEntry::Writable(m) => {
+                        if let Backing::Owned(f) = m.backing {
+                            if !crate::phys::shared(f.number()) {
+                                return Ok(crate::phys::frame_ptr(f.number()) as *mut [u8; arch_abi::PAGE_SIZE]);
+                            }
                         }
+                        m
                     }
-                    m
+                    PageEntry::CopyOnWrite(m) => m,
+                    _ => return Err(arch_abi::MappingError::InvalidAddress),
+                };
+                let frame = crate::phys::take_input().ok_or(arch_abi::MappingError::NeedPages)?;
+                let dst = crate::phys::frame_ptr(frame);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(crate::phys::frame_ptr(mapping.backing.frame().number()), dst, arch_abi::PAGE_SIZE);
                 }
-                PageEntry::CopyOnWrite(m) => m,
-                _ => return Err(arch_abi::MappingError::InvalidAddress),
-            };
-            let frame = crate::phys::take_input().ok_or(arch_abi::MappingError::NeedPages)?;
-            let dst = crate::phys::frame_ptr(frame);
-            unsafe {
-                core::ptr::copy_nonoverlapping(crate::phys::frame_ptr(mapping.backing.frame().number()), dst, arch_abi::PAGE_SIZE);
-            }
-            let updated = Mapping {
-                backing: Backing::Owned(PhysicalFrame::new(frame).expect("user_page_mut frame")),
-                attributes: mapping.attributes,
-            };
-            let install = crate::paging::replace_mapping_from(page, PageEntry::Writable(updated), false);
-            crate::phys::release(frame);
-            install?;
-            Ok(dst as *mut [u8; arch_abi::PAGE_SIZE])
+                let updated = Mapping {
+                    backing: Backing::Owned(PhysicalFrame::new(frame).expect("user_page_mut frame")),
+                    attributes: mapping.attributes,
+                };
+                let install = crate::paging::replace_mapping_from(page, PageEntry::Writable(updated), false);
+                crate::phys::release(frame);
+                install?;
+                Ok(dst as *mut [u8; arch_abi::PAGE_SIZE])
+            })
         });
-        (res.map(|ptr| unsafe { &mut *ptr }), unused)
+        res.map(|ptr| unsafe { &mut *ptr })
     }
 }
 

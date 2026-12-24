@@ -78,7 +78,8 @@ pub(crate) fn fault<H: Hardware<Slot = E>, E: Entry>(
 }
 
 use crate::core_state::Core;
-use arch_abi::{MappingError, MappingFailure, UserPage};
+use arch_abi::{MappingError, UserPage};
+use arch_ring0::MappingFailure;
 use arch_ring0::page_entry::{Backing, PageEntry, PhysicalFrame};
 
 fn decode_uniform(zero: PhysicalFrame, entry: Entry64) -> Result<PageEntry, MappingError> {

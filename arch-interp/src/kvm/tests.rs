@@ -276,7 +276,9 @@ fn kvm_engine_proofs() {
         arch_abi::mapping::Access::ReadWrite,
         arch_abi::mapping::Attributes::EXECUTABLE,
     );
-    mem.map_pages(first_page, &[entry], test_memory::input(5)).0.unwrap();
+    let mut tables = test_memory::budget::<3>();
+    mem.map_pages(first_page, &[entry], &mut tables).unwrap();
+    test_memory::free_budget(&mut tables);
     test_memory::free_phys_page(arch_ring0::page_number(replacement));
     let mut remapped = r;
     remapped.set_ip32(0x7C00);
@@ -342,7 +344,9 @@ fn kvm_engine_proofs() {
     // parent's copy is untouched (the #PF → space_cow_fault path under KVM).
     mem.write::<u32>(data as u64, 0x1111_1111);
     let mut child = AddressSpace::empty();
-    mem.user_fork(&mut child, test_memory::input(5));
+    let mut tables = test_memory::budget::<3>();
+    mem.user_fork(&mut child, &mut tables);
+    test_memory::free_budget(&mut tables);
     let parent = crate::backend::Interp::local().activate(child);
     // In the child: increment the shared dword, then int 0x80.
     // 0xFF 0x05 <addr>   inc dword [data]
@@ -491,9 +495,11 @@ fn kvm_engine_proofs() {
     // Host copies and supervisor execution share the same full-width tables,
     // including mappings above 512 GiB and COW after a fork.
     let high = (1u64 << 39) + 0x1234_0000;
+    let mut tables = test_memory::budget::<3>();
     mem.edit_mappings(UserPage::new(high).unwrap(), 2,
         arch_abi::mapping::Edit::ReserveZero { access: arch_abi::mapping::Protection::ReadWrite, executable: true },
-        test_memory::input(8)).0.unwrap();
+        &mut tables).unwrap();
+    test_memory::free_budget(&mut tables);
     mem.copy_to(high, &[0x48, 0xff, 0x07, 0x48, 0x8b, 0x07, 0x0f, 0x05], crate::test_memory::input(5)); // inc [rdi]; mov rax,[rdi]; syscall
     mem.write::<u64>(high + 4096, 41);
     let before = run::vm_entries();
@@ -501,7 +507,9 @@ fn kvm_engine_proofs() {
     mem.write::<u64>(high + 4096, 41);
     assert_eq!(run::vm_entries(), before, "mapped high-address copies must stay on the host");
     let mut child = AddressSpace::empty();
-    mem.user_fork(&mut child, test_memory::input(8));
+    let mut tables = test_memory::budget::<3>();
+    mem.user_fork(&mut child, &mut tables);
+    test_memory::free_budget(&mut tables);
     let parent = mem.activate(child);
     let mut high_regs = Regs::empty();
     high_regs.init_user_process_64(high, stack as u64);
@@ -723,7 +731,9 @@ fn host_byte_access_never_enters_the_vm() {
     assert_eq!(run::vm_entries(), before, "mapped writable byte access must not resume the supervisor");
 
     let mut child = AddressSpace::empty();
-    mem.user_fork(&mut child, test_memory::input(8));
+    let mut tables = test_memory::budget::<3>();
+    mem.user_fork(&mut child, &mut tables);
+    test_memory::free_budget(&mut tables);
     let parent = mem.activate(child);
     assert_eq!(mem.copy_to(address, &[222], test_memory::input(5)).0, Some(()));
     let before = run::vm_entries();
@@ -738,13 +748,14 @@ fn host_byte_access_never_enters_the_vm() {
     let page = UserPage::new(address & !4095).unwrap();
     use arch_abi::mapping::{Edit, Protection};
     for (readable, step) in [(true, 0), (false, 1), (false, 2), (false, 3)] {
-        let input = test_memory::input(5);
+        let mut tables = test_memory::budget::<3>();
         match step {
-            0 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::ReadOnly, executable: true }, input).0.unwrap(),
-            1 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::None, executable: true }, input).0.unwrap(),
-            2 => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Intercept, input).0.unwrap(),
-            _ => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Unmap, input).0.unwrap(),
+            0 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::ReadOnly, executable: true }, &mut tables).unwrap(),
+            1 => mem.edit_mappings(page, 1, Edit::Protect { access: Protection::None, executable: true }, &mut tables).unwrap(),
+            2 => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Intercept, &mut tables).unwrap(),
+            _ => mem.edit_mappings(page, 1, arch_abi::mapping::Edit::Unmap, &mut tables).unwrap(),
         }
+        test_memory::free_budget(&mut tables);
         let before = run::vm_entries();
         assert_eq!(mem.copy_to(address, &[1], test_memory::input(5)).0, None);
         let mut byte = [0];

@@ -3,8 +3,7 @@
 use crate::Core;
 use super::phys_mm;
 use arch_abi::page_supply::{OwnedPage, PageInput, SupplyStatus, SUPPLY_CAPACITY, FAULT_PAGES};
-#[thread_local]
-static SPARES: core::cell::RefCell<PageInput> = const { core::cell::RefCell::new(PageInput::new()) };
+use arch_abi::mapping::PT_WINDOW_PAGES;
 
 /// End of the user range a program may have mapped, unmapped or protected on
 /// its own request. Above it, up to 3 GiB, lie kernel- and arch-provided
@@ -56,37 +55,37 @@ pub fn replenish<A: arch_abi::Memory>(machine: &mut A, status: SupplyStatus) {
     release(returned);
 }
 
-/// Each operation owns its input batch and returns the unused frames.
-pub fn with_pages<A: Core, R>(machine: &mut A, count: usize,
-    operation: impl FnOnce(&mut A, PageInput) -> (R, PageInput)) -> R
-{
-    let (result, unused) = operation(machine, input_pages(count));
-    keep_input(unused);
-    collect(machine);
-    result
+fn fill_budget<const N: usize>(budget: &mut [Option<OwnedPage>; N]) {
+    for slot in budget.iter_mut() {
+        if slot.is_none() {
+            *slot = Some(
+                phys_mm::alloc_phys_page()
+                    .expect("out of physical memory preparing arch budget")
+                    .into_owned(),
+            );
+        }
+    }
 }
 
-fn input_pages(count: usize) -> PageInput {
-    assert!(count <= SUPPLY_CAPACITY);
-    let mut input = PageInput::new();
-    for _ in 0..count {
-        let spare = SPARES.borrow_mut().take();
-        input.push(spare.unwrap_or_else(|| {
-            phys_mm::alloc_phys_page()
-                .expect("out of physical memory preparing arch input")
-                .into_owned()
-        }));
-    }
-    input
-}
-fn keep_input(mut unused: PageInput) {
-    let mut spares = SPARES.borrow_mut();
-    while let Some(page) = unused.take() {
-        spares.push(page);
+fn drop_budget<const N: usize>(budget: &mut [Option<OwnedPage>; N]) {
+    for slot in budget.iter_mut() {
+        if let Some(page) = slot.take() {
+            drop(phys_mm::Page::from_owned(page));
+        }
     }
 }
+
+fn pt_chunk(start: UserPage, remaining: usize) -> usize {
+    let page_in_window = ((start.address() >> 12) as usize) & (PT_WINDOW_PAGES - 1);
+    remaining.min(PT_WINDOW_PAGES - page_in_window)
+}
+
 pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
-    with_pages(machine, 3, |machine, pages| machine.user_fork(child, pages));
+    let mut tables = [const { None }; 3];
+    fill_budget(&mut tables);
+    machine.user_fork(child, &mut tables);
+    drop_budget(&mut tables);
+    collect(machine);
     ensure_ipc(machine);
 }
 
@@ -95,13 +94,16 @@ pub const IPC_VA: u64 = 0xBFFF_8000;
 
 pub fn ensure_ipc<A: Core>(machine: &mut A) {
     let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
-    if machine.user_page_mut(page, PageInput::new()).0.is_ok() {
+    if machine.user_page_mut(page, &mut [const { None }; 4]).is_ok() {
         return;
     }
-    let private = |machine: &mut A| with_pages(machine, 3, |machine, pages| {
-        let (res, unused) = machine.user_page_mut(page, pages);
-        (res.is_ok(), unused)
-    });
+    let private = |machine: &mut A| {
+        let mut budget = [const { None }; 4];
+        fill_budget(&mut budget);
+        let ok = machine.user_page_mut(page, &mut budget).is_ok();
+        drop_budget(&mut budget);
+        ok
+    };
     if !private(machine) {
         reset(machine, (IPC_VA as usize) / arch_abi::PAGE_SIZE, 1);
         assert!(private(machine), "IPC page cannot be made private");
@@ -126,45 +128,55 @@ pub fn read<A: Core>(machine: &mut A, address: u64, out: &mut [u8]) -> Result<()
 /// Copy `data` to `address` in the current address space, privatizing
 /// copy-on-write pages as needed.
 pub fn write<A: Core>(machine: &mut A, address: u64, data: &[u8]) -> Result<(), arch_abi::MappingError> {
+    let mut budget = [const { None }; 4];
     let mut done = 0;
-    while done < data.len() {
-        let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
-        let page = UserPage::new(at & !4095)?;
-        let offset = (at & 4095) as usize;
-        let n = (4096 - offset).min(data.len() - done);
-        let chunk = &data[done..done + n];
-        with_pages(machine, 3, |machine, pages| {
-            let (bytes, unused) = machine.user_page_mut(page, pages);
-            (bytes.map(|bytes| bytes[offset..offset + n].copy_from_slice(chunk)), unused)
-        })?;
-        done += n;
-    }
-    Ok(())
+    let res = (|| {
+        while done < data.len() {
+            let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
+            let page = UserPage::new(at & !4095)?;
+            let offset = (at & 4095) as usize;
+            let n = (4096 - offset).min(data.len() - done);
+            let chunk = &data[done..done + n];
+            fill_budget(&mut budget);
+            let bytes = machine.user_page_mut(page, &mut budget)?;
+            bytes[offset..offset + n].copy_from_slice(chunk);
+            done += n;
+        }
+        Ok(())
+    })();
+    drop_budget(&mut budget);
+    res
 }
 
 /// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),
 /// which must already be privatized via `ensure_ipc`.
 pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {
     let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
-    let (res, _) = machine.user_page_mut(page, PageInput::new());
-    res.expect("memory::ipc called before ensure_ipc")
+    machine
+        .user_page_mut(page, &mut [const { None }; 4])
+        .expect("memory::ipc called before ensure_ipc")
 }
 
-/// Install a batch, resuming after the committed prefix if table backing runs out.
+/// Install a batch, chunking at 2 MiB leaf page-table boundaries.
 pub(crate) fn install<A: Core>(machine: &mut A, mut page: UserPage,
     mut entries: &[PageMapping<'_>],
 ) -> Result<(), arch_abi::MappingError> {
-    while !entries.is_empty() {
-        match with_pages(machine, 5, |machine, pages| machine.map_pages(page, entries, pages)) {
-            Ok(()) => return Ok(()),
-            Err(failure) if failure.error == arch_abi::MappingError::NeedPages => {
-                page = page.offset(failure.completed)?;
-                entries = &entries[failure.completed..];
+    let mut tables = [const { None }; 3];
+    let res = (|| {
+        while !entries.is_empty() {
+            let chunk = pt_chunk(page, entries.len());
+            fill_budget(&mut tables);
+            machine.map_pages(page, &entries[..chunk], &mut tables)?;
+            entries = &entries[chunk..];
+            if !entries.is_empty() {
+                page = page.offset(chunk)?;
             }
-            Err(failure) => return Err(failure.error),
         }
-    }
-    Ok(())
+        Ok(())
+    })();
+    drop_budget(&mut tables);
+    collect(machine);
+    res
 }
 
 /// The cache holds a live reference until arch acquires its own.
@@ -226,8 +238,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
     let start = page(vpage);
     start.offset(count - 1).expect("invalid device mapping range");
     if flags & arch_abi::MAP_MMIO != 0 {
-        fill_with(machine, start, count, |machine, start, count, pages|
-        machine.edit_mappings(start, count, Edit::Intercept, pages))
+        edit(machine, start, count, Edit::Intercept)
             .expect("cannot install intercepted aperture");
         return;
     }
@@ -251,12 +262,28 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
 use arch_abi::{UserPage, mapping::{Access, Attributes, Edit, PageMapping, PhysicalFrame, Protection}};
 
 fn page(vpage: usize) -> UserPage { UserPage::new((vpage as u64).checked_mul(4096).unwrap()).unwrap() }
-/// Provide backing and resume an architecture edit after its committed prefix.
-pub(crate) fn edit<A: Core>(machine: &mut A, start: UserPage, count: usize, operation: Edit)
+/// Apply an architecture edit, chunking at 2 MiB leaf page-table boundaries.
+pub(crate) fn edit<A: Core>(machine: &mut A, mut start: UserPage, mut count: usize, operation: Edit)
     -> Result<(), arch_abi::MappingError>
 {
-    fill_with(machine, start, count, |machine, start, count, pages|
-        machine.edit_mappings(start, count, operation, pages))
+    if count == 0 { return Ok(()); }
+    start.offset(count - 1)?;
+    let mut tables = [const { None }; 3];
+    let res = (|| {
+        while count > 0 {
+            let chunk = pt_chunk(start, count);
+            fill_budget(&mut tables);
+            machine.edit_mappings(start, chunk, operation, &mut tables)?;
+            count -= chunk;
+            if count > 0 {
+                start = start.offset(chunk)?;
+            }
+        }
+        Ok(())
+    })();
+    drop_budget(&mut tables);
+    collect(machine);
+    res
 }
 
 /// Discard contents and allow subsequent anonymous writes.
@@ -270,8 +297,7 @@ pub fn reset<A: Core>(machine: &mut A, vpage: usize, count: usize) {
 pub(crate) fn unmap<A: Core>(machine: &mut A, start: UserPage, count: usize)
     -> Result<(), arch_abi::MappingError>
 {
-    fill_with(machine, start, count, |machine, start, count, pages|
-        machine.edit_mappings(start, count, Edit::Unmap, pages))
+    edit(machine, start, count, Edit::Unmap)
 }
 
 /// Change the permissions of backed pages in the range.
@@ -280,25 +306,6 @@ pub fn protect<A: Core>(machine: &mut A, vpage: usize, count: usize, writable: b
     let access = if writable { Protection::ReadWrite } else { Protection::ReadOnly };
     edit(machine, page(vpage), count, Edit::Protect { access, executable })
         .expect("set protection");
-}
-
-fn fill_with<A: Core>(machine: &mut A, mut start: UserPage, mut count: usize,
-    mut operation: impl FnMut(&mut A, UserPage, usize, PageInput) ->
-        (Result<(), arch_abi::MappingFailure>, PageInput),
-) -> Result<(), arch_abi::MappingError> {
-    if count == 0 { return Ok(()); }
-    start.offset(count - 1)?;
-    loop {
-        match with_pages(machine, 5, |machine, pages| operation(machine, start, count, pages)) {
-            Ok(()) => return Ok(()),
-            Err(failure) if failure.error == arch_abi::MappingError::NeedPages => {
-                count -= failure.completed;
-                if count == 0 { return Ok(()); }
-                start = start.offset(failure.completed)?;
-            }
-            Err(failure) => return Err(failure.error),
-        }
-    }
 }
 
 /// Construct the DOS personality's memory, independently of host firmware.

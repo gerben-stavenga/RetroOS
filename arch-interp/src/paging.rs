@@ -1132,12 +1132,12 @@ fn zero_frame() -> u64 { *ZERO_FRAME.get().expect("paging not initialized") }
 /// Keep validation and the whole completed prefix within one paging transition.
 pub(crate) fn mapping_batch(start: arch_abi::UserPage, count: usize,
     mut apply: impl FnMut(arch_abi::UserPage, usize) -> Result<(), arch_abi::MappingError>,
-) -> Result<(), arch_abi::MappingFailure> {
+) -> Result<(), arch_ring0::MappingFailure> {
     let _paging = PagingGuard::lock();
     arch_ring0::assert_user_range(start, count);
     for completed in 0..count {
         apply(start.offset(completed).unwrap(), completed)
-            .map_err(|error| arch_abi::MappingFailure { completed, error })?;
+            .map_err(|error| arch_ring0::MappingFailure { completed, error })?;
     }
     Ok(())
 }
@@ -1270,7 +1270,7 @@ use arch_abi::{UserPage, MappingError};
 use arch_ring0::page_entry::{PageEntry, PhysicalFrame};
 
 pub(crate) fn edit_mappings(start: UserPage, count: usize, operation: arch_abi::mapping::Edit)
-    -> Result<(), arch_abi::MappingFailure>
+    -> Result<(), arch_ring0::MappingFailure>
 {
     let _paging = PagingGuard::lock();
     arch_ring0::edit_range(&mut Mappings, start, count, operation,
@@ -1291,7 +1291,7 @@ impl arch_ring0::EditMappings for Mappings {
     fn read_run(&mut self, start: UserPage, maximum: usize) -> Result<(PageEntry, usize), MappingError> {
         read_mapping_run(start, maximum)
     }
-    fn fill(&mut self, start: UserPage, count: usize, entry: PageEntry) -> Result<(), arch_abi::MappingFailure> {
+    fn fill(&mut self, start: UserPage, count: usize, entry: PageEntry) -> Result<(), arch_ring0::MappingFailure> {
         mapping_batch(start, count, |page, _| replace_user_mapping(page, entry))
     }
     fn copy(&mut self, source: PhysicalFrame) -> Result<PhysicalFrame, MappingError> {

@@ -9,7 +9,8 @@ use crate::mapping_core::{
     self, decode_pte_raw, encode_pte_raw, read_low_page_core,
 };
 use arch_ring0::page_entry::{PageEntry, PhysicalFrame};
-use arch_abi::{MappingError, MappingFailure, UserPage};
+use arch_abi::{MappingError, UserPage};
+use arch_ring0::MappingFailure;
 
 // Each arch call borrows its own typed arguments until the trap returns.
 pub struct Replace<'a> {

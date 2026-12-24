@@ -9,7 +9,7 @@
 use crate::x86::X86 as _;
 use crate::calls::{self, invoke};
 use crate::mapping::{Edit, Replace};
-use arch_abi::{MappingFailure, UserPage};
+use arch_abi::{MappingError, UserPage};
 use crate::paging::AddressSpace;
 use arch_abi::{Core, Diagnostics, ExecutionProfile, ExecutionProfileStage, FxState, KernelEvent, Memory, Regs, X86};
 
@@ -62,35 +62,54 @@ impl X86 for Metal {
 }
 
 impl Memory for Metal {
-    fn edit_mappings(&mut self, page: UserPage, count: usize, operation: arch_abi::mapping::Edit,
-        pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || {
-            let mut arguments = Edit { page, count, operation, result: Ok(()) };
-            unsafe { invoke(crate::arch_call::EDIT_MAPPINGS, &mut arguments); }
-            arguments.result
+    fn edit_mappings(
+        &mut self,
+        page: UserPage,
+        count: usize,
+        operation: arch_abi::mapping::Edit,
+        tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3],
+    ) -> Result<(), MappingError> {
+        if !page.within_pt_window(count) {
+            return Err(MappingError::InvalidAddress);
+        }
+        arch_ring0::with_budget(tables, |pages| {
+            crate::memory::with_input(pages, || {
+                let mut arguments = Edit { page, count, operation, result: Ok(()) };
+                unsafe { invoke(crate::arch_call::EDIT_MAPPINGS, &mut arguments); }
+                arguments.result.map_err(|f| f.error)
+            })
         })
     }
 
-    fn map_pages(&mut self, page: UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || {
-            let mut buf = [arch_ring0::page_entry::PageEntry::Absent; 64];
-            for (base, chunk) in mappings.chunks(buf.len()).enumerate() {
-                let offset = base * buf.len();
-                let chunk_page = match page.offset(offset) {
-                    Ok(p) => p,
-                    Err(error) => return Err(MappingFailure { completed: offset, error }),
-                };
-                for (slot, &m) in buf.iter_mut().zip(chunk) {
-                    *slot = arch_ring0::to_page_entry(m);
+    fn map_pages(
+        &mut self,
+        page: UserPage,
+        mappings: &[arch_abi::mapping::PageMapping<'_>],
+        tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3],
+    ) -> Result<(), MappingError> {
+        if !page.within_pt_window(mappings.len()) {
+            return Err(MappingError::InvalidAddress);
+        }
+        arch_ring0::with_budget(tables, |pages| {
+            crate::memory::with_input(pages, || {
+                let mut buf = [arch_ring0::page_entry::PageEntry::Absent; 64];
+                for (base, chunk) in mappings.chunks(buf.len()).enumerate() {
+                    let offset = base * buf.len();
+                    let chunk_page = match page.offset(offset) {
+                        Ok(p) => p,
+                        Err(error) => return Err(error),
+                    };
+                    for (slot, &m) in buf.iter_mut().zip(chunk) {
+                        *slot = arch_ring0::to_page_entry(m);
+                    }
+                    let mut arguments = Replace { page: chunk_page, entries: &buf[..chunk.len()], result: Ok(()) };
+                    unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
+                    if let Err(failure) = arguments.result {
+                        return Err(failure.error);
+                    }
                 }
-                let mut arguments = Replace { page: chunk_page, entries: &buf[..chunk.len()], result: Ok(()) };
-                unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
-                if let Err(mut failure) = arguments.result {
-                    failure.completed += offset;
-                    return Err(failure);
-                }
-            }
-            Ok(())
+                Ok(())
+            })
         })
     }
 
@@ -101,10 +120,12 @@ impl Memory for Metal {
         incoming
     }
 
-    fn user_fork(&mut self, child: &mut AddressSpace, pages: arch_abi::page_supply::PageInput) -> ((), arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || {
-            calls::arch_user_fork(child)
-        })
+    fn user_fork(&mut self, child: &mut AddressSpace, tables: &mut [Option<arch_abi::page_supply::OwnedPage>; 3]) {
+        arch_ring0::with_budget(tables, |pages| {
+            crate::memory::with_input(pages, || {
+                calls::arch_user_fork(child)
+            })
+        });
     }
 
     fn free_user_pages(&mut self) { calls::arch_free_user_pages() }
@@ -124,10 +145,12 @@ impl Memory for Metal {
     fn user_page_mut(
         &mut self,
         page: arch_abi::UserPage,
-        pages: arch_abi::page_supply::PageInput,
-    ) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        let (res, unused) = crate::memory::with_input(pages, || calls::arch_resolve_user_page(page, true));
-        (res.map(|ptr| unsafe { &mut *(ptr as *mut [u8; arch_abi::PAGE_SIZE]) }), unused)
+        pages: &mut [Option<arch_abi::page_supply::OwnedPage>; 4],
+    ) -> Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
+        let res = arch_ring0::with_budget(pages, |input| {
+            crate::memory::with_input(input, || calls::arch_resolve_user_page(page, true))
+        });
+        res.map(|ptr| unsafe { &mut *(ptr as *mut [u8; arch_abi::PAGE_SIZE]) })
     }
 }
 

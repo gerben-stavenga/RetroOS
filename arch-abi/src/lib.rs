@@ -9,7 +9,7 @@
 
 pub mod mapping;
 pub mod page_supply;
-pub use mapping::{MappingError, MappingFailure, UserPage};
+pub use mapping::{MappingError, UserPage};
 pub use trap_config::UserTrapConfig;
 
 
@@ -507,15 +507,28 @@ pub trait Memory {
     /// An opaque owned, move-only address space.
     type AddressSpace: Default + Send;
 
-    fn edit_mappings(&mut self, start: UserPage, count: usize, edit: mapping::Edit, pages: page_supply::PageInput)
-        -> (Result<(), MappingFailure>, page_supply::PageInput);
+    fn edit_mappings(
+        &mut self,
+        start: UserPage,
+        count: usize,
+        edit: mapping::Edit,
+        tables: &mut [Option<page_supply::OwnedPage>; 3],
+    ) -> Result<(), MappingError>;
 
-    fn map_pages(&mut self, start: UserPage, mappings: &[mapping::PageMapping<'_>], pages: page_supply::PageInput)
-        -> (Result<(), MappingFailure>, page_supply::PageInput);
+    fn map_pages(
+        &mut self,
+        start: UserPage,
+        mappings: &[mapping::PageMapping<'_>],
+        tables: &mut [Option<page_supply::OwnedPage>; 3],
+    ) -> Result<(), MappingError>;
 
     fn activate(&mut self, incoming: Self::AddressSpace) -> Self::AddressSpace;
 
-    fn user_fork(&mut self, child: &mut Self::AddressSpace, pages: page_supply::PageInput) -> ((), page_supply::PageInput);
+    fn user_fork(
+        &mut self,
+        child: &mut Self::AddressSpace,
+        tables: &mut [Option<page_supply::OwnedPage>; 3],
+    );
 
     fn destroy_space(&mut self, root: &mut Self::AddressSpace);
 
@@ -528,8 +541,8 @@ pub trait Memory {
     fn user_page_mut(
         &mut self,
         page: UserPage,
-        pages: page_supply::PageInput,
-    ) -> (Result<&mut [u8; PAGE_SIZE], MappingError>, page_supply::PageInput);
+        pages: &mut [Option<page_supply::OwnedPage>; 4],
+    ) -> Result<&mut [u8; PAGE_SIZE], MappingError>;
 }
 
 /// A thread's saved execution context: its registers plus its owned, inactive address space.

@@ -47,6 +47,10 @@ pub enum EncodingError {
 /// A page-aligned user virtual address, independent of the kernel pointer width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserPage(u64);
+/// Maximum pages in a single 2 MiB leaf page-table window (guaranteed to span
+/// at most one leaf PT across Legacy 32-bit, PAE, and 64-bit 4-level paging).
+pub const PT_WINDOW_PAGES: usize = 512;
+
 impl UserPage {
     pub const fn new(address: u64) -> Result<Self, MappingError> {
         if address & 4095 != 0 || !(address < 0xc000_0000
@@ -56,6 +60,12 @@ impl UserPage {
         Ok(Self(address))
     }
     pub const fn address(self) -> u64 { self.0 }
+    /// True iff `[self, self + count)` lies within a single 2 MiB leaf PT window.
+    pub const fn within_pt_window(self, count: usize) -> bool {
+        if count == 0 { return true; }
+        let page_in_window = ((self.0 >> 12) as usize) & (PT_WINDOW_PAGES - 1);
+        count <= PT_WINDOW_PAGES - page_in_window
+    }
     pub fn offset(self, pages: usize) -> Result<Self, MappingError> {
         let bytes = (pages as u64).checked_mul(4096).ok_or(MappingError::InvalidAddress)?;
         let end = self.0.checked_add(bytes).ok_or(MappingError::InvalidAddress)?;
@@ -75,14 +85,6 @@ pub enum MappingError {
 }
 impl From<EncodingError> for MappingError {
     fn from(error: EncodingError) -> Self { Self::Encoding(error) }
-}
-
-/// A batch may finish a prefix before needing more backing. Resume at
-/// `completed`, not by replaying already-completed replacements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MappingFailure {
-    pub completed: usize,
-    pub error: MappingError,
 }
 
 /// The requested guest access to an installed mapping.

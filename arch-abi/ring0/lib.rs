@@ -7,7 +7,7 @@
 pub mod mapping;
 pub mod page_entry;
 
-pub use mapping::{EditMappings, assert_user_range, edit_range};
+pub use mapping::{EditMappings, MappingFailure, assert_user_range, edit_range};
 pub use arch_abi::page_supply::{
     AtomicRefCount, FrameRegion, PERMANENT_SHARED, RefCount,
 };
@@ -15,6 +15,25 @@ pub use arch_abi::raw::{
     IO_POLICY_BYTES, fx_bytes, fx_bytes_mut, fx_is_initialized, fx_set_initialized,
     io_policy_bitmap, owned_frame, owned_page, page_input, page_number, page_numbers,
 };
+
+/// Bridge a bounded `&mut [Option<OwnedPage>]` budget into an internal `PageInput` call.
+pub fn with_budget<R>(
+    budget: &mut [Option<OwnedPage>],
+    f: impl FnOnce(PageInput) -> (R, PageInput),
+) -> R {
+    let mut input = PageInput::new();
+    for slot in budget.iter_mut() {
+        if let Some(page) = slot.take() {
+            input.push(page);
+        }
+    }
+    let (result, mut unused) = f(input);
+    for slot in budget.iter_mut() {
+        *slot = unused.take();
+    }
+    debug_assert!(unused.is_empty());
+    result
+}
 
 /// Convert an ABI `PageMapping` request into a backend `PageEntry`.
 pub fn to_page_entry(m: arch_abi::mapping::PageMapping<'_>) -> page_entry::PageEntry {

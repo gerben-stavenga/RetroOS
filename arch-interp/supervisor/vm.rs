@@ -4,7 +4,8 @@
 //! drops to Ring 1 via `descriptors::enter_ring1()`, and then loops forever:
 //! `out 0xf4` (VM exit to host) → real Ring-1 → Ring-0 `int 0x80` (`arch_call::*`).
 use arch_x86::x86::X86 as _;
-use arch_abi::{UserPage, MappingFailure};
+use arch_abi::UserPage;
+use arch_ring0::MappingFailure;
 use vm_abi::{self as vm, Exchange, op};
 use arch_x86::{mapping, glue_descriptors as descriptors, glue_paging as paging, calls::trap, traps::arch_call};
 

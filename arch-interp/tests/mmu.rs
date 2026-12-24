@@ -68,7 +68,9 @@ fn kernel_owned_shared_pages_are_coherent_across_guest_fork() {
     }
     assert_eq!(arch::mem().read::<u8>(HI + 8197), 0xC3);
     let mut child = arch::AddressSpace::default();
-    machine.user_fork(&mut child, test_memory::input(5)).0;
+    let mut tables = test_memory::budget::<3>();
+    machine.user_fork(&mut child, &mut tables);
+    test_memory::free_budget(&mut tables);
     let parent = machine.activate(child);
     arch::mem().write::<u8>(HI + 8197, 0x79);
     assert_eq!(unsafe { *memory.as_ptr().add(8197) }, 0x79);
@@ -137,8 +139,12 @@ fn retired_pages_are_drained_in_bounded_batches() {
         let page = UserPage::new(index * 0x40_0000).unwrap();
         let (result, mut unused) = unsafe { test_memory::replace_mapping(&mut machine, page, PageEntry::Intercepted, pages) };
         result.unwrap();
-        for &page in &supplied[unused.len()..] { expected.insert(page); }
-        while let Some(page) = unused.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
+        let mut consumed: std::collections::BTreeSet<u64> = supplied.into_iter().collect();
+        while let Some(page) = unused.take() {
+            consumed.remove(&arch_ring0::owned_frame(&page));
+            test_memory::free_phys_page(arch_ring0::page_number(page));
+        }
+        expected.extend(consumed);
     }
     machine.free_user_pages();
     loop {
@@ -208,40 +214,52 @@ pub mod test_memory {
     pub fn free_phys_contig(frame: u64, count: usize) {
         for page in frame..frame + count as u64 { free_phys_page(page); }
     }
+    pub fn budget<const N: usize>() -> [Option<arch_abi::page_supply::OwnedPage>; N] {
+        core::array::from_fn(|_| Some(alloc_owned_page()))
+    }
+    pub fn free_budget<const N: usize>(b: &mut [Option<arch_abi::page_supply::OwnedPage>; N]) {
+        for slot in b.iter_mut() {
+            if let Some(p) = slot.take() { free_phys_page(arch_ring0::page_number(p)); }
+        }
+    }
     pub unsafe fn replace_mapping(
         machine: &mut impl arch_abi::Memory, page: arch_abi::UserPage,
-        entry: arch_ring0::page_entry::PageEntry, pages: PageInput,
+        entry: arch_ring0::page_entry::PageEntry, mut pages: PageInput,
     ) -> (Result<(), arch_abi::MappingError>, PageInput) {
         use arch_ring0::page_entry::{Backing, PageEntry};
         use arch_abi::mapping::{Access, Edit, PageMapping};
-        let (access, m) = match entry {
-            PageEntry::Absent => {
-                let (r, p) = machine.edit_mappings(page, 1, Edit::Unmap, pages);
-                return (r.map_err(|f| f.error), p);
+        let mut tables: [Option<arch_abi::page_supply::OwnedPage>; 3] =
+            core::array::from_fn(|_| pages.take());
+        let res = match entry {
+            PageEntry::Absent => machine.edit_mappings(page, 1, Edit::Unmap, &mut tables),
+            PageEntry::Intercepted => machine.edit_mappings(page, 1, Edit::Intercept, &mut tables),
+            _ => {
+                let (access, m) = match entry {
+                    PageEntry::NoAccess(m) => (Access::None, m),
+                    PageEntry::ReadOnly(m) => (Access::ReadOnly, m),
+                    PageEntry::Writable(m) => (Access::ReadWrite, m),
+                    PageEntry::CopyOnWrite(m) => (Access::CopyOnWrite, m),
+                    _ => unreachable!(),
+                };
+                match m.backing {
+                    Backing::Owned(frame) => {
+                        let owned = arch_ring0::owned_page(frame.number());
+                        let mapping = PageMapping::owned(&owned, access, m.attributes);
+                        let res = machine.map_pages(page, core::slice::from_ref(&mapping), &mut tables);
+                        let _ = arch_ring0::page_number(owned);
+                        res
+                    }
+                    Backing::Borrowed(frame) => {
+                        let mapping = PageMapping::borrowed(frame, access, m.attributes);
+                        machine.map_pages(page, core::slice::from_ref(&mapping), &mut tables)
+                    }
+                }
             }
-            PageEntry::Intercepted => {
-                let (r, p) = machine.edit_mappings(page, 1, Edit::Intercept, pages);
-                return (r.map_err(|f| f.error), p);
-            }
-            PageEntry::NoAccess(m) => (Access::None, m),
-            PageEntry::ReadOnly(m) => (Access::ReadOnly, m),
-            PageEntry::Writable(m) => (Access::ReadWrite, m),
-            PageEntry::CopyOnWrite(m) => (Access::CopyOnWrite, m),
         };
-        let (result, pages) = match m.backing {
-            Backing::Owned(frame) => {
-                let owned = arch_ring0::owned_page(frame.number());
-                let mapping = PageMapping::owned(&owned, access, m.attributes);
-                let res = machine.map_pages(page, core::slice::from_ref(&mapping), pages);
-                let _ = arch_ring0::page_number(owned);
-                res
-            }
-            Backing::Borrowed(frame) => {
-                let mapping = PageMapping::borrowed(frame, access, m.attributes);
-                machine.map_pages(page, core::slice::from_ref(&mapping), pages)
-            }
-        };
-        (result.map_err(|failure| failure.error), pages)
+        for slot in tables.iter_mut() {
+            if let Some(p) = slot.take() { pages.push(p); }
+        }
+        (res, pages)
     }
 
     pub fn input(count: usize) -> PageInput {
@@ -277,7 +295,9 @@ fn user_page_mut_restores_writable_after_fork_child_exit() {
     machine.copy_to(page.address(), &0x1234_5678u32.to_le_bytes(), test_memory::input(5));
 
     let mut child = arch::AddressSpace::default();
-    machine.user_fork(&mut child, test_memory::input(5));
+    let mut tables = test_memory::budget::<3>();
+    machine.user_fork(&mut child, &mut tables);
+    test_memory::free_budget(&mut tables);
 
     // Child exits and releases its user pages, dropping the frame's
     // refcount back to 1 while parent's PDE/PTE are still marked COW (R/O).
@@ -287,10 +307,12 @@ fn user_page_mut_restores_writable_after_fork_child_exit() {
     machine.destroy_space(&mut child);
 
     // Parent resumes and accesses the page writable via user_page_mut().
-    let (res, _) = machine.user_page_mut(page, test_memory::input(3));
+    let mut budget = test_memory::budget::<4>();
+    let res = machine.user_page_mut(page, &mut budget);
     let buf = res.unwrap();
     assert_eq!(&buf[0..4], &0x1234_5678u32.to_le_bytes());
     buf[0..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    test_memory::free_budget(&mut budget);
     assert_eq!(&machine.user_page(page).unwrap()[0..4], &0xDEAD_BEEFu32.to_le_bytes());
 }
 
@@ -300,6 +322,8 @@ pub(crate) fn executable(address: u64) {
     let mut machine = current_core();
     let page = UserPage::new(address & !4095).unwrap();
     use arch_abi::mapping::{Edit, Protection};
+    let mut tables = test_memory::budget::<3>();
     machine.edit_mappings(page, 1, Edit::Protect { access: Protection::ReadWrite, executable: true },
-        test_memory::input(5)).0.unwrap();
+        &mut tables).unwrap();
+    test_memory::free_budget(&mut tables);
 }

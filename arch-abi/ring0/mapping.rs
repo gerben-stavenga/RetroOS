@@ -1,5 +1,11 @@
-use arch_abi::mapping::{Access, Attributes, Edit, MappingError, MappingFailure, PhysicalFrame, Protection, UserPage};
+use arch_abi::mapping::{Access, Attributes, Edit, MappingError, PhysicalFrame, Protection, UserPage};
 use crate::page_entry::{Backing, Mapping, PageEntry};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MappingFailure {
+    pub completed: usize,
+    pub error: MappingError,
+}
 
 /// Backend operations under the paging lock. Copies hold a temporary owned
 /// reference until fill retains one for the mapping or returns an error.

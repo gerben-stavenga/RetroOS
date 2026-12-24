@@ -9,7 +9,8 @@
 
 use crate::core_state::Core;
 use arch_ring0::EditMappings;
-use arch_abi::{MappingError, MappingFailure, UserPage};
+use arch_abi::{MappingError, UserPage};
+use arch_ring0::MappingFailure;
 use crate::hardware::Hardware;
 use arch_ring0::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use crate::paging::Entry;
