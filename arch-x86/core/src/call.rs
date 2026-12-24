@@ -83,7 +83,7 @@ pub enum Request<'a, E, Fx> {
     Edit(&'a mut mapping::Edit),
     Replace {
         page: arch_abi::UserPage,
-        entries: &'a [arch_abi::mapping::Install<'a>],
+        entries: &'a [arch_ring0::page_entry::PageEntry],
         result: &'a mut Result<(), arch_abi::MappingFailure>,
     },
     Resolve(&'a mut mapping::ResolveUserPage),

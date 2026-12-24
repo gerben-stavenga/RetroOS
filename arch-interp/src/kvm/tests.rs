@@ -271,12 +271,12 @@ fn kvm_engine_proofs() {
         core::ptr::copy_nonoverlapping([0xB8u8, 0x78, 0x56, 0xF4].as_ptr(), ptr.add(0xC00), 4);
     }
     let first_page = arch_abi::UserPage::new(0x7000).unwrap();
-    let entry = arch_abi::mapping::Install::owned(
+    let entry = arch_abi::mapping::PageMapping::owned(
         &replacement,
         arch_abi::mapping::Access::ReadWrite,
-        arch_abi::page_entry::Attributes::EXECUTABLE,
+        arch_abi::mapping::Attributes::EXECUTABLE,
     );
-    mem.replace_mappings(first_page, &[entry], test_memory::input(5)).0.unwrap();
+    mem.map_pages(first_page, &[entry], test_memory::input(5)).0.unwrap();
     test_memory::free_phys_page(arch_ring0::page_number(replacement));
     let mut remapped = r;
     remapped.set_ip32(0x7C00);

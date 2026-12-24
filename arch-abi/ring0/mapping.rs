@@ -1,5 +1,5 @@
-use arch_abi::mapping::{Access, Edit, MappingError, MappingFailure, Protection, UserPage};
-use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
+use arch_abi::mapping::{Access, Attributes, Edit, MappingError, MappingFailure, PhysicalFrame, Protection, UserPage};
+use crate::page_entry::{Backing, Mapping, PageEntry};
 
 /// Backend operations under the paging lock. Copies hold a temporary owned
 /// reference until fill retains one for the mapping or returns an error.
@@ -76,7 +76,13 @@ fn edit_loop(
         } else {
             None
         };
-        let result = ops.fill(page, run, next.entry(page_map));
+        let next_entry = match next {
+            Access::None => PageEntry::NoAccess(page_map),
+            Access::ReadOnly => PageEntry::ReadOnly(page_map),
+            Access::ReadWrite => PageEntry::Writable(page_map),
+            Access::CopyOnWrite => PageEntry::CopyOnWrite(page_map),
+        };
+        let result = ops.fill(page, run, next_entry);
         if let Some(frame) = owned {
             ops.release(frame);
         }

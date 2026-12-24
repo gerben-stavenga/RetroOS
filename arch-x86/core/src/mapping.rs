@@ -8,13 +8,13 @@ use crate::live_paging::{self as paging, Entry};
 use crate::mapping_core::{
     self, decode_pte_raw, encode_pte_raw, read_low_page_core,
 };
-use arch_abi::page_entry::{PageEntry, PhysicalFrame};
+use arch_ring0::page_entry::{PageEntry, PhysicalFrame};
 use arch_abi::{MappingError, MappingFailure, UserPage};
 
 // Each arch call borrows its own typed arguments until the trap returns.
 pub struct Replace<'a> {
     pub page: UserPage,
-    pub entries: &'a [arch_abi::mapping::Install<'a>],
+    pub entries: &'a [arch_ring0::page_entry::PageEntry],
     pub result: Result<(), MappingFailure>,
 }
 pub struct Edit {
@@ -60,14 +60,14 @@ pub(crate) fn encode<H: Hardware, E: Entry>(
 pub(crate) fn replace_mappings<H: Hardware<Slot = E>, E: Entry>(
     ctx: &mut Core<H>,
     base_page: UserPage,
-    incoming: &[arch_abi::mapping::Install<'_>],
+    incoming: &[arch_ring0::page_entry::PageEntry],
 ) -> Result<(), MappingFailure> {
     let _paging = ctx.hw.lock();
     arch_ring0::assert_user_range(base_page, incoming.len());
     let mut result = Ok(());
-    for (completed, install) in incoming.iter().enumerate() {
+    for (completed, &entry) in incoming.iter().enumerate() {
         let Ok(page) = base_page.offset(completed) else { unreachable!() };
-        if let Err(error) = mapping_core::replace_user_page(ctx, page, install.entry()) {
+        if let Err(error) = mapping_core::replace_user_page(ctx, page, entry) {
             result = Err(MappingFailure { completed, error });
             break;
         }

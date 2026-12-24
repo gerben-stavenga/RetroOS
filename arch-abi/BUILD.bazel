@@ -49,6 +49,22 @@ host_platform_test(
     test = ":arch_abi_test_host",
 )
 
+rust_test(
+    name = "ring0_test_host",
+    tags = ["manual"],
+    crate = ":ring0",
+    rustc_flags = [
+        "-Cpanic=abort",
+        "-Zpanic_abort_tests",
+        "-Crelocation-model=static",
+    ],
+)
+
+host_platform_test(
+    name = "ring0_test",
+    test = ":ring0_test_host",
+)
+
 # The ring-3 side of the reflection contract: the page arch dumps `Regs` into
 # and the exit that resumes them. Ring-3 runtimes link `regs_page` and include
 # `regs_frame.inc` (generated from `Regs`) for field offsets.

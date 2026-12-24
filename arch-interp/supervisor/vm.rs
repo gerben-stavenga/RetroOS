@@ -182,9 +182,7 @@ fn operation(message: &mut Exchange) {
                     batch(message, request.result);
                 }
                 _ => {
-                    let entries: [arch_abi::mapping::Install<'_>; vm::MAPPINGS] =
-                        core::array::from_fn(|i| arch_ring0::install(message.entries[i]));
-                    let mut request = mapping::Replace { page, entries: &entries[..count], result: Ok(()) };
+                    let mut request = mapping::Replace { page, entries: &message.entries[..count], result: Ok(()) };
                     call(arch_call::REPLACE_MAPPINGS, &mut request);
                     batch(message, request.result);
                 }

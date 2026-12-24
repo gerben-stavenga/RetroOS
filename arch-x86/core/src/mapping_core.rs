@@ -11,7 +11,7 @@ use crate::core_state::Core;
 use arch_ring0::EditMappings;
 use arch_abi::{MappingError, MappingFailure, UserPage};
 use crate::hardware::Hardware;
-use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
+use arch_ring0::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 use crate::paging::Entry;
 
 pub const PRESENT: u64 = 1 << 0;

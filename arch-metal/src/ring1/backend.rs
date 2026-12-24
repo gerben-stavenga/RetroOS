@@ -71,11 +71,26 @@ impl Memory for Metal {
         })
     }
 
-    fn replace_mappings(&mut self, page: UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
+    fn map_pages(&mut self, page: UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::memory::with_input(pages, || {
-            let mut arguments = Replace { page, entries, result: Ok(()) };
-            unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
-            arguments.result
+            let mut buf = [arch_ring0::page_entry::PageEntry::Absent; 64];
+            for (base, chunk) in mappings.chunks(buf.len()).enumerate() {
+                let offset = base * buf.len();
+                let chunk_page = match page.offset(offset) {
+                    Ok(p) => p,
+                    Err(error) => return Err(MappingFailure { completed: offset, error }),
+                };
+                for (slot, &m) in buf.iter_mut().zip(chunk) {
+                    *slot = arch_ring0::to_page_entry(m);
+                }
+                let mut arguments = Replace { page: chunk_page, entries: &buf[..chunk.len()], result: Ok(()) };
+                unsafe { invoke(crate::arch_call::REPLACE_MAPPINGS, &mut arguments); }
+                if let Err(mut failure) = arguments.result {
+                    failure.completed += offset;
+                    return Err(failure);
+                }
+            }
+            Ok(())
         })
     }
 

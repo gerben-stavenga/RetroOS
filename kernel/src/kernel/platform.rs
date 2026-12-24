@@ -10,7 +10,7 @@
 //! site at compile time — deliberately.
 
 use crate::Core;
-use arch_abi::{mapping::{Access, Install}, page_entry::{Attributes, PhysicalFrame}};
+use arch_abi::mapping::{Access, Attributes, PageMapping, PhysicalFrame};
 use arch_abi::page_supply::{FrameLayout, FrameOwnership};
 
 /// A mode advertised by the machine's physical video BIOS. Its physical base,
@@ -826,11 +826,11 @@ impl PhysicalView {
         Some(Self { first, count })
     }
 
-    pub(super) fn mapping(&self, offset: usize, attributes: Attributes) -> Install<'static> {
+    pub(super) fn mapping(&self, offset: usize, attributes: Attributes) -> PageMapping<'static> {
         assert!(offset < self.count);
         let frame = PhysicalFrame::new(self.first + offset as u64).unwrap();
         // This range excludes allocator RAM apart from permanent device buffers.
-        Install::borrowed(frame, Access::ReadWrite, attributes)
+        PageMapping::borrowed(frame, Access::ReadWrite, attributes)
     }
 }
 
@@ -1003,7 +1003,7 @@ unsafe fn map_shared_backing<A: Core>(machine: &mut A, vpage: usize,
 {
     let start = arch_abi::UserPage::new((vpage as u64).checked_mul(4096).expect("mapping address overflow")).unwrap();
     if count != 0 { start.offset(count - 1).unwrap(); }
-    let mut entries = [Install::ABSENT; 64];
+    let mut entries = [PageMapping::borrowed(PhysicalFrame::ZERO, Access::None, Attributes::default()); 64];
     for first in (0..count).step_by(entries.len()) {
         let length = (count - first).min(entries.len());
         let batch = &mut entries[..length];
@@ -1011,7 +1011,7 @@ unsafe fn map_shared_backing<A: Core>(machine: &mut A, vpage: usize,
             let index = first + offset;
             let pointer = unsafe { core::ptr::NonNull::new_unchecked(base.as_ptr().add(index * 4096)) };
             let frame = unsafe { physical_frame(pointer) };
-            *entry = Install::borrowed(frame, access, attributes);
+            *entry = PageMapping::borrowed(frame, access, attributes);
         }
         super::memory::install(machine, start.offset(first).unwrap(), batch).expect("cannot map shared backing");
     }
@@ -1019,12 +1019,12 @@ unsafe fn map_shared_backing<A: Core>(machine: &mut A, vpage: usize,
 
 /// # Safety
 /// The pointer names a live, resident, page-aligned shared allocation.
-pub(crate) unsafe fn physical_frame(base: core::ptr::NonNull<u8>) -> arch_abi::page_entry::PhysicalFrame {
+pub(crate) unsafe fn physical_frame(base: core::ptr::NonNull<u8>) -> arch_abi::mapping::PhysicalFrame {
     #[cfg(target_arch = "x86")]
     let frame = crate::arch::kernel_frame(base.as_ptr() as usize);
     #[cfg(not(target_arch = "x86"))]
     let frame = super::phys_mm::direct_frame(base);
-    arch_abi::page_entry::PhysicalFrame::new(frame).unwrap()
+    arch_abi::mapping::PhysicalFrame::new(frame).unwrap()
 }
 
 /// Used by the native multicore scheduler after ownership handoffs.

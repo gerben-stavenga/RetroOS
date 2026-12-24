@@ -6,6 +6,8 @@
 //! Decode ignores present-entry accessed/dirty bits; encode starts them clear.
 //! Mapping operations must harvest those observations before replacing a PTE.
 
+pub use arch_abi::mapping::{Attributes, EncodingError, PhysicalFrame};
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageEntry {
@@ -46,53 +48,11 @@ const _: () = assert!(core::mem::size_of::<PageEntry>() == 8);
 const _: () = assert!(core::mem::align_of::<PageEntry>() == 1);
 const _: () = assert!(core::mem::size_of::<Mapping>() == 7);
 
-/// 40-bit physical page number, covering 52-bit physical byte addresses.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PhysicalFrame([u8; 5]);
-impl PhysicalFrame {
-    pub const fn new(page: u64) -> Result<Self, EncodingError> {
-        if page >= 0x0000_0100_0000_0000 { return Err(EncodingError::FrameOutOfRange); }
-        let b = page.to_le_bytes();
-        Ok(Self([b[0], b[1], b[2], b[3], b[4]]))
-    }
-    pub const fn number(self) -> u64 {
-        let b = self.0;
-        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], 0, 0, 0])
-    }
-}
-
-/// Executability and raw x86 cache selection, combined with `|`.
-/// Effective cache behavior depends on PAT/MTRR configuration. Access state
-/// belongs to PageEntry; ownership belongs to Backing; U/S comes from the VA.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Attributes(u8);
-impl Attributes {
-    pub const EXECUTABLE: Self = Self(1);
-    pub const WRITE_THROUGH: Self = Self(2);
-    pub const CACHE_DISABLE: Self = Self(4);
-    pub const PAT: Self = Self(8);
-    pub const fn with_executable(self, executable: bool) -> Self { Self((self.0 & !1) | executable as u8) }
-    pub const fn contains(self, flag: Self) -> bool { self.0 & flag.0 == flag.0 }
-}
-impl core::ops::BitOr for Attributes {
-    type Output = Self;
-    fn bitor(self, other: Self) -> Self { Self(self.0 | other.0) }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X86PteFormat {
     Legacy32,
     /// Common PAE/long-mode leaf format; `nx` means NXE is enabled.
     Wide { physical_address_bits: u8, nx: bool },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EncodingError {
-    InvalidPhysicalWidth,
-    FrameOutOfRange,
-    InvalidVirtualAddress,
-    InvalidEncoding,
 }
 
 const P: u64 = 1;
@@ -213,7 +173,10 @@ mod tests {
                     assert_eq!(PageEntry::decode(entry.encode(format, address).unwrap(), format, address), Ok(entry));
                 }
                 for bits in 0..16 {
-                    let attributes = Attributes(bits);
+                    let mut attributes = Attributes::default();
+                    for (mask, flag) in [(1, Attributes::EXECUTABLE), (2, Attributes::WRITE_THROUGH), (4, Attributes::CACHE_DISABLE), (8, Attributes::PAT)] {
+                        if bits & mask != 0 { attributes = attributes | flag; }
+                    }
                     if !nx && !attributes.contains(Attributes::EXECUTABLE) { continue; }
                     for number in [0, 0x12345, mask >> 12] {
                         let frame = PhysicalFrame::new(number).unwrap();

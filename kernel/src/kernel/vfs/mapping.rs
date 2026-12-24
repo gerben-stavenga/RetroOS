@@ -357,7 +357,7 @@ pub fn validate(handle: i32, offset: usize, length: usize, writable: bool) -> Re
 #[must_use]
 pub struct SharedPage {
     key: Key,
-    frame: arch_abi::page_entry::PhysicalFrame,
+    frame: arch_abi::mapping::PhysicalFrame,
 }
 
 impl SharedPage {
@@ -374,12 +374,12 @@ impl SharedPage {
     pub unsafe fn map<A: crate::Core>(&self, machine: &mut A, address: usize,
         writable: bool, executable: bool,
     ) -> Result<(), arch_abi::MappingError> {
-        use arch_abi::{UserPage, mapping::{Access, Install}, page_entry::Attributes};
+        use arch_abi::{UserPage, mapping::{Access, Attributes, PageMapping}};
         let page = UserPage::new(address as u64)?;
         let access = if writable { Access::ReadWrite } else { Access::ReadOnly };
         // The address-space alias retains this pin until unmap. Fork retains
         // another pin before it can release either address space.
-        let entry = Install::borrowed(self.frame, access,
+        let entry = PageMapping::borrowed(self.frame, access,
             Attributes::default().with_executable(executable));
         crate::kernel::memory::install(machine, page, &[entry])
     }
@@ -398,7 +398,7 @@ pub fn acquire(handle: i32, offset: u32, writable: bool) -> Result<SharedPage, i
     if n as u32 != expected { return Err(-5); }
     if !vfs.file_pages.contains_key(&key) { return Err(-12); }
     let physical = vfs.file_pages[&key].data.physical().ok_or(-12)?;
-    let frame = arch_abi::page_entry::PhysicalFrame::new(physical).map_err(|_| -12)?;
+    let frame = arch_abi::mapping::PhysicalFrame::new(physical).map_err(|_| -12)?;
     if !vfs.file_pages[&key].pinned() {
         vfs.file_pages.get_mut(&key).unwrap().handle = handle;
         vfs.pin_mapping_handle(handle);

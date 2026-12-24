@@ -60,16 +60,16 @@ impl Memory for Interp {
             |message| (batch_result(message), unsafe { message.take_pages() }))
     }
 
-    fn replace_mappings(&mut self, start: UserPage, entries: &[arch_abi::mapping::Install<'_>], mut pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
-        if !entries.is_empty() {
-            if let Err(error) = start.offset(entries.len() - 1) { return (Err(MappingFailure { error, completed: 0 }), pages); }
+    fn map_pages(&mut self, start: UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], mut pages: PageInput) -> (Result<(), MappingFailure>, PageInput) {
+        if !mappings.is_empty() {
+            if let Err(error) = start.offset(mappings.len() - 1) { return (Err(MappingFailure { error, completed: 0 }), pages); }
         }
-        for (chunk, entries) in entries.chunks(vm::MAPPINGS).enumerate() {
+        for (chunk, mappings) in mappings.chunks(vm::MAPPINGS).enumerate() {
             let base = chunk * vm::MAPPINGS;
             let page = match start.offset(base) { Ok(page) => page, Err(error) => return (Err(MappingFailure { error, completed: base }), pages) };
-            let (result, unused) = request(op::REPLACE_MAPPINGS, [page.address(), entries.len() as u64, 0, 0, 0, 0],
+            let (result, unused) = request(op::REPLACE_MAPPINGS, [page.address(), mappings.len() as u64, 0, 0, 0, 0],
                 |m| {
-                    for (slot, install) in m.entries.iter_mut().zip(entries) { *slot = install.entry(); }
+                    for (slot, &mapping) in m.entries.iter_mut().zip(mappings) { *slot = arch_ring0::to_page_entry(mapping); }
                     m.put_pages(pages);
                 },
                 |m| (batch_result(m), unsafe { m.take_pages() }));

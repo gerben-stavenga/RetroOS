@@ -57,9 +57,9 @@ impl Memory for Interp {
         crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation))
     }
 
-    fn replace_mappings(&mut self, start: arch_abi::UserPage, entries: &[arch_abi::mapping::Install<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
+    fn map_pages(&mut self, start: arch_abi::UserPage, mappings: &[arch_abi::mapping::PageMapping<'_>], pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::phys::with_input(pages, || {
-            crate::paging::mapping_batch(start, entries.len(), |page, index| crate::paging::replace_user_mapping(page, entries[index].entry()))
+            crate::paging::mapping_batch(start, mappings.len(), |page, index| crate::paging::replace_user_mapping(page, arch_ring0::to_page_entry(mappings[index])))
         })
     }
 
@@ -89,7 +89,7 @@ impl Memory for Interp {
     }
 
     fn user_page(&mut self, page: arch_abi::UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
-        use arch_abi::page_entry::PageEntry;
+        use arch_ring0::page_entry::PageEntry;
         match crate::paging::read_mapping(page)? {
             PageEntry::ReadOnly(m) | PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => {
                 Ok(unsafe { &*(crate::phys::frame_ptr(m.backing.frame().number()) as *const [u8; arch_abi::PAGE_SIZE]) })
@@ -103,7 +103,7 @@ impl Memory for Interp {
         page: arch_abi::UserPage,
         pages: arch_abi::page_supply::PageInput,
     ) -> (Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        use arch_abi::page_entry::{Backing, Mapping, PageEntry, PhysicalFrame};
+        use arch_ring0::page_entry::{Backing, Mapping, PageEntry, PhysicalFrame};
         let (res, unused) = crate::phys::with_input(pages, || {
             let existing = crate::paging::read_mapping(page)?;
             let mapping = match existing {

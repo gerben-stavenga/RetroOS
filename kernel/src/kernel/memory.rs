@@ -152,10 +152,10 @@ pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {
 
 /// Install a batch, resuming after the committed prefix if table backing runs out.
 pub(crate) fn install<A: Core>(machine: &mut A, mut page: UserPage,
-    mut entries: &[Install<'_>],
+    mut entries: &[PageMapping<'_>],
 ) -> Result<(), arch_abi::MappingError> {
     while !entries.is_empty() {
-        match with_pages(machine, 5, |machine, pages| machine.replace_mappings(page, entries, pages)) {
+        match with_pages(machine, 5, |machine, pages| machine.map_pages(page, entries, pages)) {
             Ok(()) => return Ok(()),
             Err(failure) if failure.error == arch_abi::MappingError::NeedPages => {
                 page = page.offset(failure.completed)?;
@@ -172,7 +172,7 @@ pub(crate) fn map_cached_private<A: Core>(machine: &mut A, vpage: usize, frame: 
     writable: bool, executable: bool,
 ) -> Result<(), arch_abi::MappingError> {
     let access = if writable { Access::CopyOnWrite } else { Access::ReadOnly };
-    install(machine, page(vpage), &[Install::owned(frame, access,
+    install(machine, page(vpage), &[PageMapping::owned(frame, access,
         Attributes::default().with_executable(executable))])
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn install_private_pages<A: Core>(
         fill(i, &mut buf);
         let frame = phys_mm::alloc_phys_page().expect("out of physical memory installing private page");
         super::platform::write_physical_frame(frame.number(), 0, &buf);
-        install(machine, page(vpage + i), &[Install::owned(frame.as_owned(), access, attrs)])
+        install(machine, page(vpage + i), &[PageMapping::owned(frame.as_owned(), access, attrs)])
             .expect("cannot install private page");
         // `frame` drops here (2 -> 1), leaving the PTE as the sole owner.
     }
@@ -238,7 +238,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
         if flags & bit != 0 { attributes = attributes | attr; }
     }
     // Bounded batches keep bank switching to one trap/TLB flush per chunk.
-    let mut entries = [Install::ABSENT; 64];
+    let mut entries = [PageMapping::borrowed(PhysicalFrame::ZERO, Access::None, Attributes::default()); 64];
     for base in (0..count).step_by(entries.len()) {
         let length = (count - base).min(entries.len());
         for (offset, entry) in entries[..length].iter_mut().enumerate() {
@@ -248,7 +248,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
     }
 }
 
-use arch_abi::{UserPage, mapping::{Access, Edit, Install, Protection}, page_entry::Attributes};
+use arch_abi::{UserPage, mapping::{Access, Attributes, Edit, PageMapping, PhysicalFrame, Protection}};
 
 fn page(vpage: usize) -> UserPage { UserPage::new((vpage as u64).checked_mul(4096).unwrap()).unwrap() }
 /// Provide backing and resume an architecture edit after its committed prefix.

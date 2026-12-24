@@ -5,7 +5,7 @@
 
 use retroos_arch_interp as arch;
 use arch_abi::{Memory as _, UserPage};
-use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
+use arch_ring0::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 
 // These tests initialize and exclusively operate the CPU on the test thread.
 fn current_core() -> arch::Interp { arch::Interp::local() }
@@ -210,10 +210,37 @@ pub mod test_memory {
     }
     pub unsafe fn replace_mapping(
         machine: &mut impl arch_abi::Memory, page: arch_abi::UserPage,
-        entry: arch_abi::page_entry::PageEntry, pages: PageInput,
+        entry: arch_ring0::page_entry::PageEntry, pages: PageInput,
     ) -> (Result<(), arch_abi::MappingError>, PageInput) {
-        let install = arch_ring0::install(entry);
-        let (result, pages) = machine.replace_mappings(page, core::slice::from_ref(&install), pages);
+        use arch_ring0::page_entry::{Backing, PageEntry};
+        use arch_abi::mapping::{Access, Edit, PageMapping};
+        let (access, m) = match entry {
+            PageEntry::Absent => {
+                let (r, p) = machine.edit_mappings(page, 1, Edit::Unmap, pages);
+                return (r.map_err(|f| f.error), p);
+            }
+            PageEntry::Intercepted => {
+                let (r, p) = machine.edit_mappings(page, 1, Edit::Intercept, pages);
+                return (r.map_err(|f| f.error), p);
+            }
+            PageEntry::NoAccess(m) => (Access::None, m),
+            PageEntry::ReadOnly(m) => (Access::ReadOnly, m),
+            PageEntry::Writable(m) => (Access::ReadWrite, m),
+            PageEntry::CopyOnWrite(m) => (Access::CopyOnWrite, m),
+        };
+        let (result, pages) = match m.backing {
+            Backing::Owned(frame) => {
+                let owned = arch_ring0::owned_page(frame.number());
+                let mapping = PageMapping::owned(&owned, access, m.attributes);
+                let res = machine.map_pages(page, core::slice::from_ref(&mapping), pages);
+                let _ = arch_ring0::page_number(owned);
+                res
+            }
+            Backing::Borrowed(frame) => {
+                let mapping = PageMapping::borrowed(frame, access, m.attributes);
+                machine.map_pages(page, core::slice::from_ref(&mapping), pages)
+            }
+        };
         (result.map_err(|failure| failure.error), pages)
     }
 

@@ -2,7 +2,8 @@
 //! Pointers never cross this boundary. The host and supervisor share this
 //! resident buffer; the supervisor owns the live application stack frame.
 #![no_std]
-use arch_abi::{Regs, page_entry::PageEntry, page_supply::{PageInput, SUPPLY_CAPACITY}};
+use arch_abi::{Regs, page_supply::{PageInput, SUPPLY_CAPACITY}};
+use arch_ring0::page_entry::PageEntry;
 /// Direct CPU interruption from the host; no PIC or LAPIC is present.
 pub const INTERRUPT_VECTOR: u32 = 0x20;
 pub const EXIT_PORT: u16 = 0xf4;
@@ -122,19 +123,19 @@ impl Exchange {
         self.result[0] = match result { Ok(()) => 0, Err(NeedPages) => 1,
             Err(InvalidAddress) => 2, Err(InvalidFrame) => 3, Err(Unsupported) => 4,
             Err(Encoding(error)) => 5 + match error {
-                arch_abi::page_entry::EncodingError::InvalidEncoding => 0,
-                arch_abi::page_entry::EncodingError::InvalidPhysicalWidth => 1,
-                arch_abi::page_entry::EncodingError::FrameOutOfRange => 2,
-                arch_abi::page_entry::EncodingError::InvalidVirtualAddress => 3,
+                arch_ring0::page_entry::EncodingError::InvalidEncoding => 0,
+                arch_ring0::page_entry::EncodingError::InvalidPhysicalWidth => 1,
+                arch_ring0::page_entry::EncodingError::FrameOutOfRange => 2,
+                arch_ring0::page_entry::EncodingError::InvalidVirtualAddress => 3,
             } };
     }
     pub fn mapping_status(&self) -> Result<(), arch_abi::MappingError> {
         use arch_abi::MappingError::*;
         match self.result[0] { 0 => Ok(()), 1 => Err(NeedPages), 2 => Err(InvalidAddress),
-            3 => Err(InvalidFrame), 4 => Err(Unsupported), 5 => Err(Encoding(arch_abi::page_entry::EncodingError::InvalidEncoding)),
-            6 => Err(Encoding(arch_abi::page_entry::EncodingError::InvalidPhysicalWidth)),
-            7 => Err(Encoding(arch_abi::page_entry::EncodingError::FrameOutOfRange)),
-            8 => Err(Encoding(arch_abi::page_entry::EncodingError::InvalidVirtualAddress)),
+            3 => Err(InvalidFrame), 4 => Err(Unsupported), 5 => Err(Encoding(arch_ring0::page_entry::EncodingError::InvalidEncoding)),
+            6 => Err(Encoding(arch_ring0::page_entry::EncodingError::InvalidPhysicalWidth)),
+            7 => Err(Encoding(arch_ring0::page_entry::EncodingError::FrameOutOfRange)),
+            8 => Err(Encoding(arch_ring0::page_entry::EncodingError::InvalidVirtualAddress)),
             _ => panic!("invalid supervisor response") }
     }
 }

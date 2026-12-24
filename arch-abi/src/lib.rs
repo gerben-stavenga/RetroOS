@@ -7,7 +7,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub mod page_entry;
 pub mod mapping;
 pub mod page_supply;
 pub use mapping::{MappingError, MappingFailure, UserPage};
@@ -511,7 +510,7 @@ pub trait Memory {
     fn edit_mappings(&mut self, start: UserPage, count: usize, edit: mapping::Edit, pages: page_supply::PageInput)
         -> (Result<(), MappingFailure>, page_supply::PageInput);
 
-    fn replace_mappings(&mut self, start: UserPage, entries: &[mapping::Install<'_>], pages: page_supply::PageInput)
+    fn map_pages(&mut self, start: UserPage, mappings: &[mapping::PageMapping<'_>], pages: page_supply::PageInput)
         -> (Result<(), MappingFailure>, page_supply::PageInput);
 
     fn activate(&mut self, incoming: Self::AddressSpace) -> Self::AddressSpace;
@@ -713,9 +712,6 @@ pub mod raw {
     pub fn page_numbers(pages: &PageInput) -> &[u64] { pages.numbers() }
     pub fn page_input(pages: [u64; SUPPLY_CAPACITY], count: usize) -> PageInput {
         PageInput::from_raw_parts(pages, count)
-    }
-    pub fn install<'a>(entry: crate::page_entry::PageEntry) -> crate::mapping::Install<'a> {
-        crate::mapping::Install::new(entry)
     }
     pub fn fx_bytes(fx: &crate::FxState) -> &[u8; 512] { &fx.bytes }
     pub fn fx_bytes_mut(fx: &mut crate::FxState) -> &mut [u8; 512] { &mut fx.bytes }

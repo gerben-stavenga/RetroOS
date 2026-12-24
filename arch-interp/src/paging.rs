@@ -747,7 +747,8 @@ fn translate64(pml4: u64, vaddr: u64) -> Option<u64> {
 #[cfg(test)]
 mod space_ops {
     use super::*;
-    use arch_abi::{UserPage, page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame}};
+    use arch_abi::UserPage;
+    use arch_ring0::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
 
     #[test]
     #[should_panic(expected = "guest page fault without reserved backing")]
@@ -1141,7 +1142,7 @@ pub(crate) fn mapping_batch(start: arch_abi::UserPage, count: usize,
     Ok(())
 }
 
-pub(crate) fn read_mapping_run(start: arch_abi::UserPage, maximum: usize) -> Result<(arch_abi::page_entry::PageEntry, usize), arch_abi::MappingError> {
+pub(crate) fn read_mapping_run(start: arch_abi::UserPage, maximum: usize) -> Result<(arch_ring0::page_entry::PageEntry, usize), arch_abi::MappingError> {
     let _paging = PagingGuard::lock();
     if maximum == 0 { return Err(arch_abi::MappingError::InvalidAddress); }
     start.offset(maximum - 1)?;
@@ -1156,9 +1157,10 @@ pub(crate) fn read_mapping_run(start: arch_abi::UserPage, maximum: usize) -> Res
     Ok((entry, count))
 }
 
-pub(crate) fn read_mapping(page: arch_abi::UserPage) -> Result<arch_abi::page_entry::PageEntry, arch_abi::MappingError> {
+pub(crate) fn read_mapping(page: arch_abi::UserPage) -> Result<arch_ring0::page_entry::PageEntry, arch_abi::MappingError> {
     let _paging = PagingGuard::lock();
-    use arch_abi::{MappingError, page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame, X86PteFormat}};
+    use arch_abi::MappingError;
+    use arch_ring0::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame, X86PteFormat};
     if page.address() >= 0xc000_0000 { return Err(MappingError::Unsupported); }
     let address = page.address() as u32;
     let mut raw = pte_raw(active_pd(), address);
@@ -1187,16 +1189,17 @@ pub(crate) fn read_mapping(page: arch_abi::UserPage) -> Result<arch_abi::page_en
         else { PageEntry::ReadOnly(m) })
 }
 
-pub(crate) fn replace_user_mapping(page: arch_abi::UserPage, entry: arch_abi::page_entry::PageEntry) -> Result<(), arch_abi::MappingError> {
+pub(crate) fn replace_user_mapping(page: arch_abi::UserPage, entry: arch_ring0::page_entry::PageEntry) -> Result<(), arch_abi::MappingError> {
     replace_mapping_from(page, entry, false)
 }
 
 /// `replace_user_mapping` with page tables from the kernel's input (`fault =
 /// false`) or from the CPU's fault reserve (`fault = true`, arch's own fixed
 /// pages installed on execute).
-pub(crate) fn replace_mapping_from(page: arch_abi::UserPage, entry: arch_abi::page_entry::PageEntry, fault: bool) -> Result<(), arch_abi::MappingError> {
+pub(crate) fn replace_mapping_from(page: arch_abi::UserPage, entry: arch_ring0::page_entry::PageEntry, fault: bool) -> Result<(), arch_abi::MappingError> {
     let _paging = PagingGuard::lock();
-    use arch_abi::{MappingError, page_entry::{Backing, PageEntry, X86PteFormat}};
+    use arch_abi::MappingError;
+    use arch_ring0::page_entry::{Backing, PageEntry, X86PteFormat};
     if page.address() >= 0xc000_0000 { return Err(MappingError::Unsupported); }
     let mut raw = entry.encode(X86PteFormat::Legacy32, page.address())? as u32;
     let mapping = match entry {
@@ -1225,7 +1228,8 @@ pub(crate) fn replace_mapping_from(page: arch_abi::UserPage, entry: arch_abi::pa
 
 #[cfg(test)]
 fn test_ram(base: usize, count: usize) {
-    use arch_abi::{UserPage, page_entry::{PageEntry, Mapping, Backing, PhysicalFrame, Attributes}};
+    use arch_abi::UserPage;
+    use arch_ring0::page_entry::{PageEntry, Mapping, Backing, PhysicalFrame, Attributes};
     for i in 0..count {
         let frame = test_memory::alloc_backed_pages(1);
         unsafe { core::ptr::write_bytes(phys::frame_ptr(frame), 0, 4096); }
@@ -1237,7 +1241,8 @@ fn test_ram(base: usize, count: usize) {
 }
 #[cfg(test)]
 fn test_protect(base: usize, count: usize, writable: bool) {
-    use arch_abi::{UserPage, page_entry::PageEntry};
+    use arch_abi::UserPage;
+    use arch_ring0::page_entry::PageEntry;
     for i in 0..count {
         let page = UserPage::new(((base + i) * 4096) as u64).unwrap();
         let m = match read_mapping(page).unwrap() {
@@ -1250,7 +1255,7 @@ fn test_protect(base: usize, count: usize, writable: bool) {
 #[cfg(test)]
 fn test_remove(base: usize, count: usize) {
     for i in 0..count {
-        replace_user_mapping(arch_abi::UserPage::new(((base + i) * 4096) as u64).unwrap(), arch_abi::page_entry::PageEntry::Absent).unwrap();
+        replace_user_mapping(arch_abi::UserPage::new(((base + i) * 4096) as u64).unwrap(), arch_ring0::page_entry::PageEntry::Absent).unwrap();
     }
 }
 #[cfg(test)]
@@ -1261,7 +1266,8 @@ fn test_alias(source: usize, destination: usize, count: usize) {
     }
 }
 
-use arch_abi::{UserPage, MappingError, page_entry::{PageEntry, PhysicalFrame}};
+use arch_abi::{UserPage, MappingError};
+use arch_ring0::page_entry::{PageEntry, PhysicalFrame};
 
 pub(crate) fn edit_mappings(start: UserPage, count: usize, operation: arch_abi::mapping::Edit)
     -> Result<(), arch_abi::MappingFailure>

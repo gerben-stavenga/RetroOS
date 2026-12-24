@@ -5,15 +5,33 @@
 #![forbid(unsafe_code)]
 
 pub mod mapping;
+pub mod page_entry;
 
 pub use mapping::{EditMappings, assert_user_range, edit_range};
 pub use arch_abi::page_supply::{
     AtomicRefCount, FrameRegion, PERMANENT_SHARED, RefCount,
 };
 pub use arch_abi::raw::{
-    IO_POLICY_BYTES, fx_bytes, fx_bytes_mut, fx_is_initialized, fx_set_initialized, install,
+    IO_POLICY_BYTES, fx_bytes, fx_bytes_mut, fx_is_initialized, fx_set_initialized,
     io_policy_bitmap, owned_frame, owned_page, page_input, page_number, page_numbers,
 };
+
+/// Convert an ABI `PageMapping` request into a backend `PageEntry`.
+pub fn to_page_entry(m: arch_abi::mapping::PageMapping<'_>) -> page_entry::PageEntry {
+    let backing = match m.backing {
+        arch_abi::mapping::MapBacking::Owned(page) => {
+            page_entry::Backing::Owned(arch_abi::mapping::PhysicalFrame::new(owned_frame(page)).expect("valid owned frame"))
+        }
+        arch_abi::mapping::MapBacking::Borrowed(frame) => page_entry::Backing::Borrowed(frame),
+    };
+    let page_map = page_entry::Mapping { backing, attributes: m.attributes };
+    match m.access {
+        arch_abi::mapping::Access::None => page_entry::PageEntry::NoAccess(page_map),
+        arch_abi::mapping::Access::ReadOnly => page_entry::PageEntry::ReadOnly(page_map),
+        arch_abi::mapping::Access::ReadWrite => page_entry::PageEntry::Writable(page_map),
+        arch_abi::mapping::Access::CopyOnWrite => page_entry::PageEntry::CopyOnWrite(page_map),
+    }
+}
 
 use arch_abi::page_supply::{
     FAULT_PAGES, FrameOwnership, OwnedPage, PageInput, SUPPLY_CAPACITY, SupplyStatus,
