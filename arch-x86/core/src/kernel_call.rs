@@ -19,7 +19,6 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     request: Request<'_, E, crate::x86_defs::FxState>,
 ) -> CallOutcome {
     match request {
-        Request::Rearrange(req) => crate::mapping::rearrange_mappings(ctx, req),
         Request::Edit(req) => crate::mapping::edit_mappings(ctx, req),
         Request::Replace { page, entries: incoming, result } => {
             *result = crate::mapping::replace_mappings(ctx, page, incoming);

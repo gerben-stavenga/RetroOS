@@ -170,7 +170,7 @@ fn operation(message: &mut Exchange) {
             };
             message.mapping_result(res.map(|_| ()));
         }
-        op::REPLACE_MAPPINGS | op::ALIAS | op::EDIT_MAPPINGS => {
+        op::REPLACE_MAPPINGS | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,
                 Err(error) => { message.mapping_result(Err(error)); return; }
@@ -181,21 +181,12 @@ fn operation(message: &mut Exchange) {
                     call(arch_call::EDIT_MAPPINGS, &mut request);
                     batch(message, request.result);
                 }
-                op::REPLACE_MAPPINGS => {
+                _ => {
                     let entries: [arch_abi::mapping::Install<'_>; vm::MAPPINGS] =
                         core::array::from_fn(|i| arch_ring0::install(message.entries[i]));
                     let mut request = mapping::Replace { page, entries: &entries[..count], result: Ok(()) };
                     call(arch_call::REPLACE_MAPPINGS, &mut request);
                     batch(message, request.result);
-                }
-                _ => {
-                    let b = match UserPage::new(a[2]) {
-                        Ok(page) => page,
-                        Err(error) => { message.mapping_result(Err(error)); return; }
-                    };
-                    let mut request = mapping::Rearrange { a: page, b, count, result: Ok(()) };
-                    call(arch_call::REARRANGE_MAPPINGS, &mut request);
-                    message.mapping_result(request.result);
                 }
             }
         }

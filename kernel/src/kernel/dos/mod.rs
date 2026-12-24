@@ -419,10 +419,22 @@ impl<A: crate::Core> DosState<A> {
             low_mem.copy_to(off, &tmp);
         }
         low_mem.map(machine, 0, low_pages, true);
+        low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
         let mut ldt = fresh_ldt();
         ldt.copy_from_slice(&self.ldt[..]);
         let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
-        let pc = machine::PcMachine::new_boxed(machine, vga);
+        let mut pc = machine::PcMachine::new_boxed(machine, vga);
+        if let Some(parent_ems) = self.pc.ems.as_ref() {
+            let ems_pages = parent_ems.bytes().len() >> 12;
+            let child_ems = crate::kernel::platform::SharedPages::allocate(ems_pages);
+            for p in 0..ems_pages {
+                let off = p << 12;
+                parent_ems.copy_from(off, &mut tmp);
+                child_ems.copy_to(off, &tmp);
+            }
+            child_ems.map(machine, (dos_abi::EMS_POOL_BASE as usize) >> 12, ems_pages, true);
+            pc.ems = Some(child_ems);
+        }
         let mut child = Box::init(init!(Self {
             runtime,
             low_mem,

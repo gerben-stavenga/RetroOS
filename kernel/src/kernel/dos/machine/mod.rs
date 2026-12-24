@@ -31,8 +31,6 @@ use crate::kernel::bios_display::DosVideo;
 /// the monitor steps those re-enables. VM86 is unaffected (the gate is PM-only).
 /// HMA spans 16 pages (64KB) starting at page 0x100. Permanently aliased over
 /// page 0 (A20 always wrapped) — see `Machine::new`.
-const HMA_PAGE: usize = 0x100;
-const HMA_PAGE_COUNT: usize = 16;
 
 // ============================================================================
 // VM86 register helpers — 16-bit views of the 32-bit user frame
@@ -192,6 +190,7 @@ pub struct PcMachine {
     /// lives here rather than inside any one card.
     pub dma: Dma8237,
     pub audio: alloc::sync::Arc<crate::kernel::media::Shared<AudioDevices>>,
+    pub ems: Option<crate::kernel::memory::SharedPages>,
 }
 
 impl PcMachine {
@@ -340,15 +339,65 @@ impl PcMachine {
         let end = first + u64::from(page_count) * 4096;
 
         if vga::svga_lfb_reserved_contains(physical, size) {
-            // PhysBasePtr is RetroOS's stable guest aperture. Its PTEs name
-            // either LiveVram or the native card depending on display
-            // ownership, so a DPMI mapping aliases the canonical range rather
-            // than exposing a machine-specific bus address.
-            crate::kernel::memory::alias(machine,
-                (physical as usize & !0xFFF) >> 12,
-                (virtual_base >> 12) as usize,
-                page_count as usize,
-            );
+            let offset_pages = ((physical as usize & !0xFFF) - (dos_abi::SVGA_LFB_BASE as usize)) >> 12;
+            let dst_vpage = (virtual_base >> 12) as usize;
+            if let Some(dev) = self.vga.emulated_mut() {
+                if let Some(vram) = dev.vram.as_ref() {
+                    let avail = (vram.bytes().len() >> 12).saturating_sub(offset_pages);
+                    let map_count = (page_count as usize).min(avail);
+                    if map_count > 0 {
+                        vram.map_slice(machine, offset_pages, dst_vpage, map_count);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if let Some(mode) = crate::kernel::platform::get().vbe_mode {
+                let mode = mode.mode();
+                let base = u64::from(mode.physical_base);
+                if base != 0 {
+                    let phys_page = (base >> 12) + offset_pages as u64;
+                    if crate::kernel::platform::physical_view_allowed(phys_page, page_count as usize) {
+                        crate::kernel::memory::map_physical(
+                            machine,
+                            dst_vpage,
+                            page_count as usize,
+                            phys_page,
+                            arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+                        );
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        let vram_base = dos_abi::VGA_USER_VRAM_BASE;
+        if physical >= vram_base
+            && physical.saturating_add(size) <= vram_base.saturating_add(vga::PLANES_LEN as u32)
+        {
+            let offset_pages = ((physical as usize & !0xFFF) - (vram_base as usize)) >> 12;
+            let dst_vpage = (virtual_base >> 12) as usize;
+            if let Some(vram) = self.vga.emulated().and_then(|dev| dev.vram.as_ref()) {
+                let avail = (vram.bytes().len() >> 12).saturating_sub(offset_pages);
+                let map_count = (page_count as usize).min(avail);
+                if map_count > 0 {
+                    vram.map_slice(machine, offset_pages, dst_vpage, map_count);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let ems_base = dos_abi::EMS_POOL_BASE;
+        if physical >= ems_base
+            && physical.saturating_add(size) <= ems_base.saturating_add(dos_abi::EMS_POOL_BYTES)
+        {
+            let ems_pages = (dos_abi::EMS_POOL_BYTES as usize) >> 12;
+            let ems = self.ems.get_or_insert_with(|| crate::kernel::memory::SharedPages::allocate(ems_pages));
+            let offset_pages = ((physical as usize & !0xFFF) - (ems_base as usize)) >> 12;
+            let dst_vpage = (virtual_base >> 12) as usize;
+            ems.map_slice(machine, offset_pages, dst_vpage, page_count as usize);
             return true;
         }
 
@@ -380,13 +429,6 @@ impl PcMachine {
         machine: &mut A,
         vga: DosVideo,
     ) -> Box<Self> {
-        // A20 is permanently wrapped: HMA_PAGE aliases the user's private low
-        // memory by copying entries[0..16], the faithful A20-off default every
-        // real machine boots with. We never un-wrap it — a VM86 guest can use
-        // neither a real HMA (XMS reports none) nor unreal mode, so the gate has
-        // nothing to toggle. Dropping it removes the shadow region, the page
-        // swap, and the local/global ref-counting that used to track it.
-        crate::kernel::memory::alias(machine, 0, HMA_PAGE, HMA_PAGE_COUNT);
         let now_ns = machine.now();
         Box::init(init!(Self {
             irq_lines: IrqLines::new(),
@@ -404,6 +446,7 @@ impl PcMachine {
             scanout: crate::kernel::display::Scanout::new_boxed(),
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
+            ems: None,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))
     }

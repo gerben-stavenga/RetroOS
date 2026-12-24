@@ -11,8 +11,6 @@ use crate::mapping_core::{
 use arch_abi::page_entry::{PageEntry, PhysicalFrame};
 use arch_abi::{MappingError, MappingFailure, UserPage};
 
-use arch_ring0::Rearrange as RearrangeOps;
-
 // Each arch call borrows its own typed arguments until the trap returns.
 pub struct Replace<'a> {
     pub page: UserPage,
@@ -24,13 +22,6 @@ pub struct Edit {
     pub count: usize,
     pub operation: arch_abi::mapping::Edit,
     pub result: Result<(), MappingFailure>,
-}
-
-pub struct Rearrange {
-    pub a: UserPage,
-    pub b: UserPage,
-    pub count: usize,
-    pub result: Result<(), MappingError>,
 }
 
 pub struct ResolveUserPage {
@@ -76,7 +67,7 @@ pub(crate) fn replace_mappings<H: Hardware<Slot = E>, E: Entry>(
     let mut result = Ok(());
     for (completed, install) in incoming.iter().enumerate() {
         let Ok(page) = base_page.offset(completed) else { unreachable!() };
-        if let Err(error) = ctx.replace(page, install.entry()) {
+        if let Err(error) = mapping_core::replace_user_page(ctx, page, install.entry()) {
             result = Err(MappingFailure { completed, error });
             break;
         }
@@ -93,15 +84,6 @@ pub(crate) fn edit_mappings<H: Hardware<Slot = E>, E: Entry>(
     let _paging = ctx.hw.lock();
     let zero = mapping_core::zero_mapping_with(zero_frame(&ctx.hw)).backing.frame();
     arguments.result = arch_ring0::edit_range(ctx, arguments.page, arguments.count, arguments.operation, zero);
-    paging::flush_tlb_for(ctx);
-}
-
-pub(crate) fn rearrange_mappings<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    args: &mut Rearrange,
-) {
-    let _paging = ctx.hw.lock();
-    args.result = arch_ring0::rearrange(ctx, args.a, args.b, args.count);
     paging::flush_tlb_for(ctx);
 }
 

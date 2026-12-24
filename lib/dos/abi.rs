@@ -517,6 +517,10 @@ pub const DOS_SURFACE_VA: u32 = 0xBD80_0000;
 pub const DOS_SURFACE_PAGES: usize = 512;
 /// 4 MiB anonymous RW region for Ring-3 Voodoo FB (2 MiB) + TMU (2 MiB).
 pub const DOS_VOODOO_RAM_VA: u32 = 0xBE00_0000;
+/// 4 MiB `SharedPages`-backed EMS pool (`0xBE40_0000..0xBE7F_FFFF`), also
+/// mapped into 16 KiB windows at `0xD0000..0xE0000` via `SYS_MMAP_PHYS`.
+pub const EMS_POOL_BASE: u32 = 0xBE40_0000;
+pub const EMS_POOL_BYTES: u32 = 4 * 1024 * 1024;
 /// Userspace 256 KiB VGA planar VRAM (`0xBFF0_0000..0xBFF3_FFFF`),
 /// `planar::Registers` page (`0xBFF4_0000..0xBFF4_0FFF`), and 4 KiB
 /// Bidirectional `DosRuntimePage` channel (`0xBFF4_1000..0xBFF4_1FFF`).

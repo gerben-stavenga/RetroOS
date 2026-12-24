@@ -282,17 +282,6 @@ pub fn protect<A: Core>(machine: &mut A, vpage: usize, count: usize, writable: b
         .expect("set protection");
 }
 
-/// Request aliases; arch owns overlap handling, COW, and frame references.
-pub fn alias<A: Core>(machine: &mut A, source: usize, destination: usize, count: usize) {
-    if count == 0 || source == destination { return; }
-    loop {
-        match with_pages(machine, 5, |machine, pages| machine.alias_mappings(page(source), page(destination), count, pages)) {
-            Err(arch_abi::MappingError::NeedPages) => continue,
-            result => { result.expect("install aliases"); return; }
-        }
-    }
-}
-
 fn fill_with<A: Core>(machine: &mut A, mut start: UserPage, mut count: usize,
     mut operation: impl FnMut(&mut A, UserPage, usize, PageInput) ->
         (Result<(), arch_abi::MappingFailure>, PageInput),

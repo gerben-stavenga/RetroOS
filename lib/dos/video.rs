@@ -17,7 +17,7 @@ use dos_abi::{
 use crate::burst::{apply_vga_aperture, install_vga_aperture};
 use crate::irq::dos_data;
 use crate::{
-    SYS_MREMAP, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32,
+    SYS_MMAP_PHYS, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32,
     ldt_read_sel, os_syscall5,
 };
 
@@ -1529,7 +1529,7 @@ fn svga_alias_bank(bank: u16, fb_bytes: u32) {
     }
     let avail = (fb_bytes - offset).min(0x10000);
     let len = (avail + 0xFFF) & !0xFFF;
-    let _ = os_syscall5(SYS_MREMAP, SVGA_LFB_BASE + offset, len, 0xA0000, 1, 0);
+    let _ = os_syscall5(SYS_MMAP_PHYS, SVGA_LFB_BASE + offset, len, 0xA0000, len >> 12, 0xA0000);
 }
 
 fn pm_display_coordinates(dwords: u32, pitch: u16, bpp: u8) -> Option<(u16, u16)> {

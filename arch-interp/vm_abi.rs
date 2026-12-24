@@ -26,7 +26,6 @@ pub mod op {
     pub const EXECUTE: u64 = 1;
     pub const SUPPLY: u64 = 2;
     pub const REPLACE_MAPPINGS: u64 = 4;
-    pub const ALIAS: u64 = 7;
     pub const ACTIVATE: u64 = 9;
     pub const FORK: u64 = 10;
     pub const CLEAN: u64 = 11;

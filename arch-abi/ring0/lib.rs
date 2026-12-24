@@ -6,7 +6,7 @@
 
 pub mod mapping;
 
-pub use mapping::{EditMappings, Rearrange, assert_user_range, edit_range, rearrange};
+pub use mapping::{EditMappings, assert_user_range, edit_range};
 pub use arch_abi::page_supply::{
     AtomicRefCount, FrameRegion, PERMANENT_SHARED, RefCount,
 };

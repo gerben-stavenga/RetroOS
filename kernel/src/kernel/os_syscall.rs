@@ -36,7 +36,6 @@ pub const SYS_SIGRETURN: u32 = 119;
 pub const SYS_MODIFY_LDT: u32 = 123;
 pub const SYS_MPROTECT: u32 = 125;
 pub const SYS_GETDENTS: u32 = 141;
-pub const SYS_MREMAP: u32 = 163;
 pub const SYS_MMAP_PHYS: u32 = 192;
 pub const SYS_CLOCK_GETTIME: u32 = 265;
 pub const SYS_FUTIMENS: u32 = 320;
@@ -897,45 +896,6 @@ pub fn dispatch<A: crate::Core>(
                     (a3 & 4) != 0,
                 );
                 0
-            }
-        }
-        SYS_MREMAP => {
-            // mremap(old_addr=a1, len=a2, new_addr=a3, flags=a4):
-            //   flags == 0: move pages (`swap`) within 0x10_0000..0xBF00_0000
-            //   flags == 1: alias pages (`alias`) from user/VRAM backing into >=0x0A_0000
-            let old_addr = a1 as usize;
-            let len = a2 as usize;
-            let new_addr = a3 as usize;
-            let old_end = old_addr.saturating_add(len);
-            let new_end = new_addr.saturating_add(len);
-            let vram_start = dos_abi::VGA_USER_VRAM_BASE as usize;
-            let vram_end = vram_start + 0x4_0000;
-            let old_in_user = old_addr >= 0x10_0000 && old_end <= 0xBF00_0000;
-            let old_in_vram = old_addr >= vram_start && old_end <= vram_end;
-            if (old_addr & 0xFFF) != 0
-                || (new_addr & 0xFFF) != 0
-                || (len & 0xFFF) != 0
-                || len == 0
-                || new_end > 0xBF00_0000
-            {
-                EINVAL
-            } else if a4 == 0 {
-                if !old_in_user || new_addr < 0x10_0000 || (old_addr < new_end && new_addr < old_end) {
-                    EINVAL
-                } else {
-                    crate::kernel::memory::alias(machine, old_addr / 4096, new_addr / 4096, len / 4096);
-                    let _ = crate::kernel::memory::unmap(machine, arch_abi::UserPage::new(old_addr as u64).unwrap(), len / 4096);
-                    0
-                }
-            } else if a4 == 1 {
-                if !(old_in_user || old_in_vram) || new_addr < 0x0A_0000 {
-                    EINVAL
-                } else {
-                    crate::kernel::memory::alias(machine, old_addr / 4096, new_addr / 4096, len / 4096);
-                    0
-                }
-            } else {
-                EINVAL
             }
         }
         SYS_SYSINFO => crate::kernel::phys_mm::free_page_count().min(i32::MAX as usize) as i32,

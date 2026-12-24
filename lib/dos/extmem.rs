@@ -12,7 +12,7 @@ use dos_abi::{
 
 use crate::irq::dos_data;
 use crate::{
-    EFLAGS_CF, SYS_MMAP, SYS_MMAP_PHYS, SYS_MREMAP, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel,
+    EFLAGS_CF, SYS_MMAP, SYS_MMAP_PHYS, SYS_MUNMAP, SYS_SYSINFO, copy_flat_to_sel,
     flat_read_u8, flat_read_u16, flat_read_u32, flat_write_u8, flat_write_u16, flat_write_u32,
     os_syscall3, os_syscall5,
 };
@@ -160,6 +160,7 @@ struct ExtMemState {
     // EMS state:
     ems_frame: [EmsWindow; 4],
     ems_handles: [EmsHandle; MAX_EMS_HANDLES],
+    ems_pool_mapped: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<ExtMemState>() <= 0x3C00);
@@ -386,12 +387,24 @@ impl ExtMemState {
                 .map(|(b, _)| b)
                 .ok_or(ExtErr::NoLinear)?
         };
-        let rc = os_syscall5(SYS_MMAP, new_base + old.size, growth, 3, u32::MAX, 0);
-        if rc < 0 {
-            return Err(ExtErr::NoPhysical);
-        }
-        if new_base != old.base {
-            let _ = os_syscall5(SYS_MREMAP, old.base, old.size, new_base, 0, 0);
+        if new_base == old.base {
+            let rc = os_syscall5(SYS_MMAP, new_base + old.size, growth, 3, u32::MAX, 0);
+            if rc < 0 {
+                return Err(ExtErr::NoPhysical);
+            }
+        } else {
+            let rc = os_syscall5(SYS_MMAP, new_base, size, 3, u32::MAX, 0);
+            if rc < 0 {
+                return Err(ExtErr::NoPhysical);
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    old.base as *const u8,
+                    new_base as *mut u8,
+                    old.size as usize,
+                );
+            }
+            let _ = os_syscall3(SYS_MUNMAP, old.base, old.size, 0);
         }
         self.blocks[idx].base = new_base;
         self.blocks[idx].size = size;
@@ -550,22 +563,15 @@ pub(crate) fn handle_dpmi_mem(
                 *flags |= EFLAGS_CF;
                 return true;
             };
-            let vram_max = dos_data().vram_max_bytes;
-            let svga_base = dos_abi::SVGA_LFB_BASE;
             let phys_aligned = physical & !0xFFF;
             let bytes = page_count.saturating_mul(0x1000);
             let is_voodoo_bar = crate::voodoo::enabled()
                 && phys_aligned >= crate::voodoo::BAR_PHYS
                 && phys_aligned.saturating_add(bytes)
                     <= crate::voodoo::BAR_PHYS.saturating_add(crate::voodoo::BAR_SIZE);
-            let is_emulated_lfb = unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().native_vga) == 0 }
-                && phys_aligned >= svga_base
-                && phys_aligned.saturating_add(bytes) <= svga_base.saturating_add(vram_max);
             let rc = if is_voodoo_bar {
                 crate::voodoo::set_linear_base(returned_linear & !0xFFF);
                 0
-            } else if is_emulated_lfb {
-                os_syscall5(crate::SYS_MREMAP, phys_aligned, bytes, virtual_base, 1, 0)
             } else {
                 os_syscall5(
                     SYS_MMAP_PHYS,
@@ -1124,10 +1130,57 @@ fn ems_backing_addr(h: &EmsHandle, logical: u16) -> Option<u32> {
 fn map_ems_window(window: usize, backing_addr: Option<u32>) {
     let frame_addr = ((EMS_BASE_PAGE + window * 4) as u32) << 12;
     if let Some(src) = backing_addr {
-        let _ = os_syscall5(SYS_MREMAP, src, EMS_PAGE_BYTES, frame_addr, 1, 0);
+        let _ = os_syscall5(SYS_MMAP_PHYS, src, EMS_PAGE_BYTES, frame_addr, EMS_PAGE_BYTES >> 12, frame_addr);
     } else {
         let _ = os_syscall3(SYS_MUNMAP, frame_addr, EMS_PAGE_BYTES, 0);
     }
+}
+
+fn ems_alloc_pool(st: &mut ExtMemState, pages_needed: u16) -> Result<u32, ()> {
+    let mut used = [false; EMS_TOTAL_PAGES as usize];
+    for h in &st.ems_handles[1..MAX_EMS_HANDLES] {
+        if h.active != 0 && h.base >= dos_abi::EMS_POOL_BASE {
+            let start = ((h.base - dos_abi::EMS_POOL_BASE) / EMS_PAGE_BYTES) as usize;
+            let end = (start + usize::from(h.pages)).min(used.len());
+            for slot in &mut used[start..end] {
+                *slot = true;
+            }
+        }
+    }
+    let need = usize::from(pages_needed);
+    let mut run = 0usize;
+    let mut found = None;
+    for (idx, &busy) in used.iter().enumerate() {
+        if busy {
+            run = 0;
+        } else {
+            run += 1;
+            if run == need {
+                found = Some(idx + 1 - need);
+                break;
+            }
+        }
+    }
+    let start_page = found.ok_or(())?;
+    if st.ems_pool_mapped == 0 {
+        let rc = os_syscall5(
+            SYS_MMAP_PHYS,
+            dos_abi::EMS_POOL_BASE,
+            dos_abi::EMS_POOL_BYTES,
+            dos_abi::EMS_POOL_BASE,
+            dos_abi::EMS_POOL_BYTES >> 12,
+            dos_abi::EMS_POOL_BASE,
+        );
+        if rc != 0 {
+            return Err(());
+        }
+        st.ems_pool_mapped = 1;
+    }
+    let base = dos_abi::EMS_POOL_BASE + (start_page as u32) * EMS_PAGE_BYTES;
+    unsafe {
+        core::ptr::write_bytes(base as *mut u8, 0, need * EMS_PAGE_BYTES as usize);
+    }
+    Ok(base)
 }
 
 fn ems_map(st: &mut ExtMemState, window: usize, handle: u16, logical: u16) -> Result<(), u8> {
@@ -1336,13 +1389,7 @@ pub(crate) fn handle_ems(
                         let res = if pages_needed == 0 {
                             Ok(0u32)
                         } else {
-                            st.allocate(
-                                EXTMEM_EMS_OWNER,
-                                u32::from(pages_needed) * EMS_PAGE_BYTES,
-                                EMS_PAGE_BYTES,
-                                EXTMEM_GENERAL_BASE,
-                                EXTMEM_GENERAL_LIMIT,
-                            )
+                            ems_alloc_pool(st, pages_needed)
                         };
                         match res {
                             Ok(base) => {
@@ -1375,14 +1422,10 @@ pub(crate) fn handle_ems(
                         st.ems_frame[w] = EmsWindow { handle: 0, active: 0, logical: 0 };
                     }
                 }
-                let base = st.ems_handles[handle].base;
                 st.ems_handles[handle].active = 0;
                 st.ems_handles[handle].base = 0;
                 st.ems_handles[handle].pages = 0;
                 st.ems_handles[handle].has_saved = 0;
-                if base != 0 {
-                    let _ = st.free(EXTMEM_EMS_OWNER, base);
-                }
                 *eax &= !0xFF00;
             } else {
                 *eax = (*eax & !0xFF00) | 0x8300;
@@ -1495,22 +1538,25 @@ pub(crate) fn handle_ems(
             }
             let changed = match (old.base, new_count) {
                 (0, 0) => Ok(0u32),
-                (0, _) => st.allocate(
-                    EXTMEM_EMS_OWNER,
-                    u32::from(new_count) * EMS_PAGE_BYTES,
-                    EMS_PAGE_BYTES,
-                    EXTMEM_GENERAL_BASE,
-                    EXTMEM_GENERAL_LIMIT,
-                ),
-                (base, 0) => st.free(EXTMEM_EMS_OWNER, base).map(|()| 0),
-                (base, _) => st.resize(
-                    EXTMEM_EMS_OWNER,
-                    base,
-                    u32::from(new_count) * EMS_PAGE_BYTES,
-                    EMS_PAGE_BYTES,
-                    EXTMEM_GENERAL_BASE,
-                    EXTMEM_GENERAL_LIMIT,
-                ),
+                (0, _) => ems_alloc_pool(st, new_count).map_err(|()| ExtErr::NoPhysical),
+                (_, 0) => Ok(0u32),
+                (base, _) if new_count <= old.pages => Ok(base),
+                (base, _) => {
+                    // Temporarily mark this handle's current pages as busy while
+                    // allocating a fresh run in the pool (or we can check in-place).
+                    ems_alloc_pool(st, new_count)
+                        .map(|new_base| {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    base as *const u8,
+                                    new_base as *mut u8,
+                                    usize::from(old.pages) * EMS_PAGE_BYTES as usize,
+                                );
+                            }
+                            new_base
+                        })
+                        .map_err(|()| ExtErr::NoPhysical)
+                }
             };
             match changed {
                 Ok(base) => {

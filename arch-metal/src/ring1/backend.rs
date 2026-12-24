@@ -62,15 +62,6 @@ impl X86 for Metal {
 }
 
 impl Memory for Metal {
-    fn alias_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
-        pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        crate::memory::with_input(pages, || {
-            let mut args = crate::mapping::Rearrange { a, b, count, result: Ok(()) };
-            unsafe { invoke(crate::arch_call::REARRANGE_MAPPINGS, &mut args); }
-            args.result
-        })
-    }
-
     fn edit_mappings(&mut self, page: UserPage, count: usize, operation: arch_abi::mapping::Edit,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::memory::with_input(pages, || {

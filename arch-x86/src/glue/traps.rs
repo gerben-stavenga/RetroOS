@@ -43,7 +43,6 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
     // indicated type. Only the selected arm creates a reference.
     unsafe {
         match call.rax {
-            REARRANGE_MAPPINGS => Request::Rearrange(&mut *ptr.cast()),
             EDIT_MAPPINGS => Request::Edit(&mut *ptr.cast()),
             REPLACE_MAPPINGS => {
                 let req: &mut mapping::Replace<'_> = &mut *ptr.cast();

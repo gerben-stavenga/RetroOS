@@ -509,12 +509,7 @@ fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine:
     }
     if vbe.is_some() {
         let bank = usize::from(state.svga.bank.get());
-        crate::kernel::memory::alias(
-            machine,
-            (SVGA_LFB_BASE >> 12) + bank * WINDOW_PAGES,
-            A0000 >> 12,
-            WINDOW_PAGES,
-        );
+        vram.map_slice(machine, bank * WINDOW_PAGES, A0000 >> 12, WINDOW_PAGES);
     } else {
         install_aperture(machine, &vram, state.cpu_aperture());
     }
@@ -631,11 +626,7 @@ fn capture_native_vbe<A: crate::Core>(
         copy_banked_from_card(machine, bios, display, mode, current_bank, vram.memory(), &mut scratch);
     }
 
-    crate::kernel::memory::alias(machine,
-        (SVGA_LFB_BASE >> 12) + usize::from(bank.unwrap_or(0)) * WINDOW_PAGES,
-        A0000 >> 12,
-        WINDOW_PAGES,
-    );
+    vram.map_slice(machine, usize::from(bank.unwrap_or(0)) * WINDOW_PAGES, A0000 >> 12, WINDOW_PAGES);
     crate::compact_println!("VBE: detached guest mode {:#x} {}x{}x{} into shadow",
         mode.number, mode.width, mode.height, mode.bits_per_pixel);
     (pages, vram)

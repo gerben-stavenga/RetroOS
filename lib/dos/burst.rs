@@ -13,7 +13,7 @@ const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= dos_abi::IPC_VA as u
 
 use crate::irq::{USER_PF_CTX_DATA, dos_runtime, fallback_now_ns};
 
-use crate::{SYS_MPROTECT, SYS_MREMAP, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
+use crate::{SYS_MMAP_PHYS, SYS_MPROTECT, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
 const LOOKAHEAD: usize = 32;
 
@@ -49,13 +49,14 @@ pub(crate) fn install_vga_aperture(ap: planar::CpuAperture) {
         planar::CpuAperture::Direct { range, pages } => {
             let count = usize::from(pages.min(range.end_page - range.start_page));
             if count > 0 {
+                let dst = u32::from(range.start_page) * 4096;
                 let _ = os_syscall5(
-                    SYS_MREMAP,
+                    SYS_MMAP_PHYS,
                     VGA_USER_VRAM_BASE,
                     (count * 4096) as u32,
-                    u32::from(range.start_page) * 4096,
-                    1,
-                    0,
+                    dst,
+                    count as u32,
+                    dst,
                 );
             }
         }

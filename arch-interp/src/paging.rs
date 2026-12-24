@@ -1261,7 +1261,7 @@ fn test_alias(source: usize, destination: usize, count: usize) {
     }
 }
 
-use arch_abi::{UserPage, MappingError, page_entry::{PageEntry, Backing, PhysicalFrame}};
+use arch_abi::{UserPage, MappingError, page_entry::{PageEntry, PhysicalFrame}};
 
 pub(crate) fn edit_mappings(start: UserPage, count: usize, operation: arch_abi::mapping::Edit)
     -> Result<(), arch_abi::MappingFailure>
@@ -1292,30 +1292,4 @@ impl arch_ring0::EditMappings for Mappings {
         copy_frame(source)
     }
     fn release(&mut self, frame: PhysicalFrame) { phys::release(frame.number()); }
-}
-impl arch_ring0::Rearrange for Mappings {
-    fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError> { read_mapping(page) }
-    fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
-        let entry = self.read(page)?;
-        self.replace(page, entry)
-    }
-    #[inline(never)]
-    fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError> {
-        let PageEntry::CopyOnWrite(mut mapping) = self.read(page)? else { return Ok(()); };
-        let frame = copy_frame(mapping.backing.frame())?;
-        mapping.backing = Backing::Owned(frame);
-        let entry = PageEntry::Writable(mapping);
-        let result = self.replace(page, entry);
-        // replace retained the mapping; release our temporary owned reference.
-        phys::release(frame.number());
-        result
-    }
-    fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError> { replace_user_mapping(page, entry) }
-}
-
-pub(crate) fn rearrange_mappings(a: UserPage, b: UserPage, count: usize) -> Result<(), MappingError> {
-    let _paging = PagingGuard::lock();
-    // Reject unsupported high ranges before any preparation on the low range.
-    if count != 0 && (a.address() >= 0xc0000000 || b.address() >= 0xc0000000) { return Err(MappingError::Unsupported); }
-    arch_ring0::rearrange(&mut Mappings, a, b, count)
 }

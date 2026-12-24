@@ -50,7 +50,6 @@ pub mod arch_call {
     pub const SET_USER_TRAP_CONFIG: u64 = 0x13C;
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const UNMAP_KERNEL_IMAGE: u64 = 0x136; // EDX=virtual byte address, ECX=page count
-    pub const REARRANGE_MAPPINGS: u64 = 0x133;
     pub const REPLACE_MAPPINGS: u64 = 0x12F;
     pub const REFRESH_KERNEL: u64 = 0x12C;
     pub const FRAME_OPERATION: u64 = 0x129; // EDX=frame request
@@ -81,7 +80,6 @@ pub struct SavedRoot<'a, E> {
 /// The caller owns these buffers for the duration of the synchronous INT3.
 /// No reference may survive the return to Ring 1.
 pub enum Request<'a, E, Fx> {
-    Rearrange(&'a mut mapping::Rearrange),
     Edit(&'a mut mapping::Edit),
     Replace {
         page: arch_abi::UserPage,

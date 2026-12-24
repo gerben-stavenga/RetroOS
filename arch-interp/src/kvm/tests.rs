@@ -262,12 +262,22 @@ fn kvm_engine_proofs() {
     }
 
     // A host page-table edit at an unchanged CR3 must invalidate instruction
-    // fetches too. Keep both frames alive and exchange their mappings so the
-    // allocator cannot accidentally reuse the original physical page.
-    mem.copy_to(0x8C00, &[0xB8, 0x78, 0x56, 0xF4], crate::test_memory::input(5));
+    // fetches too. Replace page 0x7000 with a fresh frame holding different code.
+    let replacement = test_memory::alloc_owned_page();
+    let frame = arch_ring0::owned_frame(&replacement);
+    unsafe {
+        let ptr = crate::phys::frame_ptr(frame);
+        core::ptr::write_bytes(ptr, 0, 4096);
+        core::ptr::copy_nonoverlapping([0xB8u8, 0x78, 0x56, 0xF4].as_ptr(), ptr.add(0xC00), 4);
+    }
     let first_page = arch_abi::UserPage::new(0x7000).unwrap();
-    let second_page = arch_abi::UserPage::new(0x8000).unwrap();
-    mem.alias_mappings(second_page, first_page, 1, test_memory::input(5)).0.unwrap();
+    let entry = arch_abi::mapping::Install::owned(
+        &replacement,
+        arch_abi::mapping::Access::ReadWrite,
+        arch_abi::page_entry::Attributes::EXECUTABLE,
+    );
+    mem.replace_mappings(first_page, &[entry], test_memory::input(5)).0.unwrap();
+    test_memory::free_phys_page(arch_ring0::page_number(replacement));
     let mut remapped = r;
     remapped.set_ip32(0x7C00);
     set_regs(remapped);

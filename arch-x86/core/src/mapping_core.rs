@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::core_state::Core;
-use arch_ring0::{EditMappings, Rearrange};
+use arch_ring0::EditMappings;
 use arch_abi::{MappingError, MappingFailure, UserPage};
 use crate::hardware::Hardware;
 use arch_abi::page_entry::{Attributes, Backing, Mapping, PageEntry, PhysicalFrame};
@@ -332,44 +332,18 @@ impl<H: Hardware> EditMappings for Core<H> {
     }
 }
 
-impl<H: Hardware> Rearrange for Core<H> {
-    fn read(&mut self, page: UserPage) -> Result<PageEntry, MappingError> {
-        let (entry, _) = self.read_run(page, 1)?;
-        Ok(entry)
-    }
-
-    /// Prepare a single user page slot for rearrangement (`read` + `replace`).
-    fn prepare(&mut self, page: UserPage) -> Result<(), MappingError> {
-        let (entry, _) = self.read_run(page, 1)?;
-        self.replace(page, entry)
-    }
-
-    /// Privatize a COW page before aliasing (`copy` + `replace` +
-    /// release the temporary owned reference).
-    fn private_alias(&mut self, page: UserPage) -> Result<(), MappingError> {
-        let (cur, _) = self.read_run(page, 1)?;
-        let mut mapping = match cur {
-            PageEntry::CopyOnWrite(m) => m,
-            _ => return Ok(()),
-        };
-        let frame = self.copy(mapping.backing.frame())?;
-        mapping.backing = Backing::Owned(frame);
-        let entry = PageEntry::Writable(mapping);
-        let result = self.replace(page, entry);
-        // replace retained the mapping; release our temporary owned ref.
-        crate::paging::release_page(self, frame.number());
-        result
-    }
-
-    /// Replace a single user page (low or high).
-    fn replace(&mut self, page: UserPage, entry: PageEntry) -> Result<(), MappingError> {
-        if page.address() >= HIGH_START {
-            match crate::high_paging::fill(self, page, 1, entry) {
-                Ok(()) => Ok(()),
-                Err(failure) => Err(failure.error),
-            }
-        } else {
-            replace_low_page_core(self, page, entry)
+/// Replace a single user page (low or high).
+pub(crate) fn replace_user_page<H: Hardware>(
+    ctx: &mut Core<H>,
+    page: UserPage,
+    entry: PageEntry,
+) -> Result<(), MappingError> {
+    if page.address() >= HIGH_START {
+        match crate::high_paging::fill(ctx, page, 1, entry) {
+            Ok(()) => Ok(()),
+            Err(failure) => Err(failure.error),
         }
+    } else {
+        replace_low_page_core(ctx, page, entry)
     }
 }

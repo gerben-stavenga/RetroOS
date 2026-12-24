@@ -569,6 +569,7 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     }
     let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
     low_mem.map(machine, 0, LOW_MEM_PAGES, true);
+    low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
 
     let hdr = &dll.header;
     let d = |off: usize| hdr.data + off as u32;

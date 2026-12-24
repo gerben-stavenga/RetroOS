@@ -52,11 +52,6 @@ impl X86 for Interp {
 
 #[cfg(feature = "tcg")]
 impl Memory for Interp {
-    fn alias_mappings(&mut self, a: arch_abi::UserPage, b: arch_abi::UserPage, count: usize,
-        pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingError>, arch_abi::page_supply::PageInput) {
-        crate::phys::with_input(pages, || crate::paging::rearrange_mappings(a, b, count))
-    }
-
     fn edit_mappings(&mut self, start: arch_abi::UserPage, count: usize, operation: arch_abi::mapping::Edit,
         pages: arch_abi::page_supply::PageInput) -> (Result<(), arch_abi::MappingFailure>, arch_abi::page_supply::PageInput) {
         crate::phys::with_input(pages, || crate::paging::edit_mappings(start, count, operation))
