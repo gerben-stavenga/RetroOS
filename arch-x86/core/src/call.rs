@@ -55,14 +55,12 @@ pub mod arch_call {
     pub const FRAME_OPERATION: u64 = 0x129; // EDX=frame request
     pub const EXECUTE: u64 = 0x100; // Swap kernel↔user regs
     pub const ACTIVATE: u64 = 0x101; // EDX=in/out page-table root
-    pub const SWITCH_FX: u64 = 0x102; // Swap live FPU/SSE with EDX save area
     pub const FORK: u64 = 0x105; // COW fork. EDX=out AddressSpace. Returns new root phys in EAX.
     pub const CLEAN: u64 = 0x106; // Free all user pages + flush TLB
     pub const LOAD_LDT: u64 = 0x115; // EDX=base, ECX=limit → load LDT
     pub const MAP_KERNEL_PHYSICAL: u64 = 0x116; // EDX=vpage_start ECX=num_pages EBX=ppage_lo ESI=ppage_hi EDI=flags
     pub const SET_TLS_ENTRY: u64 = 0x117; // EDX=index(-1=auto), ECX=base, EBX=limit, ESI=flags. Returns index in EAX.
     pub const HALT: u64 = 0x11F; // cli + hlt forever at ring 0 (never returns)
-    pub const RELEASE_HEAP: u64 = 0x122; // EDX=heap address, ECX=byte length
     pub const HALT_UNTIL_IRQ: u64 = 0x126; // sti; hlt; cli → returns wake IRQ vector in EAX
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
@@ -79,7 +77,7 @@ pub struct SavedRoot<'a, E> {
 
 /// The caller owns these buffers for the duration of the synchronous INT3.
 /// No reference may survive the return to Ring 1.
-pub enum Request<'a, E, Fx> {
+pub enum Request<'a, E> {
     Edit(&'a mut mapping::Edit),
     Replace {
         page: arch_abi::UserPage,
@@ -89,7 +87,6 @@ pub enum Request<'a, E, Fx> {
     Resolve(&'a mut mapping::ResolveUserPage),
     Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
     Activate(SavedRoot<'a, E>),
-    SwitchFx(&'a mut Fx),
     Fork(SavedRoot<'a, E>),
     Frame(&'a mut crate::frames::Request),
     TrapConfig(&'a mut arch_abi::UserTrapConfig),

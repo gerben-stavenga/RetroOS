@@ -145,59 +145,19 @@ pub trait Entry: Copy + Default {
     #[inline]
     fn from_ne_bytes(bytes: &[u8]) -> Self {
         if Self::is_pae() {
-            Self::from_raw(read_le_u64(bytes, 0))
+            Self::from_raw(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
         } else {
-            Self::from_raw(read_le_u32(bytes, 0) as u64)
+            Self::from_raw(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64)
         }
     }
     #[inline]
     fn write_ne_bytes(self, bytes: &mut [u8]) {
         if Self::is_pae() {
-            write_le_u64(bytes, 0, self.raw());
+            bytes[..8].copy_from_slice(&self.raw().to_le_bytes());
         } else {
-            write_le_u32(bytes, 0, self.raw() as u32);
+            bytes[..4].copy_from_slice(&(self.raw() as u32).to_le_bytes());
         }
     }
-}
-
-#[inline]
-fn read_le_u32(b: &[u8], off: usize) -> u32 {
-    (b[off] as u32)
-        | ((b[off + 1] as u32) << 8)
-        | ((b[off + 2] as u32) << 16)
-        | ((b[off + 3] as u32) << 24)
-}
-
-#[inline]
-fn write_le_u32(b: &mut [u8], off: usize, v: u32) {
-    b[off] = v as u8;
-    b[off + 1] = (v >> 8) as u8;
-    b[off + 2] = (v >> 16) as u8;
-    b[off + 3] = (v >> 24) as u8;
-}
-
-#[inline]
-fn read_le_u64(b: &[u8], off: usize) -> u64 {
-    (b[off] as u64)
-        | ((b[off + 1] as u64) << 8)
-        | ((b[off + 2] as u64) << 16)
-        | ((b[off + 3] as u64) << 24)
-        | ((b[off + 4] as u64) << 32)
-        | ((b[off + 5] as u64) << 40)
-        | ((b[off + 6] as u64) << 48)
-        | ((b[off + 7] as u64) << 56)
-}
-
-#[inline]
-fn write_le_u64(b: &mut [u8], off: usize, v: u64) {
-    b[off] = v as u8;
-    b[off + 1] = (v >> 8) as u8;
-    b[off + 2] = (v >> 16) as u8;
-    b[off + 3] = (v >> 24) as u8;
-    b[off + 4] = (v >> 32) as u8;
-    b[off + 5] = (v >> 40) as u8;
-    b[off + 6] = (v >> 48) as u8;
-    b[off + 7] = (v >> 56) as u8;
 }
 
 impl Entry for Entry32 {
@@ -235,11 +195,6 @@ impl Entry64 {
     #[inline]
     pub(crate) fn is_present(self) -> bool {
         (self.0 & flags::PRESENT) != 0
-    }
-
-    #[inline]
-    pub(crate) fn is_no_access(self) -> bool {
-        (self.0 & flags::NO_ACCESS) != 0
     }
 
     #[inline]
@@ -471,105 +426,31 @@ pub(crate) fn high_fork_core<H: Hardware>(child_slots: &mut [Entry64], hw: &mut 
     reload_cr3(hw);
 }
 
-/// Release a leaf (level 0) 64-bit sparse entry: skips non-present non-`RESERVED` and `FOREIGN`.
-fn high_release_l0<H: Hardware>(
-    ctx: &mut Core<H>,
-    entry: Entry64,
-) {
-    if !entry.is_present() && !entry.is_no_access() {
+/// Release a 64-bit sparse entry at `level ∈ 0..=3`, recursively draining sole-owned child tables.
+pub(crate) fn high_release_core<H: Hardware>(ctx: &mut Core<H>, entry: Entry64, level: u32) {
+    if level == 0 {
+        if entry.owns_frame() {
+            release_page(ctx, entry.page_num());
+        }
         return;
     }
-    if entry.is_foreign() {
-        return;
-    }
-    release_page(ctx, entry.page_num());
-}
-
-/// Release a level-1 (PT) 64-bit sparse entry: if present & sole-owned, drain all 512 leaves.
-fn high_release_l1<H: Hardware>(
-    ctx: &mut Core<H>,
-    entry: Entry64,
-) {
-    if !entry.is_present() {
-        return;
-    }
+    if !entry.is_present() { return; }
     let page = entry.page_num();
     if ctx.hw.references(page) == 1 {
-        let mut index: usize = 0;
-        while index < 512 {
+        for index in 0..512 {
             let child = high_read_table(&mut ctx.hw, page, index);
-            high_release_l0(ctx, child);
-            index += 1;
+            high_release_core(ctx, child, level - 1);
         }
     }
     release_page(ctx, page);
 }
 
-/// Release a level-2 (PD) 64-bit sparse entry: if present & sole-owned, drain all 512 PTs.
-fn high_release_l2<H: Hardware>(
-    ctx: &mut Core<H>,
-    entry: Entry64,
-) {
-    if !entry.is_present() {
-        return;
-    }
-    let page = entry.page_num();
-    if ctx.hw.references(page) == 1 {
-        let mut index: usize = 0;
-        while index < 512 {
-            let child = high_read_table(&mut ctx.hw, page, index);
-            high_release_l1(ctx, child);
-            index += 1;
-        }
-    }
-    release_page(ctx, page);
-}
-
-/// Release a level-3 (PDPT / PML4 child) 64-bit sparse entry: if present & sole-owned, drain all 512 PDs.
-fn high_release_l3<H: Hardware>(
-    ctx: &mut Core<H>,
-    entry: Entry64,
-) {
-    if !entry.is_present() {
-        return;
-    }
-    let page = entry.page_num();
-    if ctx.hw.references(page) == 1 {
-        let mut index: usize = 0;
-        while index < 512 {
-            let child = high_read_table(&mut ctx.hw, page, index);
-            high_release_l2(ctx, child);
-            index += 1;
-        }
-    }
-    release_page(ctx, page);
-}
-
-/// Dispatch `high_paging.rs::release(entry, level)` for `level ∈ 0..=3`.
-pub(crate) fn high_release_core<H: Hardware>(
-    ctx: &mut Core<H>,
-    entry: Entry64,
-    level: u32,
-) {
-    match level {
-        0 => high_release_l0(ctx, entry),
-        1 => high_release_l1(ctx, entry),
-        2 => high_release_l2(ctx, entry),
-        _ => high_release_l3(ctx, entry),
-    }
-}
-
-/// Clean all 64-bit sparse mappings (`PML4[1..255]`) of the active process, leaving
-/// `PML4[0]` (32-bit user + 1 GiB kernel) and `PML4[256..511]` untouched, then flush TLB.
-pub(crate) fn high_clean_core<H: Hardware>(
-    ctx: &mut Core<H>,
-) {
-    let mut index: usize = 1;
-    while index < 256 {
-        let entry = crate::live_paging::pml4_entry(&mut ctx.hw, index);
+/// Clean all 64-bit sparse mappings (`PML4[1..255]`) of the active process, then flush TLB.
+pub(crate) fn high_clean_core<H: Hardware>(ctx: &mut Core<H>) {
+    for index in 1..256 {
+        let entry = crate::live_paging::pml4_entry(&ctx.hw, index);
         crate::live_paging::set_pml4_entry(&mut ctx.hw, index, Entry64(0));
-        high_release_l3(ctx, entry);
-        index += 1;
+        high_release_core(ctx, entry, 3);
     }
     reload_cr3(&mut ctx.hw);
 }
@@ -677,109 +558,23 @@ impl CpuPaging {
     }
 
     #[inline]
-    pub(crate) fn geometry(&self) -> ModeGeometry {
-        mode_geometry_core(self.mode)
-    }
-
-    #[inline]
     pub fn recursive_idx(&self) -> usize {
-        let g = self.geometry();
-        recursive_idx_for_mode(g.levels, g.epp)
+        let (levels, epp) = match self.mode {
+            CoreCpuMode::Legacy => (2, 1024),
+            CoreCpuMode::Pae => (3, 512),
+            CoreCpuMode::Compat => (4, 512),
+        };
+        recursive_idx_for_mode(levels, epp)
     }
 
     #[inline]
     pub fn root_base(&self) -> usize {
-        let g = self.geometry();
-        root_base_for_mode(g.levels, g.epp)
-    }
-}
-
-/// Geometry derived from `CoreCpuMode`: recursive levels, entries per page,
-/// whether PAE 64-bit entries are active, and whether Long Mode (`EFER.LMA`)
-/// is active.
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub struct ModeGeometry {
-    pub levels: usize,
-    pub epp: usize,
-    pub is_pae: bool,
-    pub is_long: bool,
-}
-
-/// Derive paging geometry and CPU mode flags from `CoreCpuMode`.
-pub(crate) fn mode_geometry_core(mode: CoreCpuMode) -> ModeGeometry {
-    match mode {
-        CoreCpuMode::Legacy => ModeGeometry { levels: 2, epp: 1024, is_pae: false, is_long: false },
-        CoreCpuMode::Pae => ModeGeometry { levels: 3, epp: 512, is_pae: true, is_long: false },
-        CoreCpuMode::Compat => ModeGeometry { levels: 4, epp: 512, is_pae: true, is_long: true },
-    }
-}
-
-/// Result of deciding whether an exit requires toggling between PAE and Compat.
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub struct ModeToggleDecision {
-    pub need_toggle: bool,
-    pub target_mode: CoreCpuMode,
-    pub to_64: bool,
-}
-
-/// Pure mode-toggle decision for exiting Ring 0 to a frame with `(want_64, is_vm86)`.
-///
-/// Returns `None` if the request is contradictory (`want_64 && is_vm86`) or
-/// impossible on a Legacy 32-bit non-PAE CPU (`Legacy && want_64`).
-/// Otherwise guarantees:
-/// - `target_mode` stays Legacy iff `current` is Legacy (`CR4.PAE` never changes).
-/// - `to_64` equals `target_mode == Compat` (`EFER.LMA` matches exit frame width).
-/// - `want_64` implies `target_mode == Compat`; `is_vm86` implies `target_mode != Compat`.
-pub(crate) fn decide_mode_toggle_core(
-    current: CoreCpuMode,
-    want_64: bool,
-    is_vm86: bool,
-) -> Option<ModeToggleDecision> {
-    if want_64 && is_vm86 {
-        return None;
-    }
-    match current {
-        CoreCpuMode::Legacy => {
-            if want_64 {
-                None
-            } else {
-                Some(ModeToggleDecision {
-                    need_toggle: false,
-                    target_mode: CoreCpuMode::Legacy,
-                    to_64: false,
-                })
-            }
-        }
-        CoreCpuMode::Pae => {
-            if want_64 {
-                Some(ModeToggleDecision {
-                    need_toggle: true,
-                    target_mode: CoreCpuMode::Compat,
-                    to_64: true,
-                })
-            } else {
-                Some(ModeToggleDecision {
-                    need_toggle: false,
-                    target_mode: CoreCpuMode::Pae,
-                    to_64: false,
-                })
-            }
-        }
-        CoreCpuMode::Compat => {
-            if is_vm86 {
-                Some(ModeToggleDecision {
-                    need_toggle: true,
-                    target_mode: CoreCpuMode::Pae,
-                    to_64: false,
-                })
-            } else {
-                Some(ModeToggleDecision {
-                    need_toggle: false,
-                    target_mode: CoreCpuMode::Compat,
-                    to_64: true,
-                })
-            }
-        }
+        let (levels, epp) = match self.mode {
+            CoreCpuMode::Legacy => (2, 1024),
+            CoreCpuMode::Pae => (3, 512),
+            CoreCpuMode::Compat => (4, 512),
+        };
+        root_base_for_mode(levels, epp)
     }
 }
 
@@ -814,55 +609,30 @@ pub(crate) fn sync_and_load_cr3<E: Entry, H: Hardware<Slot = E>>(
     ok
 }
 
-/// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `cpu.hw_pdpt`
-/// through the recursive window (no-op in Legacy mode).
+/// Sync PAE/Compat `USER` bits on virtual `ROOT[0..3]` and sanitize `cpu.hw_pdpt`.
 pub(crate) fn sync_pae_hw_pdpt_core<E: Entry>(
     ctx: &mut Core<impl crate::hardware::Hardware<Slot = E>>,
     phys_bits: u32,
 ) -> bool {
-    if !E::is_pae() { return true; }
+    if !E::is_pae() || ctx.state.paging.mode == CoreCpuMode::Legacy { return true; }
     let root = ctx.state.paging.root_base();
-    let mut ok = true;
-    match ctx.state.paging.mode {
-        CoreCpuMode::Legacy => {}
-        CoreCpuMode::Pae => {
-            let mut i: usize = 0;
-            while i < 3 && root + i < NUM_ENTRIES {
-                if crate::live_paging::load_entry(&ctx.hw, root + i).present() {
-                    let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, root + i).raw() & !flags::USER);
-                    let _ = crate::live_paging::swap_entry(&mut ctx.hw, root + i, entry);
-                }
-                i += 1;
-            }
-            let mut j: usize = 0;
-            while ok && j < 4 && root + j < NUM_ENTRIES {
-                match encode_pae_pdpte(crate::live_paging::load_entry(&ctx.hw, root + j).raw(), phys_bits) {
-                    Some(v) => ctx.state.paging.hw_pdpt.0[j] = v,
-                    None => ok = false,
-                }
-                j += 1;
-            }
-        }
-        CoreCpuMode::Compat => {
-            let mut i: usize = 0;
-            while i < 3 && root + i < NUM_ENTRIES {
-                if crate::live_paging::load_entry(&ctx.hw, root + i).present() {
-                    let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, root + i).raw() | flags::USER);
-                    let _ = crate::live_paging::swap_entry(&mut ctx.hw, root + i, entry);
-                }
-                i += 1;
-            }
-            let mut j: usize = 0;
-            while ok && j < 4 && root + j < NUM_ENTRIES {
-                match encode_pae_pdpte(crate::live_paging::load_entry(&ctx.hw, root + j).raw(), phys_bits) {
-                    Some(v) => ctx.state.paging.hw_pdpt.0[j] = v,
-                    None => ok = false,
-                }
-                j += 1;
-            }
+    let set_user = ctx.state.paging.mode == CoreCpuMode::Compat;
+    for i in 0..3 {
+        if root + i >= NUM_ENTRIES { break; }
+        let e = crate::live_paging::load_entry(&ctx.hw, root + i);
+        if e.present() {
+            let raw = if set_user { e.raw() | flags::USER } else { e.raw() & !flags::USER };
+            let _ = crate::live_paging::swap_entry(&mut ctx.hw, root + i, E::from_raw(raw));
         }
     }
-    ok
+    for j in 0..4 {
+        if root + j >= NUM_ENTRIES { break; }
+        let Some(v) = encode_pae_pdpte(crate::live_paging::load_entry(&ctx.hw, root + j).raw(), phys_bits) else {
+            return false;
+        };
+        ctx.state.paging.hw_pdpt.0[j] = v;
+    }
+    true
 }
 
 // ============================================================================
@@ -1013,46 +783,23 @@ fn replace_mapping_low<E: Entry, H: Hardware<Slot = E>>(
     }
 }
 
-fn free_pt_core<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    pt_idx: usize,
-) {
-    let cur = crate::live_paging::load_entry(&ctx.hw, pt_idx);
+fn free_table<E: Entry, H: Hardware<Slot = E>>(ctx: &mut Core<H>, idx: usize, level: u32) {
+    let cur = crate::live_paging::load_entry(&ctx.hw, idx);
     if !cur.present() { return; }
-    let phys = cur.page();
-    if ctx.hw.references(phys) == 1 {
+    if ctx.hw.references(cur.page()) == 1 {
         if !cur.hw_writable() {
-            let _ = write_entry(&mut ctx.hw, pt_idx, cur.with_hw_writable_entry());
+            let _ = write_entry(&mut ctx.hw, idx, cur.with_hw_writable_entry());
             reload_cr3(&mut ctx.hw);
         }
         let epp = E::epp();
-        let child_base = (pt_idx - PAGE_TABLE_BASE_IDX) * epp;
-        free_leaf_table(ctx, child_base, epp);
-    }
-    replace_mapping_low(ctx, pt_idx, E::default());
-}
-
-fn free_pd_core<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    pd_idx: usize,
-) {
-    let cur = crate::live_paging::load_entry(&ctx.hw, pd_idx);
-    if !cur.present() { return; }
-    let phys = cur.page();
-    if ctx.hw.references(phys) == 1 {
-        if !cur.hw_writable() {
-            let _ = write_entry(&mut ctx.hw, pd_idx, cur.with_hw_writable_entry());
-            reload_cr3(&mut ctx.hw);
-        }
-        let epp = E::epp();
-        let child_base = (pd_idx - PAGE_TABLE_BASE_IDX) * epp;
-        let mut j: usize = 0;
-        while j < epp {
-            free_pt_core(ctx, child_base + j);
-            j += 1;
+        let child_base = (idx - PAGE_TABLE_BASE_IDX) * epp;
+        if level == 0 {
+            free_leaf_table(ctx, child_base, epp);
+        } else {
+            for j in 0..epp { free_table(ctx, child_base + j, level - 1); }
         }
     }
-    replace_mapping_low(ctx, pd_idx, E::default());
+    replace_mapping_low(ctx, idx, E::default());
 }
 
 /// Swap saved user root entries (`PD[0..768]` or `PDPT[0..3]`) with the live
@@ -1060,67 +807,48 @@ fn free_pd_core<E: Entry, H: Hardware<Slot = E>>(
 pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], hw: &mut impl crate::hardware::Hardware<Slot = E>) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
-    let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
-    let mut i: usize = 0;
-    while i < user_count && i < saved.len() && root + i < NUM_ENTRIES {
-        let tmp = saved[i];
-        saved[i] = crate::live_paging::swap_entry(hw, root + i, tmp);
-        i += 1;
+    let user_count = (recursive_idx_for_mode(levels, E::epp()) - root).min(saved.len());
+    for (i, slot) in saved[..user_count].iter_mut().enumerate() {
+        if root + i >= NUM_ENTRIES { break; }
+        *slot = crate::live_paging::swap_entry(hw, root + i, *slot);
     }
 }
 
 /// Generic teardown of all low 3 GiB user mappings.
-pub(crate) fn free_user_core<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-) {
+pub(crate) fn free_user_core<E: Entry, H: Hardware<Slot = E>>(ctx: &mut Core<H>) {
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = recursive_idx_for_mode(levels, E::epp()) - root;
-    let mut i: usize = 0;
-    while i < user_count {
-        if E::is_pae() {
-            free_pd_core(ctx, root + i);
-        } else {
-            free_pt_core(ctx, root + i);
-        }
-        i += 1;
+    let depth = if E::is_pae() { 1 } else { 0 };
+    for i in 0..user_count {
+        free_table(ctx, root + i, depth);
     }
     reload_cr3(&mut ctx.hw);
 }
 
-// ============================================================================
-// Kernel W^X Hardening & Privileged Entry Construction
-// ============================================================================
-
 /// Generic W^X kernel section hardening through the live window.
 pub fn harden_kernel<E: Entry, H: Hardware<Slot = E>>(
     ctx: &mut Core<H>,
-    text_start_page: usize,
-    text_end_page: usize,
-    rodata_end_page: usize,
-    data_start_page: usize,
-    data_end_page: usize,
+    text_start: usize,
+    text_end: usize,
+    rodata_end: usize,
+    data_start: usize,
+    data_end: usize,
 ) {
-    let mut i = text_start_page;
-    while i < text_end_page && i < NUM_ENTRIES {
-        let entry = E::from_raw((crate::live_paging::load_entry(&ctx.hw, i).raw() & !flags::READ_WRITE) | flags::SOFT_RO);
-        let _ = crate::live_paging::swap_entry(&mut ctx.hw, i, entry);
-        i += 1;
-    }
     let nx = E::is_pae() && ctx.state.paging.nx_enabled;
-    let mut j = text_end_page;
-    while j < rodata_end_page && j < NUM_ENTRIES {
+    for i in text_start..text_end.min(NUM_ENTRIES) {
+        let raw = (crate::live_paging::load_entry(&ctx.hw, i).raw() & !flags::READ_WRITE) | flags::SOFT_RO;
+        let _ = crate::live_paging::swap_entry(&mut ctx.hw, i, E::from_raw(raw));
+    }
+    for j in text_end..rodata_end.min(NUM_ENTRIES) {
         let mut raw = (crate::live_paging::load_entry(&ctx.hw, j).raw() & !flags::READ_WRITE) | flags::SOFT_RO;
         if nx { raw |= flags::NO_EXECUTE; }
         let _ = crate::live_paging::swap_entry(&mut ctx.hw, j, E::from_raw(raw));
-        j += 1;
     }
     if nx {
-        let mut k = data_start_page;
-        while k < data_end_page && k < NUM_ENTRIES {
-            let entry = E::from_raw(crate::live_paging::load_entry(&ctx.hw, k).raw() | flags::NO_EXECUTE);
-            let _ = crate::live_paging::swap_entry(&mut ctx.hw, k, entry);
-            k += 1;
+        for k in data_start..data_end.min(NUM_ENTRIES) {
+            let raw = crate::live_paging::load_entry(&ctx.hw, k).raw() | flags::NO_EXECUTE;
+            let _ = crate::live_paging::swap_entry(&mut ctx.hw, k, E::from_raw(raw));
         }
     }
     reload_cr3(&mut ctx.hw);
@@ -1256,41 +984,12 @@ pub(crate) fn kernel_page_resident<E: Entry>(hw: &impl crate::hardware::Hardware
 
 /// Unmap `[start, start + count)` from the kernel image.
 pub(crate) fn unmap_kernel_image<E: Entry, H: Hardware<Slot = E>>(hw: &mut H, start: usize, count: usize) -> bool {
-    let mut ok = true;
-    let mut i: usize = 0;
-    while i < count && ok {
-        let vpage = start + i;
-        if let Some(w) = kernel_leaf::<E>(vpage, 0) {
-            let _ = write_entry(hw, w.index(), w.entry());
-            hw.invlpg(vpage * PAGE_SIZE);
-        } else {
-            ok = false;
-        }
-        i += 1;
+    for vpage in start..start + count {
+        let Some(w) = kernel_leaf::<E>(vpage, 0) else { return false; };
+        let _ = write_entry(hw, w.index(), w.entry());
+        hw.invlpg(vpage * PAGE_SIZE);
     }
-    ok
-}
-
-/// Release present heap pages in `[start, start + count)`.
-pub(crate) fn release_heap_pages<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    start: usize,
-    count: usize,
-) -> bool {
-    let mut changed = false;
-    let mut i: usize = 0;
-    while i < count {
-        let idx = start + i;
-        if is_present(&mut ctx.hw, idx) {
-            if let Some(w) = kernel_leaf::<E>(idx, 0) {
-                replace_kernel(ctx, w);
-                ctx.hw.invlpg(idx * PAGE_SIZE);
-                changed = true;
-            }
-        }
-        i += 1;
-    }
-    changed
+    true
 }
 
 /// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present.
@@ -1300,31 +999,19 @@ pub(crate) fn prepare_kernel_mapping<E: Entry, H: Hardware<Slot = E>>(
     count: usize,
     table: u64,
 ) -> Option<bool> {
-    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
-        return None;
-    }
-    let mut ok = true;
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start { return None; }
     let mut changed = false;
-    let mut i: usize = 0;
-    while i < count && ok {
-        let vpage = vpage_start + i;
+    for vpage in vpage_start..vpage_start + count {
         let parent = parent_index_for_epp(vpage, E::epp());
-        if parent >= NUM_ENTRIES {
-            ok = false;
-        } else if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
-            if changed {
-                ok = false;
-            } else if let Some(w) = kernel_table::<E>(vpage, table) {
-                zero_phys_page_low(&mut ctx.hw, table);
-                let _ = write_entry(&mut ctx.hw, w.index(), w.entry());
-                changed = true;
-            } else {
-                ok = false;
-            }
+        if parent >= NUM_ENTRIES { return None; }
+        if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
+            if changed { return None; }
+            let w = kernel_table::<E>(vpage, table)?;
+            zero_phys_page_low(&mut ctx.hw, table);
+            let _ = write_entry(&mut ctx.hw, w.index(), w.entry());
+            changed = true;
         }
-        i += 1;
     }
-    if !ok { return None; }
     if changed { flush_tlb_for(ctx); }
     Some(changed)
 }
@@ -1337,38 +1024,21 @@ pub(crate) fn map_kernel_foreign_range<E: Entry, H: Hardware<Slot = E>>(
     ppage_start: u64,
     count: usize,
 ) -> bool {
-    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start {
-        return false;
-    }
-    let count64 = count as u64;
+    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start { return false; }
     let limit = E::frame_limit();
-    if ppage_start > limit || count64 > limit - ppage_start {
-        return false;
-    }
-    let nx_bit = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
-    let mut ok = true;
-    let mut i: usize = 0;
-    while i < count && ok {
+    if ppage_start > limit || count as u64 > limit - ppage_start { return false; }
+    let nx = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    for i in 0..count {
         let vpage = vpage_start + i;
-        let parent = parent_index_for_epp(vpage, E::epp());
-        if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
-            ok = false;
-        } else {
-            let raw = ((ppage_start + i as u64) << 12)
-                | flags::PRESENT
-                | flags::READ_WRITE
-                | flags::FOREIGN
-                | nx_bit;
-            if let Some(w) = kernel_leaf::<E>(vpage, raw) {
-                replace_kernel(ctx, w);
-            } else {
-                ok = false;
-            }
+        if !crate::live_paging::load_entry(&ctx.hw, parent_index_for_epp(vpage, E::epp())).present() {
+            return false;
         }
-        i += 1;
+        let raw = ((ppage_start + i as u64) << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx;
+        let Some(w) = kernel_leaf::<E>(vpage, raw) else { return false; };
+        replace_kernel(ctx, w);
     }
-    if ok { flush_tlb_for(ctx); }
-    ok
+    flush_tlb_for(ctx);
+    true
 }
 
 /// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table`.
@@ -1381,15 +1051,14 @@ pub(crate) fn map_heap_page<E: Entry, H: Hardware<Slot = E>>(
     let parent = parent_index_for_epp(vpage, E::epp());
     let consumed = !crate::live_paging::load_entry(&ctx.hw, parent).present();
     if consumed {
-        let Some(tw) = kernel_table::<E>(vpage, table) else { return None; };
+        let tw = kernel_table::<E>(vpage, table)?;
         zero_phys_page_low(&mut ctx.hw, table);
         let _ = write_entry(&mut ctx.hw, tw.index(), tw.entry());
         flush_tlb_for(ctx);
     }
     if crate::live_paging::load_entry(&ctx.hw, vpage).present() { return None; }
-    let nx_bit = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
-    let raw = (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx_bit;
-    let Some(lw) = kernel_leaf::<E>(vpage, raw) else { return None; };
+    let nx = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    let lw = kernel_leaf::<E>(vpage, (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx)?;
     zero_phys_page_low(&mut ctx.hw, frame);
     let _ = write_entry(&mut ctx.hw, lw.index(), lw.entry());
     ctx.hw.invlpg(vpage * PAGE_SIZE);
@@ -1404,17 +1073,11 @@ pub(crate) fn map_kernel_physical<E: Entry, H: Hardware<Slot = E>>(
     ppage: u64,
     mode: arch_abi::KernelMapMode,
 ) -> bool {
-    let mut ok = true;
-    let mut i: usize = 0;
-    while i < count && ok {
+    for i in 0..count {
         let incoming = build_kernel_entry::<E>(ppage + i as u64, mode);
-        if let Some(w) = kernel_leaf::<E>(vpage + i, incoming.raw()) {
-            replace_kernel(ctx, w);
-        } else {
-            ok = false;
-        }
-        i += 1;
+        let Some(w) = kernel_leaf::<E>(vpage + i, incoming.raw()) else { return false; };
+        replace_kernel(ctx, w);
     }
-    if ok && count != 0 { flush_tlb_for(ctx); }
-    ok
+    if count != 0 { flush_tlb_for(ctx); }
+    true
 }

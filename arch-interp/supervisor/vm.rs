@@ -116,7 +116,9 @@ fn ring1_loop() -> ! {
         if message.operation == op::EXECUTE {
             // No physical device passthrough in this VM; all guest ports trap.
             descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
-            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs);
+            let mut fx = arch_x86::x86::FxState(message.fx);
+            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs, &mut fx);
+            message.fx = fx.0;
             message.result = [event as u64, extra, 0];
             continue;
         }
@@ -229,12 +231,6 @@ fn operation(message: &mut Exchange) {
                 trap(arch_call::SET_TLS_ENTRY as u32, a[0] as u32, a[1] as u32, a[2] as u32, a[3] as u32)
             };
             message.result[0] = eax as u64;
-        }
-        op::FX_SWITCH => {
-            let mut fx = arch_x86::x86::FxState::zeroed();
-            fx.0.copy_from_slice(&message.data[..512]);
-            call(arch_call::SWITCH_FX, &mut fx);
-            message.data[..512].copy_from_slice(&fx.0);
         }
         _ => panic!("unknown VM arch call {}", message.operation),
     }

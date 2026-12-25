@@ -95,3 +95,19 @@ impl CoreState {
         }
     }
 }
+
+pub fn supply_pages_in<H: crate::hardware::Hardware<Slot = E>, E: crate::live_paging::Entry>(
+    ctx: &mut Core<H>,
+    mut pages: PageInput,
+) -> (usize, PageInput) {
+    let needed = ctx.state.supply.supply(&mut pages, &mut ctx.hw);
+    (needed, pages)
+}
+
+/// Physical page-number ceiling imposed by the active x86 paging mode/CPU.
+pub fn physical_page_limit_for<H: crate::hardware::Hardware>(ctx: &Core<H>) -> u64 {
+    if ctx.state.paging.mode == crate::live_paging::CpuMode::Legacy {
+        return (1u64 << 32) / crate::live_paging::PAGE_SIZE as u64;
+    }
+    (1u64 << ctx.hw.machine().caps.physical_address_bits()) / crate::live_paging::PAGE_SIZE as u64
+}

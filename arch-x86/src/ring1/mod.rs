@@ -3,7 +3,6 @@
 
 #[allow(unsafe_code)]
 pub mod calls;
-pub mod memory;
 
 use crate::glue::paging::PAGE_SIZE;
 use crate::glue::traps::{IRQ_CONTROLLER, PENDING_IRQS};

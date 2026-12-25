@@ -19,7 +19,6 @@ macro_rules! core {
 
 pub mod descriptors;
 pub(crate) mod entry;
-pub mod exec_profile;
 pub(crate) mod mem;
 pub mod memory;
 pub mod paging;
@@ -112,5 +111,43 @@ pub unsafe fn set_core_id(core_id: u32) {
 pub(crate) static SCRATCH: core::cell::UnsafeCell<paging::RawPage> =
     core::cell::UnsafeCell::new(paging::RawPage([0; paging::PAGE_SIZE]));
 
-mod platform;
+pub mod exec_profile {
+    use crate::exec_profile::ProfileCounters;
+    use arch_abi::ExecutionProfile;
+    use core::cell::UnsafeCell;
+
+    #[thread_local]
+    static PROFILE: UnsafeCell<ProfileCounters> = UnsafeCell::new(ProfileCounters::new());
+
+    #[inline]
+    pub(crate) fn with_profile<R>(f: impl FnOnce(&mut ProfileCounters) -> R) -> R {
+        unsafe { f(&mut *PROFILE.get()) }
+    }
+
+    pub fn snapshot() -> ExecutionProfile {
+        with_profile(|p| p.snapshot())
+    }
+}
+
+impl<T: crate::paging::Entry> arch_ring0::FrameRefs for Cpu<T> {
+    fn references(&self, frame: u64) -> u32 {
+        self::memory::frame_refs().references(frame)
+    }
+    fn retain(&mut self, frame: u64) -> bool {
+        self::memory::frame_refs().retain(frame)
+    }
+    fn release_unless_unique(&mut self, frame: u64) -> bool {
+        self::memory::frame_refs().release_unless_unique(frame)
+    }
+}
+
+impl<T: crate::paging::Entry> arch_ring0::SupplyMemOps for Cpu<T> {
+    fn read_link(&mut self, page: u64) -> u64 {
+        crate::live_paging::read_link(self, page)
+    }
+    fn write_link(&mut self, page: u64, next: u64) {
+        crate::live_paging::write_link(self, page, next)
+    }
+}
+
 pub(crate) type Native = Cpu;

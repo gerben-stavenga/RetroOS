@@ -36,7 +36,7 @@ use crate::call::Request;
 /// call stub may reach this decoder.
 pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
     call: crate::call::KernelCall,
-) -> Request<'a, E, x86::FxState> {
+) -> Request<'a, E> {
     use arch_call::*;
     let ptr = call.rdx as u32 as *mut u8;
     // The trusted Ring-1 stubs supply aligned, resident storage of the
@@ -51,7 +51,6 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
             RESOLVE_USER_PAGE => Request::Resolve(&mut *ptr.cast()),
             SUPPLY_PAGES => Request::Supply(&mut *ptr.cast()),
             ACTIVATE => Request::Activate(E::saved(&mut *ptr.cast())),
-            SWITCH_FX => Request::SwitchFx(&mut *ptr.cast()),
             FRAME_OPERATION => Request::Frame(&mut *ptr.cast()),
             FORK => {
                 // Output can be uninitialized. Zero in place to avoid a 3 KiB ISR temporary.

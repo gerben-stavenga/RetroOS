@@ -230,15 +230,6 @@ pub fn handle_low_pf<H: Hardware<Slot = E>, E: Entry>(
     crate::pf::handle_low_pf_guarded(ctx, index, error, legacy, zero_page)
 }
 
-pub fn cow_entry<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    idx: usize,
-) {
-    let _paging = ctx.hw.lock();
-    debug_assert!(idx < ctx.state.paging.recursive_idx());
-    crate::paging::cow_entry_core(ctx, idx);
-}
-
 pub fn free_user_pages<H: Hardware<Slot = E>, E: Entry>(
     ctx: &mut Core<H>,
 ) {
@@ -302,19 +293,6 @@ pub fn map_heap_page<H: Hardware<Slot = E>, E: Entry>(
     refresh_kernel_mappings_for(ctx);
     crate::paging::map_heap_page(ctx, address / PAGE_SIZE, frame, table)
     .expect("heap page already mapped or outside kernel half")
-}
-
-pub fn release_heap_pages<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    addr: usize,
-    bytes: usize,
-) {
-    let _mapping = ctx.hw.lock();
-    assert!(addr >= H::heap_base() && addr.checked_add(bytes).is_some_and(|end| end <= ctx.hw.machine().heap_end));
-    assert!(addr.is_multiple_of(PAGE_SIZE) && bytes.is_multiple_of(PAGE_SIZE));
-    if crate::paging::release_heap_pages(ctx, addr / PAGE_SIZE, bytes / PAGE_SIZE) {
-        ctx.hw.publish_generation();
-    }
 }
 
 pub fn map_kernel_physical<H: Hardware<Slot = E>, E: Entry>(

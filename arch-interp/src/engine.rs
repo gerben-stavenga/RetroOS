@@ -14,7 +14,13 @@
 
 #[cfg(feature = "tcg")]
 mod imp {
-    pub use crate::cpu::{execute, fx_switch, invalidate_code_range};
+    pub use crate::cpu::invalidate_code_range;
+    pub fn execute(fx: &mut crate::machine::FxState, max_time: core::time::Duration) -> arch_abi::KernelEvent {
+        crate::cpu::fx_switch(fx);
+        let ev = crate::cpu::execute(max_time);
+        crate::cpu::fx_switch(fx);
+        ev
+    }
     /// Flush all cached translations (context switch / space teardown).
     pub fn flush() {
         crate::cpu::flush_uc()
@@ -28,9 +34,8 @@ mod imp {
 
 #[cfg(feature = "kvm")]
 mod imp {
-    pub use crate::kvm::fx_switch;
-    pub fn execute(max_time: core::time::Duration) -> arch_abi::KernelEvent {
-        crate::kvm::execute(max_time)
+    pub fn execute(fx: &mut crate::machine::FxState, max_time: core::time::Duration) -> arch_abi::KernelEvent {
+        crate::kvm::execute(fx, max_time)
     }
 }
 

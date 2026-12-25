@@ -28,14 +28,24 @@ fn kvm_available() -> bool {
 }
 
 /// Run until a non-Irq event, allowing unrelated wakeups to interleave.
-fn run_to_event() -> KernelEvent {
+fn run_to_event_fx(fx: &mut crate::machine::FxState) -> KernelEvent {
     for _ in 0..10_000 {
-        match execute(core::time::Duration::from_millis(100)) {
+        match execute(fx, core::time::Duration::from_millis(100)) {
             KernelEvent::Irq => continue,
             ev => return ev,
         }
     }
     panic!("guest made no progress (10k Irq slices)");
+}
+
+fn exec(max_time: core::time::Duration) -> KernelEvent {
+    let mut fx = crate::machine::clean_fx_template();
+    execute(&mut fx, max_time)
+}
+
+fn run_to_event() -> KernelEvent {
+    let mut fx = crate::machine::clean_fx_template();
+    run_to_event_fx(&mut fx)
 }
 
 fn set_regs(regs: Regs) {
@@ -128,7 +138,7 @@ fn kvm_engine_proofs() {
 
     let mut wakes = 0;
     loop {
-        assert!(matches!(execute(core::time::Duration::from_nanos(end.saturating_sub(mem.now()))), KernelEvent::Irq));
+        assert!(matches!(exec(core::time::Duration::from_nanos(end.saturating_sub(mem.now()))), KernelEvent::Irq));
         wakes += 1;
         if mem.now() >= end { break; }
         assert!(wakes < 3, "an unrequested periodic heartbeat is still running");
@@ -143,7 +153,7 @@ fn kvm_engine_proofs() {
     let mut resumed = r;
     resumed.set_ip32(0x7E10);
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
+    assert!(matches!(exec(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     let mut count = 0;
     drain_input(&mut |event, _| {
         assert!(matches!(event, lib::Irq::Key(k) if k == lib::KeyEvent::press(0x2e)));
@@ -157,10 +167,10 @@ fn kvm_engine_proofs() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         crate::machine::post_irq(lib::Irq::Key(lib::KeyEvent::release(0x2e)));
     });
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Irq));
+    assert!(matches!(exec(core::time::Duration::from_millis(100)), KernelEvent::Irq));
     poster.join().unwrap();
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
+    assert!(matches!(exec(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     drain_input(&mut |event, _| assert!(matches!(event, lib::Irq::Key(k) if k == lib::KeyEvent::release(0x2e))));
     // Input must wake an idle CPU even with the timer completely disarmed.
     let poster = std::thread::spawn(|| {
@@ -177,22 +187,22 @@ fn kvm_engine_proofs() {
     // the next execute. A shorter budget must replace it; a signal delivered
     // while the host is running must invalidate it before another guest entry.
     set_regs(spinning);
-    assert!(matches!(execute(core::time::Duration::from_millis(1)), KernelEvent::Irq));
+    assert!(matches!(exec(core::time::Duration::from_millis(1)), KernelEvent::Irq));
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_secs(2)), KernelEvent::Exception(13)));
+    assert!(matches!(exec(core::time::Duration::from_secs(2)), KernelEvent::Exception(13)));
     let armed = setup::alarm_deadline().expect("software interrupt cancelled the alarm");
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_secs(3)), KernelEvent::Exception(13)));
+    assert!(matches!(exec(core::time::Duration::from_secs(3)), KernelEvent::Exception(13)));
     assert_eq!(setup::alarm_deadline(), Some(armed), "execute replaced an earlier alarm");
     set_regs(resumed);
-    assert!(matches!(execute(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
+    assert!(matches!(exec(core::time::Duration::from_millis(100)), KernelEvent::Exception(13)));
     assert!(setup::alarm_deadline().is_some_and(|deadline| deadline < armed),
         "shorter execute budget did not bring the deadline forward");
     std::thread::sleep(std::time::Duration::from_millis(150));
     assert_eq!(setup::alarm_deadline(), None, "host-side expiration retained a stale alarm");
     set_regs(spinning);
     let started = mem.now();
-    assert!(matches!(execute(core::time::Duration::from_millis(1)), KernelEvent::Irq));
+    assert!(matches!(exec(core::time::Duration::from_millis(1)), KernelEvent::Irq));
     assert!(mem.now() - started < 200_000_000, "expired alarm prevented rearming");
 
     // A VM86 POPF with reserved bit 15 set must behave like a hardware
@@ -397,40 +407,38 @@ fn kvm_engine_proofs() {
     assert_eq!(g.rax as u8, 0x5A, "the MOV before the OUT retired");
     assert_eq!(g.ip32(), code + 2, "IP stays on the OUT");
 
-    // ── FPU switch: fx_switch swaps the vcpu's live x87/SSE state with a
-    // thread save area (metal's switch_fx semantics). Thread A parks a
-    // marker in XMM0; a switch to a clean thread B clobbers XMM0; switching
-    // back must restore A's marker — through the XSAVE round-trip.
+    // ── FPU switch: EXECUTE swaps the vcpu's live x87/SSE state with the
+    // caller's per-thread save area on entry and exit. Thread A parks a
+    // marker in XMM0; running a clean thread B clobbers XMM0; resuming A
+    // must restore A's marker — through the FXSAVE/FXRSTOR round-trip.
     // A: mov eax, 0x11223344; movd xmm0, eax; int 0x80
     mem.copy_to(code as u64, &[0xB8, 0x44, 0x33, 0x22, 0x11, 0x66, 0x0F, 0x6E, 0xC0, 0xCC], crate::test_memory::input(5));
+    let mut fx_a = crate::machine::clean_fx_template();
     let mut r = Regs::empty();
     r.init_user_process(code, stack);
     set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
+    assert!(matches!(run_to_event_fx(&mut fx_a), KernelEvent::Syscall));
+    assert_eq!(
+        u32::from_le_bytes(fx_a.0[160..164].try_into().unwrap()),
+        0x1122_3344,
+        "outgoing thread's XMM0 captured into its save area"
+    );
     // Address-space activation must not exchange FPU or register state.
-    // The XMM0 assertion below observes the marker across this round-trip.
     let before_activation = regs();
     let previous = mem.activate(AddressSpace::default());
     let mut empty = mem.activate(previous);
     mem.destroy_space(&mut empty);
     assert_eq!(regs().frame.rip, before_activation.frame.rip);
     assert_eq!(regs().rax, before_activation.rax);
-    let mut slot = crate::machine::clean_fx_template();
-    fx_switch(&mut slot); // A out (slot = A's state), clean B in
-    assert_eq!(
-        u32::from_le_bytes(slot.0[160..164].try_into().unwrap()),
-        0x1122_3344,
-        "outgoing thread's XMM0 captured into its save area"
-    );
     // B: mov eax, 0xDEADBEEF; movd xmm0, eax; int 0x80
     mem.copy_to(code as u64, &[0xB8, 0xEF, 0xBE, 0xAD, 0xDE, 0x66, 0x0F, 0x6E, 0xC0, 0xCC], crate::test_memory::input(5));
+    let mut fx_b = crate::machine::clean_fx_template();
     let mut r = Regs::empty();
     r.init_user_process(code, stack);
     set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
-    fx_switch(&mut slot); // B out, A back in
+    assert!(matches!(run_to_event_fx(&mut fx_b), KernelEvent::Syscall));
     assert_eq!(
-        u32::from_le_bytes(slot.0[160..164].try_into().unwrap()),
+        u32::from_le_bytes(fx_b.0[160..164].try_into().unwrap()),
         0xDEAD_BEEF,
         "thread B's XMM0 captured on the way out"
     );
@@ -439,7 +447,7 @@ fn kvm_engine_proofs() {
     let mut r = Regs::empty();
     r.init_user_process(code, stack);
     set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::Syscall));
+    assert!(matches!(run_to_event_fx(&mut fx_a), KernelEvent::Syscall));
     assert_eq!(
         regs().rax as u32,
         0x1122_3344,
@@ -545,7 +553,7 @@ fn kvm_engine_proofs() {
     syscall.frame.rip = entries[0] as u64 + 5;
     syscall.rax = 24;
     set_regs(syscall);
-    let early = execute(core::time::Duration::from_nanos(1));
+    let early = exec(core::time::Duration::from_nanos(1));
     assert!(matches!(early, KernelEvent::Syscall | KernelEvent::Irq));
     assert_eq!(regs().code_seg(), arch_abi::USER_CS64);
     assert!(matches!(regs().frame.rip, ip if ip == entries[0] as u64 + 5 || ip == entries[0] as u64 + 7));
@@ -560,7 +568,7 @@ fn kvm_engine_proofs() {
     while (syscalls <= 100 || alarms <= 10) && std::time::Instant::now() < deadline {
         let budget = if slices % 4 == 0 { 5_000 } else { 100 };
         slices += 1;
-        match execute(core::time::Duration::from_micros(budget)) {
+        match exec(core::time::Duration::from_micros(budget)) {
             KernelEvent::Irq => {
                 alarms += 1;
             },
@@ -667,7 +675,11 @@ fn espfix_resume(r: Regs, offset: u64, long: bool) {
         debug.arch.debugreg[0] = ip;
         debug.arch.debugreg[7] = 0x401;
         cpu.vcpu.set_guest_debug(&debug).unwrap();
-        unsafe { (*cpu.message).operation = op::EXECUTE; (*cpu.message).regs = r; }
+        unsafe {
+            (*cpu.message).operation = op::EXECUTE;
+            (*cpu.message).regs = r;
+            (*cpu.message).fx = crate::machine::clean_fx_template().0;
+        }
         loop {
             match cpu.vcpu.run().unwrap() {
                 kvm_ioctls::VcpuExit::Debug(_) => break,

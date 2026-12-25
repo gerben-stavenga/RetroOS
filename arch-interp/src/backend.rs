@@ -171,9 +171,7 @@ impl Core for Interp {
         };
         let live = unsafe { &mut *(&raw mut vcpu::REGS) };
         core::mem::swap(&mut live.regs, regs);
-        crate::engine::fx_switch(&mut guest_fx);
-        let ev = crate::engine::execute(max_time);
-        crate::engine::fx_switch(&mut guest_fx);
+        let ev = crate::engine::execute(&mut guest_fx, max_time);
         *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
         arch_ring0::fx_set_initialized(fx);
         core::mem::swap(&mut live.regs, regs);

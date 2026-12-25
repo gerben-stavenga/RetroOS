@@ -109,10 +109,6 @@ pub fn address_of<T>(table: &T) -> u32 {
 }
 
 /// Linear address of a kernel buffer handed to `X86::copy`.
-#[inline]
-pub fn slice_address(bytes: &[u8]) -> usize {
-    bytes.as_ptr() as usize
-}
 
 /// The glue the core runs on: the instructions of [`X86`], plus the state
 /// that is not yet core data (shared kernel paging, frame refcounts, pending

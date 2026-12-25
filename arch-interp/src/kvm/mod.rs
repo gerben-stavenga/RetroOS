@@ -440,10 +440,6 @@ impl X86 for Interp {
         request(op::TLS, [index as u64, base as u64, limit as u64, pages as u64, 0, 0], |_| {}, |m| m.result[0] as i32)
     }
 }
-pub fn fx_switch(fx: &mut crate::machine::FxState) {
-    let incoming = fx.0;
-    request(op::FX_SWITCH, [0; 6], |m| m.data[..512].copy_from_slice(&incoming), |m| fx.0.copy_from_slice(&m.data[..512]));
-}
 
 pub(crate) mod paging {
     pub const PAGING_PAGES: usize = 1;

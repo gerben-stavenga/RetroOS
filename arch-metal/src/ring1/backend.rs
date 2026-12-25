@@ -173,9 +173,7 @@ impl Core for Metal {
         crate::descriptors::install_io_policy(io);
         crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
         crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
-        calls::arch_switch_fx(&mut guest_fx);
-        let (event, irq_vec) = calls::do_arch_execute_raw(regs);
-        calls::arch_switch_fx(&mut guest_fx);
+        let (event, irq_vec) = calls::do_arch_execute_raw(regs, &mut guest_fx);
         *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
         arch_ring0::fx_set_initialized(fx);
         crate::exec_profile::time(ExecutionProfileStage::BridgeOut);

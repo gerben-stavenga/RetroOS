@@ -33,7 +33,6 @@ pub mod op {
     pub const DESTROY: u64 = 12;
     pub const LOAD_LDT: u64 = 17;
     pub const TLS: u64 = 18;
-    pub const FX_SWITCH: u64 = 21;
 }
 
 /// Physical roots of the active user space. Frame numbers, never host pointers.
@@ -60,6 +59,7 @@ pub struct Exchange {
     pub reserve_address: u64,
     pub tables_changed: u64,
     pub regs: Regs,
+    pub fx: [u8; 512],
     pub pages: [u64; SUPPLY_CAPACITY],
     pub page_count: u64,
     pub root: [u32; 768],
@@ -73,7 +73,7 @@ impl Default for Exchange {
 impl Exchange {
     pub const fn new() -> Self {
         Self { operation: 0, args: [0; 6], result: [0; 3], supply_returned: 0, memory: UserMemory::EMPTY, reserve_address: 0, tables_changed: 0, regs: Regs::empty(),
-            pages: [0; SUPPLY_CAPACITY], page_count: 0, root: [0; 768],
+            fx: [0; 512], pages: [0; SUPPLY_CAPACITY], page_count: 0, root: [0; 768],
             entries: [PageEntry::Absent; MAPPINGS], data: [0; DATA_SIZE] }
     }
     /// # Safety

@@ -51,7 +51,7 @@ pub(super) fn until_return(cpu: &mut KvmCpu, executing: bool) {
     }
 }
 
-pub fn execute(max_time: core::time::Duration) -> KernelEvent {
+pub fn execute(fx: &mut crate::machine::FxState, max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
     crate::screendump::maybe_dump();
     crate::screendump::maybe_render_live();
@@ -61,6 +61,7 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
         unsafe {
             (*cpu.message).operation = vm::op::EXECUTE;
             (*cpu.message).regs = crate::vcpu::REGS.regs;
+            (*cpu.message).fx = fx.0;
         }
         let now = crate::machine::now();
         let deadline = now.saturating_add(max_time.as_nanos().min(u64::MAX as u128) as u64);
@@ -74,6 +75,7 @@ pub fn execute(max_time: core::time::Duration) -> KernelEvent {
         setup::CPU_TID.store(0, Ordering::Release);
         let message = unsafe { &*cpu.message };
         unsafe { crate::vcpu::REGS.regs = message.regs; }
+        fx.0 = message.fx;
         KernelEvent::decode(message.result[0] as u32, message.result[1])
     })
 }
