@@ -142,10 +142,13 @@ pub(crate) fn lapic_read(off: u32) -> u32 {
 }
 
 pub(crate) fn map_mmio_page(va: usize, phys: u64) {
-    crate::paging::map_kernel_page(
+    crate::paging::map_supervisor(
         va / crate::paging::PAGE_SIZE,
+        1,
         phys / crate::paging::PAGE_SIZE as u64,
         arch_abi::KernelMapMode::Uncached,
+        false,
+        None,
     );
 }
 

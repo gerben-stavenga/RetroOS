@@ -282,70 +282,21 @@ pub fn clear_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H) {
     hw.invlpg(alias_va);
 }
 
-pub fn map_heap_page<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    address: usize,
-    frame: u64,
-    table: u64,
-) -> bool {
-    assert!(address.is_multiple_of(PAGE_SIZE) && address >= H::heap_base() && address < ctx.hw.machine().heap_end);
-    let _guard = ctx.hw.lock();
-    refresh_kernel_mappings_for(ctx);
-    crate::paging::map_heap_page(ctx, address / PAGE_SIZE, frame, table)
-    .expect("heap page already mapped or outside kernel half")
-}
-
-pub fn map_kernel_physical<H: Hardware<Slot = E>, E: Entry>(
+pub fn map_supervisor<H: Hardware<Slot = E>, E: Entry>(
     ctx: &mut Core<H>,
     vpage: usize,
     count: usize,
     ppage: u64,
     mode: arch_abi::KernelMapMode,
-) {
-    let _paging = ctx.hw.lock();
-    assert!(vpage >= 0xc000_0000 / PAGE_SIZE);
-    assert!(
-        crate::paging::map_kernel_physical(ctx, vpage, count, ppage, mode),
-        "map_kernel_physical outside kernel half"
-    );
-}
-
-pub fn prepare_kernel_mapping_in<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    vpage_start: usize,
-    count: usize,
-    table: u64,
+    nx: bool,
+    table: Option<u64>,
 ) -> bool {
-    let _paging = ctx.hw.lock();
-    refresh_kernel_mappings_for(ctx);
-    crate::paging::prepare_kernel_mapping(ctx, vpage_start, count, table)
-    .expect("prepare_kernel_mapping out of range or needs >1 table")
-}
-
-pub fn map_kernel_foreign_range_in<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    vpage_start: usize,
-    ppage_start: u64,
-    count: usize,
-) -> bool {
-    let _paging = ctx.hw.lock();
-    crate::paging::map_kernel_foreign_range(ctx, vpage_start, ppage_start, count)
-}
-
-pub fn unmap_kernel_image_pages_for<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    vaddr: usize,
-    count: usize,
-) {
-    assert!(vaddr.is_multiple_of(PAGE_SIZE) && vaddr >= KERNEL_BASE);
-    let start = vaddr / PAGE_SIZE;
-    let end = start.checked_add(count).expect("kernel image page range overflow");
-    assert!(end <= H::heap_base() / PAGE_SIZE);
-    let _paging = ctx.hw.lock();
-    assert!(
-        crate::paging::unmap_kernel_image(&mut ctx.hw, start, count),
-        "kernel image unmap outside kernel half"
-    );
+    let _guard = ctx.hw.lock();
+    if table.is_some() {
+        refresh_kernel_mappings_for(ctx);
+    }
+    crate::paging::map_supervisor(ctx, vpage, count, ppage, mode, nx, table)
+        .expect("map_supervisor out of range or missing table")
 }
 
 pub fn kernel_page_resident_in<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, address: usize) -> bool {

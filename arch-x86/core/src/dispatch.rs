@@ -335,14 +335,16 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
                 return CallOutcome::Execute;
             }
             arch_call::CLEAN => paging::free_user_pages(ctx),
-            arch_call::UNMAP_KERNEL_IMAGE => paging::unmap_kernel_image_pages_for(ctx, regs.rdx as usize, regs.rcx as usize),
             arch_call::LOAD_LDT => crate::segments::load_ldt(ctx, regs.rdx as u32, regs.rcx as u32),
             arch_call::MAP_KERNEL_PHYSICAL => {
                 let (vpage, count) = (regs.rdx as usize, regs.rcx as usize);
                 let ppage = u64::from(regs.rbx as u32) | (u64::from(regs.rsi as u32) << 32);
                 let mode = arch_abi::KernelMapMode::from_u32(regs.rdi as u32).expect("MAP_KERNEL_PHYSICAL invalid mode");
-                assert!(crate::paging::ring1_window(vpage, count), "MAP_KERNEL_PHYSICAL outside ring-1 windows");
-                paging::map_kernel_physical(ctx, vpage, count, ppage, mode);
+                let in_image = matches!(mode, arch_abi::KernelMapMode::Unmap)
+                    && vpage >= KERNEL_BASE / paging::PAGE_SIZE
+                    && vpage.checked_add(count).is_some_and(|end| end <= H::heap_base() / paging::PAGE_SIZE);
+                assert!(crate::paging::ring1_window(vpage, count) || in_image, "MAP_KERNEL_PHYSICAL outside allowed range");
+                paging::map_supervisor(ctx, vpage, count, ppage, mode, false, None);
             }
             arch_call::HALT_UNTIL_IRQ => {
                 if !ctx.hw.has_pending_irqs() { ctx.hw.wait_for_irq(); }

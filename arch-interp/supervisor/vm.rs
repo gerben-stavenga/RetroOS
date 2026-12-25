@@ -69,17 +69,15 @@ fn configure_ring0(message: &mut Exchange) {
     let counter_pages = arch_abi::page_supply::FrameOwnership::storage_layout(count).size() / 4096;
     for (index, start) in (0..counter_pages).step_by(512).enumerate() {
         let table = paging::physical_page(unsafe { (&raw const COUNTS_TABLES).cast::<paging::RawPage>().add(index) } as usize);
-        paging::prepare_kernel_mapping(
+        paging::map_supervisor(
             vm::COUNTS_VIRTUAL / 4096 + start,
             (counter_pages - start).min(512),
-            table,
+            vm::COUNTS_PHYSICAL / 4096 + start as u64,
+            arch_abi::KernelMapMode::Cacheable,
+            true,
+            Some(table),
         );
     }
-    assert!(paging::map_kernel_foreign_range(
-        vm::COUNTS_VIRTUAL / 4096,
-        vm::COUNTS_PHYSICAL / 4096,
-        counter_pages,
-    ));
     // The host maps `count` zeroed counters at COUNTS_VIRTUAL for this VM's life.
     let (regions, counts) = unsafe {
         (

@@ -68,7 +68,11 @@ pub fn handle<H: Hardware<Slot = E>, E: paging::Entry>(
             assert!(request.address & 4095 == 0 && (in_heap || in_rodata));
             paging::physical_page_in(&mut ctx.hw, request.address)
         }
-        5 => paging::map_heap_page(ctx, request.address, request.frame, request.table) as u64,
+        5 => {
+            let addr = request.address;
+            assert!(addr.is_multiple_of(paging::PAGE_SIZE) && addr >= H::heap_base() && addr < ctx.hw.machine().heap_end);
+            paging::map_supervisor(ctx, addr / paging::PAGE_SIZE, 1, request.frame, arch_abi::KernelMapMode::Cacheable, true, Some(request.table)) as u64
+        }
         6 | 7 => copy_physical(ctx, request.frame, request.address, request.flags as usize, request.operation == 7) as u64,
         _ => 0,
     };

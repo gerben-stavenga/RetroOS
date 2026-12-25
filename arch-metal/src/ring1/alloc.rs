@@ -71,6 +71,7 @@ unsafe impl GlobalAlloc for KernelHeap {
                 if arch_x86::calls::map_heap_page(end, frame.into_number(), spare.number()) {
                     let _ = table.take().unwrap().into_number();
                 }
+                unsafe { core::ptr::write_bytes(end as *mut u8, 0, 4096); }
                 end += 4096;
             }
             // Any unused `table` page drops here and returns to `phys_mm` automatically.

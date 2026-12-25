@@ -144,20 +144,15 @@ pub fn physical_page(vaddr: usize) -> u64 {
 pub fn flush_tlb() {
     core!(ctx => flush_tlb_for(ctx))
 }
-pub fn map_heap_page_boot(address: usize, frame: u64, table: u64) -> bool {
-    core!(ctx => crate::live_paging::map_heap_page(ctx, address, frame, table))
-}
-pub fn map_kernel_page(vpage: usize, ppage: u64, mode: arch_abi::KernelMapMode) {
-    core!(ctx => crate::live_paging::map_kernel_physical(ctx, vpage, 1, ppage, mode))
-}
-pub fn prepare_kernel_mapping(vpage_start: usize, count: usize, table: u64) -> bool {
-    core!(ctx => crate::live_paging::prepare_kernel_mapping_in(ctx, vpage_start, count, table))
-}
-pub fn map_kernel_foreign_range(vpage_start: usize, ppage_start: u64, count: usize) -> bool {
-    core!(ctx => crate::live_paging::map_kernel_foreign_range_in(ctx, vpage_start, ppage_start, count))
-}
-pub fn unmap_kernel_image_pages(vaddr: usize, count: usize) {
-    core!(ctx => crate::live_paging::unmap_kernel_image_pages_for(ctx, vaddr, count))
+pub fn map_supervisor(
+    vpage: usize,
+    count: usize,
+    ppage: u64,
+    mode: arch_abi::KernelMapMode,
+    nx: bool,
+    table: Option<u64>,
+) -> bool {
+    core!(ctx => crate::live_paging::map_supervisor(ctx, vpage, count, ppage, mode, nx, table))
 }
 pub fn kernel_page_resident(address: usize) -> bool {
     core!(ctx => crate::live_paging::kernel_page_resident_in(&ctx.hw, address))

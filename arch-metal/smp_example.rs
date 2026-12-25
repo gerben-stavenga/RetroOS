@@ -19,9 +19,10 @@ fn back_heap(start: usize, end: usize) {
     for address in (start..end).step_by(4096) {
         let table = phys_mm::alloc_resident_page().unwrap();
         let frame = phys_mm::alloc_resident_page().unwrap();
-        if paging::map_heap_page_boot(address, frame.into_number(), table.number()) {
+        if paging::map_supervisor(address / PAGE_SIZE, 1, frame.into_number(), arch_abi::KernelMapMode::Cacheable, true, Some(table.number())) {
             let _ = table.into_number();
         }
+        unsafe { core::ptr::write_bytes(address as *mut u8, 0, PAGE_SIZE); }
     }
     unsafe { arch::alloc::add_region(start, end); }
 }
@@ -403,7 +404,9 @@ fn install_physical_memory() {
                 .checked_add(arch_metal::KERNEL_PHYS)?;
             Some((storage, (physical / PAGE_SIZE) as u64))
         },
-        unmap: paging::unmap_kernel_image_pages,
+        unmap: |vaddr, count| {
+            paging::map_supervisor(vaddr / PAGE_SIZE, count, 0, arch_abi::KernelMapMode::Unmap, false, None);
+        },
     };
     phys_mm::install_low_dma_memory(&DMA);
     let (needed, returned) = memory::supply_pages(Default::default());

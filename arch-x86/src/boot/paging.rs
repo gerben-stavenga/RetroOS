@@ -61,7 +61,7 @@ pub fn reserve_boot_pages(
     }
     for i in 0..pages {
         let frame = alloc_frame()?;
-        map_kernel_page(va / PAGE_SIZE + i, frame, arch_abi::KernelMapMode::Cacheable);
+        map_supervisor(va / PAGE_SIZE + i, 1, frame, arch_abi::KernelMapMode::Cacheable, false, None);
     }
     zero_resident(va, bytes);
     lower_heap_end(new_limit);

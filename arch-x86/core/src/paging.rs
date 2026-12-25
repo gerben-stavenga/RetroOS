@@ -858,7 +858,7 @@ pub fn harden_kernel<E: Entry, H: Hardware<Slot = E>>(
 fn build_kernel_entry<E: Entry>(ppage: u64, mode: arch_abi::KernelMapMode) -> E {
     let base = (ppage << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN;
     match mode {
-        arch_abi::KernelMapMode::Unmap => E::from_raw(flags::CACHE_DISABLE),
+        arch_abi::KernelMapMode::Unmap => E::from_raw(0),
         arch_abi::KernelMapMode::Cacheable => E::from_raw(base),
         arch_abi::KernelMapMode::Uncached => E::from_raw(base | flags::CACHE_DISABLE),
         arch_abi::KernelMapMode::WriteCombine => E::from_raw(base | flags::WRITE_COMBINE),
@@ -982,102 +982,50 @@ pub(crate) fn kernel_page_resident<E: Entry>(hw: &impl crate::hardware::Hardware
     is_present(hw, page) && crate::live_paging::load_entry(hw, page).hw_writable()
 }
 
-/// Unmap `[start, start + count)` from the kernel image.
-pub(crate) fn unmap_kernel_image<E: Entry, H: Hardware<Slot = E>>(hw: &mut H, start: usize, count: usize) -> bool {
-    for vpage in start..start + count {
-        let Some(w) = kernel_leaf::<E>(vpage, 0) else { return false; };
-        let _ = write_entry(hw, w.index(), w.entry());
-        hw.invlpg(vpage * PAGE_SIZE);
-    }
-    true
-}
-
-/// Ensure the parent page table for `[vpage_start, vpage_start + count)` is present.
-pub(crate) fn prepare_kernel_mapping<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    vpage_start: usize,
-    count: usize,
-    table: u64,
-) -> Option<bool> {
-    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start { return None; }
-    let mut changed = false;
-    for vpage in vpage_start..vpage_start + count {
-        let parent = parent_index_for_epp(vpage, E::epp());
-        if parent >= NUM_ENTRIES { return None; }
-        if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
-            if changed { return None; }
-            let w = kernel_table::<E>(vpage, table)?;
-            zero_phys_page_low(&mut ctx.hw, table);
-            let _ = write_entry(&mut ctx.hw, w.index(), w.entry());
-            changed = true;
-        }
-    }
-    if changed { flush_tlb_for(ctx); }
-    Some(changed)
-}
-
-/// Map externally owned physical pages `[ppage_start, ppage_start + count)` writable
-/// and non-executable into a prepared kernel range.
-pub(crate) fn map_kernel_foreign_range<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    vpage_start: usize,
-    ppage_start: u64,
-    count: usize,
-) -> bool {
-    if vpage_start > NUM_ENTRIES || count > NUM_ENTRIES - vpage_start { return false; }
-    let limit = E::frame_limit();
-    if ppage_start > limit || count as u64 > limit - ppage_start { return false; }
-    let nx = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
-    for i in 0..count {
-        let vpage = vpage_start + i;
-        if !crate::live_paging::load_entry(&ctx.hw, parent_index_for_epp(vpage, E::epp())).present() {
-            return false;
-        }
-        let raw = ((ppage_start + i as u64) << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx;
-        let Some(w) = kernel_leaf::<E>(vpage, raw) else { return false; };
-        replace_kernel(ctx, w);
-    }
-    flush_tlb_for(ctx);
-    true
-}
-
-/// Map one zeroed heap page at `vpage` using caller-supplied `frame` and optional `table`.
-pub(crate) fn map_heap_page<E: Entry, H: Hardware<Slot = E>>(
-    ctx: &mut Core<H>,
-    vpage: usize,
-    frame: u64,
-    table: u64,
-) -> Option<bool> {
-    let parent = parent_index_for_epp(vpage, E::epp());
-    let consumed = !crate::live_paging::load_entry(&ctx.hw, parent).present();
-    if consumed {
-        let tw = kernel_table::<E>(vpage, table)?;
-        zero_phys_page_low(&mut ctx.hw, table);
-        let _ = write_entry(&mut ctx.hw, tw.index(), tw.entry());
-        flush_tlb_for(ctx);
-    }
-    if crate::live_paging::load_entry(&ctx.hw, vpage).present() { return None; }
-    let nx = if E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
-    let lw = kernel_leaf::<E>(vpage, (frame << 12) | flags::PRESENT | flags::READ_WRITE | flags::FOREIGN | nx)?;
-    zero_phys_page_low(&mut ctx.hw, frame);
-    let _ = write_entry(&mut ctx.hw, lw.index(), lw.entry());
-    ctx.hw.invlpg(vpage * PAGE_SIZE);
-    Some(consumed)
-}
-
-/// Install borrowed physical storage `[ppage, ppage + count)` in a privileged kernel window.
-pub(crate) fn map_kernel_physical<E: Entry, H: Hardware<Slot = E>>(
+/// Map or unmap `[vpage, vpage + count)` in the kernel half (`>= LOW_MEM_BASE`).
+/// If `table` is `Some(t)`, installs `t` as a zeroed PT when missing (at most one
+/// PT per call) and returns `Some(true)` if `t` was consumed.
+/// When `count == 0`, ensures only the PT covering `vpage` exists.
+pub(crate) fn map_supervisor<E: Entry, H: Hardware<Slot = E>>(
     ctx: &mut Core<H>,
     vpage: usize,
     count: usize,
     ppage: u64,
     mode: arch_abi::KernelMapMode,
-) -> bool {
-    for i in 0..count {
-        let incoming = build_kernel_entry::<E>(ppage + i as u64, mode);
-        let Some(w) = kernel_leaf::<E>(vpage + i, incoming.raw()) else { return false; };
-        replace_kernel(ctx, w);
+    nx: bool,
+    table: Option<u64>,
+) -> Option<bool> {
+    if vpage > NUM_ENTRIES || count > NUM_ENTRIES - vpage { return None; }
+    let unmap = matches!(mode, arch_abi::KernelMapMode::Unmap);
+    if !unmap && (ppage > E::frame_limit() || count as u64 > E::frame_limit() - ppage) {
+        return None;
     }
-    if count != 0 { flush_tlb_for(ctx); }
-    true
+    let mut consumed = false;
+    let ensure_pt = |ctx: &mut Core<H>, vp: usize, consumed: &mut bool| -> Option<()> {
+        let parent = parent_index_for_epp(vp, E::epp());
+        if parent >= NUM_ENTRIES { return None; }
+        if !crate::live_paging::load_entry(&ctx.hw, parent).present() {
+            let t = table.filter(|_| !*consumed)?;
+            let tw = kernel_table::<E>(vp, t)?;
+            zero_phys_page_low(&mut ctx.hw, t);
+            let _ = write_entry(&mut ctx.hw, tw.index(), tw.entry());
+            flush_tlb_for(ctx);
+            *consumed = true;
+        }
+        Some(())
+    };
+    if count == 0 {
+        if table.is_some() { ensure_pt(ctx, vpage, &mut consumed)?; }
+        return Some(consumed);
+    }
+    let nx_bit = if !unmap && nx && E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    for i in 0..count {
+        let vp = vpage + i;
+        ensure_pt(ctx, vp, &mut consumed)?;
+        let raw = build_kernel_entry::<E>(ppage + i as u64, mode).raw() | nx_bit;
+        let lw = kernel_leaf::<E>(vp, raw)?;
+        replace_kernel(ctx, lw);
+    }
+    flush_tlb_for(ctx);
+    Some(consumed)
 }

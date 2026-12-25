@@ -63,7 +63,8 @@ pub fn arch_user_fork(child_root: &mut crate::glue::paging::AddressSpace) {
 }
 
 pub fn arch_unmap_kernel_image_pages(addr: usize, pages: usize) {
-    unsafe { trap(arch_call::UNMAP_KERNEL_IMAGE as u32, addr as u32, pages as u32, 0, 0); }
+    assert!(addr.is_multiple_of(4096));
+    arch_map_kernel_physical(addr / 4096, pages, 0, arch_abi::KernelMapMode::Unmap);
 }
 
 pub fn arch_load_ldt(ldt: &[u64]) {

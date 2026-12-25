@@ -662,7 +662,7 @@ unsafe fn prepare_ring0(
     // Pre-populate shared resident kernel page-table parents before AP startup.
     let mut pt = carver.alloc_resident().expect("kernel page table");
     for page in (LOW_MEM_BASE / PAGE_SIZE..1 << 20).step_by(512) {
-        if paging::prepare_kernel_mapping(page, 512, pt) {
+        if paging::map_supervisor(page, 0, 0, arch_abi::KernelMapMode::Unmap, false, Some(pt)) {
             pt = carver.alloc_resident().expect("kernel page table");
         }
     }
@@ -705,8 +705,8 @@ unsafe fn prepare_ring0(
     // Stack guard pages below BSP kernel and arch stacks.
     let kstack_guard = (&raw const crate::KERNEL_STACK_GUARD) as usize;
     let astack_guard = (&raw const ARCH_STACK_GUARD) as usize;
-    paging::unmap_kernel_image_pages(kstack_guard, 1);
-    paging::unmap_kernel_image_pages(astack_guard, 1);
+    paging::map_supervisor(kstack_guard / PAGE_SIZE, 1, 0, arch_abi::KernelMapMode::Unmap, false, None);
+    paging::map_supervisor(astack_guard / PAGE_SIZE, 1, 0, arch_abi::KernelMapMode::Unmap, false, None);
 
     // Release APs with the calibrated BSP worker timer so they finish Ring-0
     // setup and enter Ring 1.
