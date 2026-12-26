@@ -1583,19 +1583,16 @@ theorem cowSplitZero_refines_stutter {SpaceId Data : Type} [DecidableEq SpaceId]
     · subst hgf'; simp [hf'_notShared]
     · simp [hgf']
 
-/-- Concrete single-page edit transition matching `arch_ring0::mapping::EditMappings`
+/-- Concrete single-page edit transition matching `arch_ring0::mapping::edit_range`
     (preserving COW on `protect` of `CopyOnWrite` and using `zeroFrame` for `reserveZero`/`discard`). -/
 def concreteApplyEdit (zeroFrame : BitVec 64) (op : ArchAbiSpec.Edit) (cur : ConcreteEntry) :
     ConcreteEntry :=
   match op with
   | .reserveZero p e =>
-      match cur with
-      | .absent | .intercepted =>
-          match p with
-          | .none      => .noAccess    (.borrowed zeroFrame .cacheable) e
-          | .readOnly  => .readOnly    (.borrowed zeroFrame .cacheable) e
-          | .readWrite => .copyOnWrite (.borrowed zeroFrame .cacheable) e
-      | other => other
+      match p with
+      | .none      => .noAccess    (.borrowed zeroFrame .cacheable) e
+      | .readOnly  => .readOnly    (.borrowed zeroFrame .cacheable) e
+      | .readWrite => .copyOnWrite (.borrowed zeroFrame .cacheable) e
   | .protect p e =>
       match cur with
       | .noAccess b _ | .readOnly b _ =>
@@ -1620,22 +1617,10 @@ def concreteApplyEdit (zeroFrame : BitVec 64) (op : ArchAbiSpec.Edit) (cur : Con
       | other => other
   | .discard =>
       match cur with
-      | .noAccess (.owned _) e => .noAccess (.borrowed zeroFrame .cacheable) e
-      | .readOnly (.owned _) e => .readOnly (.borrowed zeroFrame .cacheable) e
-      | .writable (.owned _) e => .copyOnWrite (.borrowed zeroFrame .cacheable) e
-      | .copyOnWrite (.owned _) e => .copyOnWrite (.borrowed zeroFrame .cacheable) e
-      | .noAccess (.borrowed f c) e =>
-          if f = zeroFrame then .noAccess (.borrowed zeroFrame .cacheable) e
-          else .noAccess (.borrowed f c) e
-      | .readOnly (.borrowed f c) e =>
-          if f = zeroFrame then .readOnly (.borrowed zeroFrame .cacheable) e
-          else .readOnly (.borrowed f c) e
-      | .writable (.borrowed f c) e =>
-          if f = zeroFrame then .copyOnWrite (.borrowed zeroFrame .cacheable) e
-          else .writable (.borrowed f c) e
-      | .copyOnWrite (.borrowed f c) e =>
-          if f = zeroFrame then .copyOnWrite (.borrowed zeroFrame .cacheable) e
-          else .copyOnWrite (.borrowed f c) e
+      | .noAccess _ e    => .noAccess    (.borrowed zeroFrame .cacheable) e
+      | .readOnly _ e    => .readOnly    (.borrowed zeroFrame .cacheable) e
+      | .writable _ e    => .copyOnWrite (.borrowed zeroFrame .cacheable) e
+      | .copyOnWrite _ e => .copyOnWrite (.borrowed zeroFrame .cacheable) e
       | other => other
   | .intercept => .intercepted
   | .unmap => .absent
@@ -1663,14 +1648,7 @@ theorem concreteEditPage_refines {SpaceId Data : Type} [DecidableEq SpaceId]
     simp only [and_self, ↓reduceIte]
     cases op with
     | reserveZero p e =>
-      cases s.spaces s.active a with
-      | absent | intercepted => cases p <;> simp [concreteApplyEdit, abstractEntry, ArchAbiSpec.applyEdit]
-      | noAccess b e' | readOnly b e' | writable b e' | copyOnWrite b e' =>
-        cases b with
-        | owned g => simp [concreteApplyEdit, abstractEntry, ArchAbiSpec.applyEdit]
-        | borrowed g c =>
-          by_cases hg : g = s.zeroFrame <;>
-            simp [concreteApplyEdit, abstractEntry, ArchAbiSpec.applyEdit, hg]
+      cases p <;> simp [concreteApplyEdit, abstractEntry, ArchAbiSpec.applyEdit]
     | protect p e =>
       cases s.spaces s.active a with
       | absent => simp [concreteApplyEdit, abstractEntry, ArchAbiSpec.applyEdit]

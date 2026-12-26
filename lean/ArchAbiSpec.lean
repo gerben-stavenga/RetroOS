@@ -100,13 +100,12 @@ def readPage {SpaceId Data : Type} (s : State SpaceId Data) (sid : SpaceId) (va 
   | .sharedPage  .readWrite _ _ f => some (s.sharedRam f)
   | _ => none
 
-/-- Single-page edit transition for `Memory::edit_mappings`. -/
+/-- Single-page edit transition for `Memory::edit_mappings`.
+    Matches `arch-abi/src/mapping.rs`: `ReserveZero`, `Intercept`, `Unmap` overwrite
+    every page in the range; `Protect` and `Discard` apply to mapped pages and skip holes. -/
 def applyEdit {Data : Type} (zero : Data) (op : Edit) (cur : PageState Data) : PageState Data :=
   match op with
-  | .reserveZero p e =>
-      match cur with
-      | .absent | .intercepted => .privatePage p e zero
-      | other => other
+  | .reserveZero p e => .privatePage p e zero
   | .protect p e =>
       match cur with
       | .privatePage _ _ d => .privatePage p e d
@@ -114,7 +113,8 @@ def applyEdit {Data : Type} (zero : Data) (op : Edit) (cur : PageState Data) : P
       | other => other
   | .discard =>
       match cur with
-      | .privatePage p e _ => .privatePage p e zero
+      | .privatePage p e _   => .privatePage p e zero
+      | .sharedPage  p e _ _ => .privatePage p e zero
       | other => other
   | .intercept => .intercepted
   | .unmap => .absent
@@ -196,15 +196,12 @@ theorem editPage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId
     simp only [editPage] at h
     split at h
     · cases op with
-      | reserveZero p e =>
-        cases hcur : s.spaces sid a <;> simp [applyEdit, hcur] at h
-        exact hwf.1 sid a _ _ _ f (by rw [hcur, h.2.2.2])
+      | reserveZero p e => simp [applyEdit] at h
       | protect p e =>
         cases hcur : s.spaces sid a <;> simp [applyEdit, hcur] at h
         exact hwf.1 sid a _ _ _ f (by rw [hcur, h.2.2.2])
       | discard =>
         cases hcur : s.spaces sid a <;> simp [applyEdit, hcur] at h
-        exact hwf.1 sid a _ _ _ f (by rw [hcur, h.2.2.2])
       | intercept => simp [applyEdit] at h
       | unmap => simp [applyEdit] at h
     · exact hwf.1 sid a prot exec cache f h
