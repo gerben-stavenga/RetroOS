@@ -116,8 +116,10 @@ fn read_low_page<E: Entry, H: Hardware<Slot = E>>(hw: &H, zero: PhysicalFrame, p
         p = next;
     }
     let mut cow = false;
-    for &anc in chain[..count].iter().rev() {
-        let e = paging::load_entry(hw, anc);
+    let mut i = count;
+    while i > 0 {
+        i -= 1;
+        let e = paging::load_entry(hw, chain[i]);
         if !e.present() {
             return Ok(PageEntry::CopyOnWrite(zero_mapping(zero)));
         }
@@ -226,14 +228,6 @@ fn direct_page<E: Entry>(hw: &impl Hardware<Slot = E>, page: UserPage, write: bo
     }
 }
 
-fn as_guest_fault<H: Hardware, T>(ctx: &mut Core<H>, f: impl FnOnce(&mut Core<H>) -> Result<T, MappingError>) -> Result<T, MappingError> {
-    if !ctx.state.supply.core.can_fault() { return Err(MappingError::NeedPages); }
-    ctx.state.supply.core.fault_enter();
-    let res = f(ctx);
-    ctx.state.supply.core.fault_exit();
-    res
-}
-
 pub(crate) fn write_user_bytes<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>, mut va: u64, mut bytes: &[u8]) -> bool {
     if bytes.is_empty() { return true; }
     let Ok(first) = UserPage::new(va & !4095) else { return false; };
@@ -242,18 +236,21 @@ pub(crate) fn write_user_bytes<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H
         return true;
     }
     let _guard = ctx.hw.lock();
-    as_guest_fault(ctx, |ctx| {
-        while !bytes.is_empty() {
-            let base = resolve_user_page_in(ctx, UserPage::new(va & !4095)?, true)?;
-            let offset = va as usize & 4095;
-            let count = (4096 - offset).min(bytes.len());
-            ctx.hw.write_bytes(base + offset, &bytes[..count]);
-            if va >= crate::high_paging::START { paging::clear_high_user_alias_in(&mut ctx.hw); }
-            bytes = &bytes[count..];
-            va += count as u64;
-        }
-        Ok(())
-    }).is_ok()
+    if !ctx.state.supply.core.can_fault() { return false; }
+    ctx.state.supply.core.fault_enter();
+    let mut ok = true;
+    while !bytes.is_empty() {
+        let Ok(page) = UserPage::new(va & !4095) else { ok = false; break; };
+        let Ok(base) = resolve_user_page_in(ctx, page, true) else { ok = false; break; };
+        let offset = va as usize & 4095;
+        let count = (4096 - offset).min(bytes.len());
+        ctx.hw.write_bytes(base + offset, &bytes[..count]);
+        if va >= crate::high_paging::START { paging::clear_high_user_alias_in(&mut ctx.hw); }
+        bytes = &bytes[count..];
+        va += count as u64;
+    }
+    ctx.state.supply.core.fault_exit();
+    ok
 }
 
 pub(crate) fn resolve_user_page_in<H: Hardware<Slot = E>, E: Entry>(
@@ -268,9 +265,11 @@ pub(crate) fn resolve_user_page_in<H: Hardware<Slot = E>, E: Entry>(
             PageEntry::ReadOnly(m) if !write => m.backing.frame().number(),
             PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) if !write => m.backing.frame().number(),
             PageEntry::Writable(_) | PageEntry::CopyOnWrite(_) => {
-                let f = as_guest_fault(ctx, |ctx| {
-                    crate::high_paging::resolve(ctx, page.address(), true, false).ok_or(MappingError::InvalidAddress)
-                })?;
+                if !ctx.state.supply.core.can_fault() { return Err(MappingError::NeedPages); }
+                ctx.state.supply.core.fault_enter();
+                let resolved = crate::high_paging::resolve(ctx, page.address(), true, false);
+                ctx.state.supply.core.fault_exit();
+                let f = resolved.ok_or(MappingError::InvalidAddress)?;
                 paging::flush_tlb_for(ctx);
                 f
             }
@@ -291,7 +290,7 @@ pub(crate) fn resolve_user_page_in<H: Hardware<Slot = E>, E: Entry>(
         return Ok(if mapping.backing.frame() == zero { H::zero_page() } else { page.address() as usize });
     }
     let idx = page.address() as usize / 4096;
-    if !crate::pf::resolve_low_pf_core(ctx, idx, 6, true, zero.number()) {
+    if !crate::page_fault::resolve_low_pf_core(ctx, idx, 6, true, zero.number()) {
         return Err(if ctx.state.supply.page_available(&ctx.state.input) {
             MappingError::InvalidAddress
         } else {

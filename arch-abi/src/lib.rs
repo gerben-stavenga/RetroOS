@@ -16,18 +16,18 @@ pub use trap_config::UserTrapConfig;
 /// Number of scalar x86 I/O ports covered by the guest TSS bitmap. Ports at
 /// and above this limit remain denied permanently.
 const IO_POLICY_PORTS: usize = 0x3E0;
-pub(crate) const IO_POLICY_BYTES: usize = IO_POLICY_PORTS / 8;
+const IO_POLICY_BYTES_INNER: usize = IO_POLICY_PORTS / 8;
 
 /// Complete thread-derived scalar-port policy. x86 IOPB semantics are used
 /// directly: a set bit denies/traps the port, a clear bit permits it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IoPolicy {
-    denied: [u8; IO_POLICY_BYTES],
+    denied: [u8; IO_POLICY_BYTES_INNER],
 }
 
 impl IoPolicy {
     pub const fn deny_all() -> Self {
-        Self { denied: [0xFF; IO_POLICY_BYTES] }
+        Self { denied: [0xFF; IO_POLICY_BYTES_INNER] }
     }
 
     pub fn allow(&mut self, port: u16, count: usize) {
@@ -37,7 +37,7 @@ impl IoPolicy {
         }
     }
 
-    pub(crate) fn denied_bytes(&self) -> &[u8; IO_POLICY_BYTES] { &self.denied }
+    pub(crate) fn denied_bytes(&self) -> &[u8; IO_POLICY_BYTES_INNER] { &self.denied }
 }
 
 impl Default for IoPolicy {
@@ -714,7 +714,7 @@ pub trait Diagnostics {
 pub mod raw {
     use crate::page_supply::{OwnedPage, PageInput, SUPPLY_CAPACITY};
 
-    pub const IO_POLICY_BYTES: usize = crate::IO_POLICY_BYTES;
+    pub const IO_POLICY_BYTES: usize = crate::IO_POLICY_BYTES_INNER;
 
     pub fn io_policy_bitmap(policy: &crate::IoPolicy) -> &[u8; IO_POLICY_BYTES] {
         policy.denied_bytes()

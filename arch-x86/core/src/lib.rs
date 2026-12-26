@@ -16,7 +16,7 @@ pub mod live_paging;
 pub mod mapping;
 pub mod native_frame;
 pub mod paging;
-mod pf;
+mod page_fault;
 pub mod segments;
 pub mod trap;
 pub mod x86_defs;

@@ -175,7 +175,10 @@ impl PageSupply {
             self.core.fault_pages_used += 1;
             Some(page)
         } else {
-            input.take().map(page_number)
+            match input.take() {
+                Some(p) => Some(page_number(p)),
+                None => None,
+            }
         }
     }
     pub fn release_page<O: SupplyMemOps>(&mut self, page: u64, unique: bool, ops: &mut O) {

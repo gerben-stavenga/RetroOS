@@ -75,7 +75,7 @@ impl X86PteFormat {
     fn layout(self) -> Result<(u64, bool), EncodingError> {
         match self {
             Self::Legacy32 => Ok((0xffff_f000, false)),
-            Self::Wide { physical_address_bits, nx } if (32..=52).contains(&physical_address_bits) =>
+            Self::Wide { physical_address_bits, nx } if physical_address_bits >= 32 && physical_address_bits <= 52 =>
                 Ok((((1u64 << physical_address_bits) - 1) & !0xfff, nx)),
             Self::Wide { .. } => Err(EncodingError::InvalidPhysicalWidth),
         }
@@ -88,7 +88,7 @@ impl X86PteFormat {
 fn user_bit(address: u64, format: X86PteFormat) -> Result<u64, EncodingError> {
     if address & 4095 != 0 { return Err(EncodingError::InvalidVirtualAddress); }
     if address < 1 << 32 { return Ok(if address < KERNEL_START { US } else { 0 }); }
-    if matches!(format, X86PteFormat::Wide { .. }) && (1 << 39..1 << 47).contains(&address) {
+    if matches!(format, X86PteFormat::Wide { .. }) && address >= (1u64 << 39u32) && address < (1u64 << 47u32) {
         return Ok(US);
     }
     Err(EncodingError::InvalidVirtualAddress)
@@ -142,11 +142,10 @@ impl PageEntry {
         let frame = PhysicalFrame::new((raw & mask) >> 12)?;
         let backing = if raw & BORROWED != 0 { Backing::Borrowed(frame) } else { Backing::Owned(frame) };
         let mut attributes = F::default();
-        for (enabled, value) in [(raw & NX == 0, F::EXECUTABLE),
-            (raw & PWT != 0, F::WRITE_THROUGH), (raw & PCD != 0, F::CACHE_DISABLE),
-            (raw & PAT != 0, F::PAT)] {
-            if enabled { attributes = attributes | value; }
-        }
+        if raw & NX == 0 { attributes = attributes | F::EXECUTABLE; }
+        if raw & PWT != 0 { attributes = attributes | F::WRITE_THROUGH; }
+        if raw & PCD != 0 { attributes = attributes | F::CACHE_DISABLE; }
+        if raw & PAT != 0 { attributes = attributes | F::PAT; }
         let mapping = Mapping { backing, attributes };
         Ok(if state == NO_ACCESS { Self::NoAccess(mapping) }
             else if state & COW != 0 { Self::CopyOnWrite(mapping) }

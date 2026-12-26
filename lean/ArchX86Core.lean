@@ -76,23 +76,6 @@ def U64.Insts.CoreFmtLowerHex : core.fmt.LowerHex Std.U64 := {
   fmt := U64.Insts.CoreFmtLowerHex.fmt
 }
 
-/-- Trait implementation: [core::iter::range::{impl core::iter::traits::double_ended::DoubleEndedIterator<A> for core::ops::range::RangeInclusive<A>}]
-    Source: '/rustc/library/core/src/iter/range.rs', lines 1618:0-1618:60
-    Name pattern: [core::iter::traits::double_ended::DoubleEndedIterator<core::ops::range::RangeInclusive<@A>, @A>] -/
-@[reducible, rust_trait_impl
-  "core::iter::traits::double_ended::DoubleEndedIterator<core::ops::range::RangeInclusive<@A>, @A>"]
-def
-  core.ops.range.RangeInclusive.Insts.CoreIterTraitsDouble_endedDoubleEndedIterator
-  {A : Type _} (StepInst : core.iter.range.Step A) :
-  core.iter.traits.double_ended.DoubleEndedIterator
-  (core.ops.range.RangeInclusive A) A := {
-  iteratorInst :=
-    core.ops.range.RangeInclusive.Insts.CoreIterTraitsIteratorIterator StepInst
-  next_back :=
-    core.ops.range.RangeInclusive.Insts.CoreIterTraitsDoubleEndedIterator.next_back
-    StepInst
-}
-
 /-- [core::mem::size_of]:
     Source: '/rustc/library/core/src/mem/mod.rs', lines 375:0-375:34
     Name pattern: [core::mem::size_of]
@@ -232,39 +215,6 @@ axiom core.option.Option.Insts.CoreOpsTry_traitTry.branch
 axiom
   core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
   (T : Type _) : Option Never → Result (Option T)
-
-/-- Trait implementation: [core::slice::iter::{impl core::iter::traits::double_ended::DoubleEndedIterator<&'_ T> for core::slice::iter::Iter<'a, T>}]
-    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 431:8-431:56; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
-    Name pattern: [core::iter::traits::double_ended::DoubleEndedIterator<core::slice::iter::Iter<'a, @T>, &'_ @T>] -/
-@[reducible, rust_trait_impl
-  "core::iter::traits::double_ended::DoubleEndedIterator<core::slice::iter::Iter<'a, @T>, &'_ @T>"]
-def
-  core.slice.iter.Iter.Insts.CoreIterTraitsDouble_endedDoubleEndedIteratorSharedT
-  (T : Type _) : core.iter.traits.double_ended.DoubleEndedIterator
-  (core.slice.iter.Iter T) T := {
-  iteratorInst := core.iter.traits.iterator.IteratorSliceIter T
-  next_back := core.slice.iter.IteratorSliceIter.next_back
-}
-
-/-- Trait implementation: [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a mut T> for core::slice::iter::IterMut<'a, T>}]
-    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 153:8-153:45; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 369:0-369:81
-    Name pattern: [core::iter::traits::iterator::Iterator<core::slice::iter::IterMut<'a, @T>, &'a mut @T>] -/
-@[reducible, rust_trait_impl
-  "core::iter::traits::iterator::Iterator<core::slice::iter::IterMut<'a, @T>, &'a mut @T>"]
-impl_def core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT (T :
-  Type _) : core.iter.traits.iterator.Iterator (core.slice.iter.IterMut T) T
-  := {
-  next := core.slice.iter.IteratorIterMut.next
-  enumerate := core.iter.traits.iterator.Iterator.enumerate.trait_default
-    (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT T)
-  rev := fun {Clause0_Clause0_Item : Type}
-    (double_endedDoubleEndedIteratorIterMutPInst :
-    core.iter.traits.double_ended.DoubleEndedIterator (core.slice.iter.IterMut
-    T) Clause0_Clause0_Item) =>
-    core.iter.traits.iterator.Iterator.rev.trait_default
-    (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT T)
-    double_endedDoubleEndedIteratorIterMutPInst
-}
 
 /-- [arch_abi::IoPolicy]
     Source: 'arch-abi/src/lib.rs', lines 24:0-24:19
@@ -923,14 +873,14 @@ inductive arch_abi.mapping.Edit where
 | Unmap : arch_abi.mapping.Edit
 
 /-- [arch_abi::page_supply::PageInput]
-    Source: 'arch-abi/src/page_supply.rs', lines 352:0-352:20
+    Source: 'arch-abi/src/page_supply.rs', lines 350:0-350:20
     Name pattern: [arch_abi::page_supply::PageInput]
     Visibility: public -/
 @[rust_type "arch_abi::page_supply::PageInput"]
 axiom arch_abi.page_supply.PageInput : Type
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]:
-    Source: 'arch-abi/src/page_supply.rs', lines 357:4-357:30
+    Source: 'arch-abi/src/page_supply.rs', lines 355:4-355:30
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]
     Visibility: public -/
 @[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new"]
@@ -938,7 +888,7 @@ axiom arch_abi.page_supply.PageInput.new
   : Result arch_abi.page_supply.PageInput
 
 /-- [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}::default]:
-    Source: 'arch-abi/src/page_supply.rs', lines 379:29-379:49
+    Source: 'arch-abi/src/page_supply.rs', lines 377:29-377:49
     Name pattern: [arch_abi::page_supply::{core::default::Default<arch_abi::page_supply::PageInput>}::default]
     Visibility: public -/
 @[rust_fun
@@ -947,7 +897,7 @@ axiom arch_abi.page_supply.PageInput.Insts.CoreDefaultDefault.default
   : Result arch_abi.page_supply.PageInput
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}]
-    Source: 'arch-abi/src/page_supply.rs', lines 379:0-379:26
+    Source: 'arch-abi/src/page_supply.rs', lines 377:0-377:26
     Name pattern: [core::default::Default<arch_abi::page_supply::PageInput>] -/
 @[reducible, rust_trait_impl
   "core::default::Default<arch_abi::page_supply::PageInput>"]
@@ -1055,7 +1005,7 @@ axiom arch_ring0.PageSupply.take_page
     Std.U64) × arch_ring0.PageSupply × arch_abi.page_supply.PageInput)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::retire]:
-    Source: 'arch-abi/ring0/lib.rs', lines 191:4-191:46
+    Source: 'arch-abi/ring0/lib.rs', lines 194:4-194:46
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::retire]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::retire"]
@@ -1065,7 +1015,7 @@ axiom arch_ring0.PageSupply.retire
     arch_ring0.PageSupply)
 
 /-- Trait declaration: [arch_ring0::FrameRefs]
-    Source: 'arch-abi/ring0/lib.rs', lines 200:0-200:19
+    Source: 'arch-abi/ring0/lib.rs', lines 203:0-203:19
     Name pattern: [arch_ring0::FrameRefs]
     Visibility: public -/
 @[rust_trait "arch_ring0::FrameRefs"]
@@ -1702,28 +1652,6 @@ impl_def paging.Entry32.Insts.Arch_x86_corePagingEntry : paging.Entry
   new := paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry
 }
 
-/-- [arch_x86_core::boot_paging::build_legacy_tables]: loop body 0:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 53:4-53:74
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_legacy_tables_loop0.body
-  (iter : core.ops.range.Range Std.Usize)
-  (scratch : Array paging.Entry32 1024#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry32 1024#usize)) (Array paging.Entry32 1024#usize))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done scratch)
-  | some i =>
-    let i1 ← lift (UScalar.cast .U64 i)
-    let e ←
-      paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry i1
-        true false
-    let a ← Array.update scratch i e
-    ok (cont (iter1, a))
-
 /-- [arch_x86_core::boot_paging::build_legacy_tables]: loop 0:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 53:4-53:74
     Visibility: public -/
@@ -1733,31 +1661,18 @@ def boot_paging.build_legacy_tables_loop0
   (scratch : Array paging.Entry32 1024#usize) :
   Result (Array paging.Entry32 1024#usize)
   := do
-  loop
-    (fun (iter1, scratch1) => boot_paging.build_legacy_tables_loop0.body iter1
-      scratch1)
-    (iter, scratch)
-
-/-- [arch_x86_core::boot_paging::build_legacy_tables]: loop body 1:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 54:4-54:69
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_legacy_tables_loop1.body
-  (iter : core.ops.range.Range Std.Usize)
-  (pt_kernel : Array paging.Entry32 1024#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry32 1024#usize)) (Array paging.Entry32 1024#usize))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done pt_kernel)
-  | some j =>
+  | none => ok scratch
+  | some i =>
+    let i1 ← lift (UScalar.cast .U64 i)
     let e ←
-      boot_paging.low_entry paging.Entry32.Insts.Arch_x86_corePagingEntry j
-    let i ← 512#usize + j
-    let a ← Array.update pt_kernel i e
-    ok (cont (iter1, a))
+      paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry i1
+        true false
+    let a ← Array.update scratch i e
+    boot_paging.build_legacy_tables_loop0 iter1 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_legacy_tables]: loop 1:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 54:4-54:69
@@ -1768,42 +1683,17 @@ def boot_paging.build_legacy_tables_loop1
   (pt_kernel : Array paging.Entry32 1024#usize) :
   Result (Array paging.Entry32 1024#usize)
   := do
-  loop
-    (fun (iter1, pt_kernel1) => boot_paging.build_legacy_tables_loop1.body
-      iter1 pt_kernel1)
-    (iter, pt_kernel)
-
-/-- [arch_x86_core::boot_paging::build_legacy_tables]: loop body 2:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 56:4-59:5
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_legacy_tables_loop2.body
-  (kernel_page : Std.U64) (iter : core.ops.range.Range Std.Usize)
-  (pt_kernel : Array paging.Entry32 1024#usize)
-  (pt_kernel2 : Array paging.Entry32 1024#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry32 1024#usize) × (Array paging.Entry32 1024#usize)) ((Array
-    paging.Entry32 1024#usize) × (Array paging.Entry32 1024#usize)))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done (pt_kernel, pt_kernel2))
-  | some k =>
-    let i ← lift (UScalar.cast .U64 k)
-    let i1 ← kernel_page + i
+  | none => ok pt_kernel
+  | some j =>
     let e ←
-      paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry i1
-        true false
-    if k < 256#usize
-    then
-      let i2 ← 768#usize + k
-      let a ← Array.update pt_kernel i2 e
-      ok (cont (iter1, a, pt_kernel2))
-    else
-      let i2 ← k - 256#usize
-      let a ← Array.update pt_kernel2 i2 e
-      ok (cont (iter1, pt_kernel, a))
+      boot_paging.low_entry paging.Entry32.Insts.Arch_x86_corePagingEntry j
+    let i ← 512#usize + j
+    let a ← Array.update pt_kernel i e
+    boot_paging.build_legacy_tables_loop1 iter1 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_legacy_tables]: loop 2:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 56:4-59:5
@@ -1816,11 +1706,26 @@ def boot_paging.build_legacy_tables_loop2
   Result ((Array paging.Entry32 1024#usize) × (Array paging.Entry32
     1024#usize))
   := do
-  loop
-    (fun (iter1, pt_kernel1, pt_kernel21) =>
-      boot_paging.build_legacy_tables_loop2.body kernel_page iter1 pt_kernel1
-      pt_kernel21)
-    (iter, pt_kernel, pt_kernel2)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (pt_kernel, pt_kernel2)
+  | some k =>
+    let i ← lift (UScalar.cast .U64 k)
+    let i1 ← kernel_page + i
+    let e ←
+      paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry i1
+        true false
+    if k < 256#usize
+    then
+      let i2 ← 768#usize + k
+      let a ← Array.update pt_kernel i2 e
+      boot_paging.build_legacy_tables_loop2 iter1 kernel_page a pt_kernel2
+    else
+      let i2 ← k - 256#usize
+      let a ← Array.update pt_kernel2 i2 e
+      boot_paging.build_legacy_tables_loop2 iter1 kernel_page pt_kernel a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_legacy_tables]:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 44:0-65:1
@@ -1974,29 +1879,6 @@ impl_def paging.Entry64.Insts.Arch_x86_corePagingEntry : paging.Entry
   new := paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry
 }
 
-/-- [arch_x86_core::boot_paging::build_pae_tables]: loop body 0:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 85:4-85:81
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_pae_tables_loop0.body
-  (iter : core.ops.range.Range Std.Usize)
-  (pt_pml4 : Array paging.Entry64 512#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry64 512#usize)) (Array paging.Entry64 512#usize))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done pt_pml4)
-  | some i =>
-    let i1 ← 512#usize + i
-    let i2 ← lift (UScalar.cast .U64 i1)
-    let e ←
-      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i2
-        true false
-    let a ← Array.update pt_pml4 i e
-    ok (cont (iter1, a))
-
 /-- [arch_x86_core::boot_paging::build_pae_tables]: loop 0:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 85:4-85:81
     Visibility: public -/
@@ -2006,30 +1888,19 @@ def boot_paging.build_pae_tables_loop0
   (pt_pml4 : Array paging.Entry64 512#usize) :
   Result (Array paging.Entry64 512#usize)
   := do
-  loop
-    (fun (iter1, pt_pml41) => boot_paging.build_pae_tables_loop0.body iter1
-      pt_pml41)
-    (iter, pt_pml4)
-
-/-- [arch_x86_core::boot_paging::build_pae_tables]: loop body 1:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 86:4-86:63
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_pae_tables_loop1.body
-  (iter : core.ops.range.Range Std.Usize)
-  (pt_kernel : Array paging.Entry64 512#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry64 512#usize)) (Array paging.Entry64 512#usize))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done pt_kernel)
-  | some j =>
+  | none => ok pt_pml4
+  | some i =>
+    let i1 ← 512#usize + i
+    let i2 ← lift (UScalar.cast .U64 i1)
     let e ←
-      boot_paging.low_entry paging.Entry64.Insts.Arch_x86_corePagingEntry j
-    let a ← Array.update pt_kernel j e
-    ok (cont (iter1, a))
+      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i2
+        true false
+    let a ← Array.update pt_pml4 i e
+    boot_paging.build_pae_tables_loop0 iter1 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_pae_tables]: loop 1:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 86:4-86:63
@@ -2040,52 +1911,16 @@ def boot_paging.build_pae_tables_loop1
   (pt_kernel : Array paging.Entry64 512#usize) :
   Result (Array paging.Entry64 512#usize)
   := do
-  loop
-    (fun (iter1, pt_kernel1) => boot_paging.build_pae_tables_loop1.body iter1
-      pt_kernel1)
-    (iter, pt_kernel)
-
-/-- [arch_x86_core::boot_paging::build_pae_tables]: loop body 2:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 88:4-93:5
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_pae_tables_loop2.body
-  (kernel_page : Std.U64) (iter : core.ops.range.Range Std.Usize)
-  (pt_kernel : Array paging.Entry64 512#usize)
-  (pt_kernel2 : Array paging.Entry64 512#usize)
-  (pt_kernel3 : Array paging.Entry64 512#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry64 512#usize) × (Array paging.Entry64 512#usize) × (Array
-    paging.Entry64 512#usize)) ((Array paging.Entry64 512#usize) × (Array
-    paging.Entry64 512#usize) × (Array paging.Entry64 512#usize)))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done (pt_kernel, pt_kernel2, pt_kernel3))
-  | some k =>
-    let i ← lift (UScalar.cast .U64 k)
-    let i1 ← kernel_page + i
+  | none => ok pt_kernel
+  | some j =>
     let e ←
-      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i1
-        true false
-    if k < 256#usize
-    then
-      let i2 ← 256#usize + k
-      let a ← Array.update pt_kernel i2 e
-      ok (cont (iter1, a, pt_kernel2, pt_kernel3))
-    else
-      let i2 ← 256#usize + 512#usize
-      if k < i2
-      then
-        let i3 ← k - 256#usize
-        let a ← Array.update pt_kernel2 i3 e
-        ok (cont (iter1, pt_kernel, a, pt_kernel3))
-      else
-        let i3 ← k - 256#usize
-        let i4 ← i3 - 512#usize
-        let a ← Array.update pt_kernel3 i4 e
-        ok (cont (iter1, pt_kernel, pt_kernel2, a))
+      boot_paging.low_entry paging.Entry64.Insts.Arch_x86_corePagingEntry j
+    let a ← Array.update pt_kernel j e
+    boot_paging.build_pae_tables_loop1 iter1 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_pae_tables]: loop 2:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 88:4-93:5
@@ -2099,33 +1934,37 @@ def boot_paging.build_pae_tables_loop2
   Result ((Array paging.Entry64 512#usize) × (Array paging.Entry64 512#usize)
     × (Array paging.Entry64 512#usize))
   := do
-  loop
-    (fun (iter1, pt_kernel1, pt_kernel21, pt_kernel31) =>
-      boot_paging.build_pae_tables_loop2.body kernel_page iter1 pt_kernel1
-      pt_kernel21 pt_kernel31)
-    (iter, pt_kernel, pt_kernel2, pt_kernel3)
-
-/-- [arch_x86_core::boot_paging::build_pae_tables]: loop body 3:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 96:4-96:73
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.build_pae_tables_loop3.body
-  (iter : core.ops.range.Range Std.Usize)
-  (scratch : Array paging.Entry64 512#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array
-    paging.Entry64 512#usize)) (Array paging.Entry64 512#usize))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done scratch)
-  | some m =>
-    let i ← lift (UScalar.cast .U64 m)
+  | none => ok (pt_kernel, pt_kernel2, pt_kernel3)
+  | some k =>
+    let i ← lift (UScalar.cast .U64 k)
+    let i1 ← kernel_page + i
     let e ←
-      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i
+      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i1
         true false
-    let a ← Array.update scratch m e
-    ok (cont (iter1, a))
+    if k < 256#usize
+    then
+      let i2 ← 256#usize + k
+      let a ← Array.update pt_kernel i2 e
+      boot_paging.build_pae_tables_loop2 iter1 kernel_page a pt_kernel2
+        pt_kernel3
+    else
+      let i2 ← 256#usize + 512#usize
+      if k < i2
+      then
+        let i3 ← k - 256#usize
+        let a ← Array.update pt_kernel2 i3 e
+        boot_paging.build_pae_tables_loop2 iter1 kernel_page pt_kernel a
+          pt_kernel3
+      else
+        let i3 ← k - 256#usize
+        let i4 ← i3 - 512#usize
+        let a ← Array.update pt_kernel3 i4 e
+        boot_paging.build_pae_tables_loop2 iter1 kernel_page pt_kernel
+          pt_kernel2 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_pae_tables]: loop 3:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 96:4-96:73
@@ -2136,10 +1975,18 @@ def boot_paging.build_pae_tables_loop3
   (scratch : Array paging.Entry64 512#usize) :
   Result (Array paging.Entry64 512#usize)
   := do
-  loop
-    (fun (iter1, scratch1) => boot_paging.build_pae_tables_loop3.body iter1
-      scratch1)
-    (iter, scratch)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok scratch
+  | some m =>
+    let i ← lift (UScalar.cast .U64 m)
+    let e ←
+      paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry i
+        true false
+    let a ← Array.update scratch m e
+    boot_paging.build_pae_tables_loop3 iter1 a
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::build_pae_tables]:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 67:0-104:1
@@ -2679,21 +2526,6 @@ def boot_paging.enable_wc_pat
 @[global_simps, irreducible]
 def paging.PAGE_TABLE_BASE_IDX : Std.Usize := 786432#usize
 
-/-- [arch_x86_core::paging::recursive_idx_for_mode]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 238:4-241:5 -/
-@[rust_loop_body]
-def paging.recursive_idx_for_mode_loop.body
-  (levels : Std.Usize) (epp : Std.Usize) (idx : Std.Usize) (i : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
-  := do
-  if i < levels
-  then
-    let i1 ← idx / epp
-    let idx1 ← paging.PAGE_TABLE_BASE_IDX + i1
-    let i2 ← i + 1#usize
-    ok (cont (idx1, i2))
-  else ok (done idx)
-
 /-- [arch_x86_core::paging::recursive_idx_for_mode]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 238:4-241:5 -/
 @[rust_loop]
@@ -2701,10 +2533,14 @@ def paging.recursive_idx_for_mode_loop
   (levels : Std.Usize) (epp : Std.Usize) (idx : Std.Usize) (i : Std.Usize) :
   Result Std.Usize
   := do
-  loop
-    (fun (idx1, i1) => paging.recursive_idx_for_mode_loop.body levels epp idx1
-      i1)
-    (idx, i)
+  if i < levels
+  then
+    let i1 ← idx / epp
+    let idx1 ← paging.PAGE_TABLE_BASE_IDX + i1
+    let i2 ← i + 1#usize
+    paging.recursive_idx_for_mode_loop levels epp idx1 i2
+  else ok idx
+partial_fixpoint
 
 /-- [arch_x86_core::paging::recursive_idx_for_mode]:
     Source: 'arch-x86/core/src/paging.rs', lines 235:0-243:1 -/
@@ -3067,24 +2903,25 @@ def paging.encode_pae_pdpte
           let i7 ← lift (directory ||| i6)
           ok (some i7)
 
-/-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]: loop body 0:
+/-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 604:4-611:5 -/
-@[rust_loop_body]
-def paging.sync_pae_hw_pdpt_core_loop0.body
+@[rust_loop]
+def paging.sync_pae_hw_pdpt_core_loop0
   {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (root : Std.Usize)
-  (set_user : Bool) (iter : core.ops.range.Range Std.Usize) (t : T1) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × T1) T1)
+  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample)
+  (iter : core.ops.range.Range Std.Usize) (t : T1) (root : Std.Usize)
+  (set_user : Bool) :
+  Result T1
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done t)
+  | none => ok t
   | some i =>
     let i1 ← root + i
     if i1 >= paging.NUM_ENTRIES
-    then ok (done t)
+    then ok t
     else
       let e ← live_paging.load_entry hardwareHardwareInst t i1
       let b ← EntryInst.present e
@@ -3105,53 +2942,12 @@ def paging.sync_pae_hw_pdpt_core_loop0.body
             ok (i2 &&& i4)
         let t1 ← EntryInst.from_raw raw
         let (_, t2) ← live_paging.swap_entry hardwareHardwareInst t i1 t1
-        ok (cont (iter1, t2))
-      else ok (cont (iter1, t))
-
-/-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 604:4-611:5 -/
-@[rust_loop]
-def paging.sync_pae_hw_pdpt_core_loop0
-  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (t : T1) (root : Std.Usize)
-  (set_user : Bool) :
-  Result T1
-  := do
-  loop
-    (fun (iter1, t1) => paging.sync_pae_hw_pdpt_core_loop0.body EntryInst
-      hardwareHardwareInst root set_user iter1 t1)
-    (iter, t)
-
-/-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]: loop body 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 612:4-620:1 -/
-@[rust_loop_body]
-def paging.sync_pae_hw_pdpt_core_loop1.body
-  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (t : T1)
-  (phys_bits : Std.U32) (root : Std.Usize)
-  (iter : core.ops.range.Range Std.Usize) (hp : paging.HwPdpt) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × paging.HwPdpt) (Bool
-    × paging.HwPdpt))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (true, hp))
-  | some j =>
-    let i ← root + j
-    if i >= paging.NUM_ENTRIES
-    then ok (done (true, hp))
-    else
-      let t1 ← live_paging.load_entry hardwareHardwareInst t i
-      let i1 ← EntryInst.raw t1
-      let o1 ← paging.encode_pae_pdpte i1 phys_bits
-      match o1 with
-      | none => ok (done (false, hp))
-      | some v => let a ← Array.update hp j v
-                  ok (cont (iter1, a))
+        paging.sync_pae_hw_pdpt_core_loop0 EntryInst hardwareHardwareInst iter1
+          t2 root set_user
+      else
+        paging.sync_pae_hw_pdpt_core_loop0 EntryInst hardwareHardwareInst iter1
+          t root set_user
+partial_fixpoint
 
 /-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]: loop 1:
     Source: 'arch-x86/core/src/paging.rs', lines 612:4-620:1 -/
@@ -3164,10 +2960,25 @@ def paging.sync_pae_hw_pdpt_core_loop1
   (phys_bits : Std.U32) (root : Std.Usize) :
   Result (Bool × paging.HwPdpt)
   := do
-  loop
-    (fun (iter1, hp1) => paging.sync_pae_hw_pdpt_core_loop1.body EntryInst
-      hardwareHardwareInst t phys_bits root iter1 hp1)
-    (iter, hp)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (true, hp)
+  | some j =>
+    let i ← root + j
+    if i >= paging.NUM_ENTRIES
+    then ok (true, hp)
+    else
+      let t1 ← live_paging.load_entry hardwareHardwareInst t i
+      let i1 ← EntryInst.raw t1
+      let o1 ← paging.encode_pae_pdpte i1 phys_bits
+      match o1 with
+      | none => ok (false, hp)
+      | some v =>
+        let a ← Array.update hp j v
+        paging.sync_pae_hw_pdpt_core_loop1 EntryInst hardwareHardwareInst iter1
+          t a phys_bits root
+partial_fixpoint
 
 /-- [arch_x86_core::paging::sync_pae_hw_pdpt_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 597:0-620:1 -/
@@ -3262,34 +3073,6 @@ def paging.flags.NO_EXECUTE : Result Std.U64 := 1#u64 <<< 63#i32
 @[global_simps, irreducible]
 def paging.flags.SOFT_RO : Result Std.U64 := 1#u64 <<< 9#i32
 
-/-- [arch_x86_core::paging::harden_kernel]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 823:4-826:5
-    Visibility: public -/
-@[rust_loop_body]
-def paging.harden_kernel_loop0.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done ctx)
-  | some i =>
-    let t ← live_paging.load_entry hardwareHardwareInst ctx.hw i
-    let i1 ← EntryInst.raw t
-    let i2 ← paging.flags.READ_WRITE
-    let i3 ← lift (~~~ i2)
-    let i4 ← lift (i1 &&& i3)
-    let i5 ← paging.flags.SOFT_RO
-    let raw ← lift (i4 ||| i5)
-    let t1 ← EntryInst.from_raw raw
-    let (_, t2) ← live_paging.swap_entry hardwareHardwareInst ctx.hw i t1
-    ok (cont (iter1, { ctx with hw := t2 }))
-
 /-- [arch_x86_core::paging::harden_kernel]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 823:4-826:5
     Visibility: public -/
@@ -3301,27 +3084,40 @@ def paging.harden_kernel_loop0
   (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.harden_kernel_loop0.body EntryInst
-      hardwareHardwareInst iter1 ctx1)
-    (iter, ctx)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok ctx
+  | some i =>
+    let t ← live_paging.load_entry hardwareHardwareInst ctx.hw i
+    let i1 ← EntryInst.raw t
+    let i2 ← paging.flags.READ_WRITE
+    let i3 ← lift (~~~ i2)
+    let i4 ← lift (i1 &&& i3)
+    let i5 ← paging.flags.SOFT_RO
+    let raw ← lift (i4 ||| i5)
+    let t1 ← EntryInst.from_raw raw
+    let (_, t2) ← live_paging.swap_entry hardwareHardwareInst ctx.hw i t1
+    paging.harden_kernel_loop0 EntryInst hardwareHardwareInst iter1
+      { ctx with hw := t2 }
+partial_fixpoint
 
-/-- [arch_x86_core::paging::harden_kernel]: loop body 1:
+/-- [arch_x86_core::paging::harden_kernel]: loop 1:
     Source: 'arch-x86/core/src/paging.rs', lines 827:4-831:5
     Visibility: public -/
-@[rust_loop_body]
-def paging.harden_kernel_loop1.body
+@[rust_loop]
+def paging.harden_kernel_loop1
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (nx : Bool)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
+  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
+  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) (nx : Bool)
+  :
+  Result (core_state.Core H)
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done ctx)
+  | none => ok ctx
   | some j =>
     let t ← live_paging.load_entry hardwareHardwareInst ctx.hw j
     let i ← EntryInst.raw t
@@ -3338,49 +3134,9 @@ def paging.harden_kernel_loop1.body
       else ok raw
     let t1 ← EntryInst.from_raw raw1
     let (_, t2) ← live_paging.swap_entry hardwareHardwareInst ctx.hw j t1
-    ok (cont (iter1, { ctx with hw := t2 }))
-
-/-- [arch_x86_core::paging::harden_kernel]: loop 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 827:4-831:5
-    Visibility: public -/
-@[rust_loop]
-def paging.harden_kernel_loop1
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) (nx : Bool)
-  :
-  Result (core_state.Core H)
-  := do
-  loop
-    (fun (iter1, ctx1) => paging.harden_kernel_loop1.body EntryInst
-      hardwareHardwareInst nx iter1 ctx1)
-    (iter, ctx)
-
-/-- [arch_x86_core::paging::harden_kernel]: loop body 2:
-    Source: 'arch-x86/core/src/paging.rs', lines 833:8-836:9
-    Visibility: public -/
-@[rust_loop_body]
-def paging.harden_kernel_loop2.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done ctx)
-  | some k =>
-    let t ← live_paging.load_entry hardwareHardwareInst ctx.hw k
-    let i ← EntryInst.raw t
-    let i1 ← paging.flags.NO_EXECUTE
-    let raw ← lift (i ||| i1)
-    let t1 ← EntryInst.from_raw raw
-    let (_, t2) ← live_paging.swap_entry hardwareHardwareInst ctx.hw k t1
-    ok (cont (iter1, { ctx with hw := t2 }))
+    paging.harden_kernel_loop1 EntryInst hardwareHardwareInst iter1
+      { ctx with hw := t2 } nx
+partial_fixpoint
 
 /-- [arch_x86_core::paging::harden_kernel]: loop 2:
     Source: 'arch-x86/core/src/paging.rs', lines 833:8-836:9
@@ -3393,10 +3149,20 @@ def paging.harden_kernel_loop2
   (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.harden_kernel_loop2.body EntryInst
-      hardwareHardwareInst iter1 ctx1)
-    (iter, ctx)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok ctx
+  | some k =>
+    let t ← live_paging.load_entry hardwareHardwareInst ctx.hw k
+    let i ← EntryInst.raw t
+    let i1 ← paging.flags.NO_EXECUTE
+    let raw ← lift (i ||| i1)
+    let t1 ← EntryInst.from_raw raw
+    let (_, t2) ← live_paging.swap_entry hardwareHardwareInst ctx.hw k t1
+    paging.harden_kernel_loop2 EntryInst hardwareHardwareInst iter1
+      { ctx with hw := t2 }
+partial_fixpoint
 
 /-- [arch_x86_core::paging::harden_kernel]:
     Source: 'arch-x86/core/src/paging.rs', lines 814:0-839:1
@@ -3646,29 +3412,6 @@ def boot_paging.init_secondary_legacy
          }
      }, root1)
 
-/-- [arch_x86_core::boot_paging::read_boot_physical]: loop body 1:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 239:8-241:9
-    Visibility: public -/
-@[rust_loop_body]
-def boot_paging.read_boot_physical_loop0_loop0.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (hw : H) (done1 : Std.Usize) (src : Std.Usize)
-  (iter : core.ops.range.Range Std.Usize) (out : Slice Std.U8) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Slice Std.U8))
-    (Slice Std.U8))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done out)
-  | some i =>
-    let i1 ← src + i
-    let i2 ← hardwareHardwareInst.X86Inst.load core.marker.CopyU8 hw i1
-    let i3 ← done1 + i
-    let s ← Slice.update out i3 i2
-    ok (cont (iter1, s))
-
 /-- [arch_x86_core::boot_paging::read_boot_physical]: loop 1:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 239:8-241:9
     Visibility: public -/
@@ -3680,23 +3423,30 @@ def boot_paging.read_boot_physical_loop0_loop0
   (out : Slice Std.U8) (done1 : Std.Usize) (src : Std.Usize) :
   Result (Slice Std.U8)
   := do
-  loop
-    (fun (iter1, out1) => boot_paging.read_boot_physical_loop0_loop0.body
-      hardwareHardwareInst hw done1 src iter1 out1)
-    (iter, out)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok out
+  | some i =>
+    let i1 ← src + i
+    let i2 ← hardwareHardwareInst.X86Inst.load core.marker.CopyU8 hw i1
+    let i3 ← done1 + i
+    let s ← Slice.update out i3 i2
+    boot_paging.read_boot_physical_loop0_loop0 hardwareHardwareInst iter1 hw s
+      done1 src
+partial_fixpoint
 
-/-- [arch_x86_core::boot_paging::read_boot_physical]: loop body 0:
+/-- [arch_x86_core::boot_paging::read_boot_physical]: loop 0:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 232:4-246:5
     Visibility: public -/
-@[rust_loop_body]
-def boot_paging.read_boot_physical_loop0.body
+@[rust_loop]
+def boot_paging.read_boot_physical_loop0
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (window : Std.Usize) (slot : Std.Usize) (hw : H) (physical : Std.U64)
-  (out : Slice Std.U8) (done1 : Std.Usize) :
-  Result (ControlFlow (H × Std.U64 × (Slice Std.U8) × Std.Usize) (Bool × H
-    × (Slice Std.U8)))
+  (hw : H) (physical : Std.U64) (out : Slice Std.U8) (window : Std.Usize)
+  (slot : Std.Usize) (done1 : Std.Usize) :
+  Result (Bool × H × (Slice Std.U8))
   := do
   let i1 := Slice.len out
   if done1 < i1
@@ -3713,7 +3463,7 @@ def boot_paging.read_boot_physical_loop0.body
     let i9 ← lift (~~~ i8)
     let i10 ← lift (base &&& i9)
     if i10 != 0#u64
-    then ok (done (false, hw, out))
+    then ok (false, hw, out)
     else
       let i11 ← base >>> 12#i32
       let t ← pagingEntryInst.new i11 false false
@@ -3730,26 +3480,10 @@ def boot_paging.read_boot_physical_loop0.body
       let i14 ← lift (UScalar.cast .U64 count)
       let physical1 ← physical + i14
       let done2 ← done1 + count
-      ok (cont (hw4, physical1, out1, done2))
-  else ok (done (true, hw, out))
-
-/-- [arch_x86_core::boot_paging::read_boot_physical]: loop 0:
-    Source: 'arch-x86/core/src/boot_paging.rs', lines 232:4-246:5
-    Visibility: public -/
-@[rust_loop]
-def boot_paging.read_boot_physical_loop0
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (hw : H) (physical : Std.U64) (out : Slice Std.U8) (window : Std.Usize)
-  (slot : Std.Usize) (done1 : Std.Usize) :
-  Result (Bool × H × (Slice Std.U8))
-  := do
-  loop
-    (fun (hw1, physical1, out1, done2) =>
-      boot_paging.read_boot_physical_loop0.body hardwareHardwareInst
-      pagingEntryInst i window slot hw1 physical1 out1 done2)
-    (hw, physical, out, done1)
+      boot_paging.read_boot_physical_loop0 hardwareHardwareInst pagingEntryInst
+        i hw4 physical1 out1 window slot done2
+  else ok (true, hw, out)
+partial_fixpoint
 
 /-- [arch_x86_core::boot_paging::read_boot_physical]:
     Source: 'arch-x86/core/src/boot_paging.rs', lines 221:0-248:1
@@ -4975,22 +4709,22 @@ def cpu.piix4_soft_off.closure.Insts.CoreOpsFunctionFnTupleU32U32U32U32.call
     i5)
   coreopsfunctionFnT0TupleU16U32Inst.call t1 cpu.piix4_soft_off.CFG_DATA
 
-/-- [arch_x86_core::cpu::piix4_soft_off]: loop body 0:
+/-- [arch_x86_core::cpu::piix4_soft_off]: loop 0:
     Source: 'arch-x86/core/src/cpu.rs', lines 281:8-298:1 -/
-@[rust_loop_body]
-def cpu.piix4_soft_off_loop.body
+@[rust_loop]
+def cpu.piix4_soft_off_loop
   {T0 : Type _} {T1 : Type _} {T2 : Type _} (coreopsfunctionFnT0TupleU16U32Inst
   : core.ops.function.Fn T0 Std.U16 Std.U32)
   (coreopsfunctionFnT1PairU16U32TupleInst : core.ops.function.Fn T1 (Std.U16 ×
   Std.U32) Unit) (coreopsfunctionFnT2PairU16U16TupleInst : core.ops.function.Fn
-  T2 (Std.U16 × Std.U16) Unit) (inl : T0) (outl : T1) (outw : T2)
-  (iter : core.ops.range.Range Std.U32) :
-  Result (ControlFlow (core.ops.range.Range Std.U32) Unit)
+  T2 (Std.U16 × Std.U16) Unit) (iter : core.ops.range.Range Std.U32)
+  (inl : T0) (outl : T1) (outw : T2) :
+  Result Unit
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
   match o with
-  | none => ok (done ())
+  | none => ok ()
   | some dev =>
     let i ←
       cpu.piix4_soft_off.closure.Insts.CoreOpsFunctionFnTupleU32U32U32U32.call
@@ -4998,7 +4732,10 @@ def cpu.piix4_soft_off_loop.body
         coreopsfunctionFnT1PairU16U32TupleInst
         coreopsfunctionFnT2PairU16U16TupleInst (outl, inl) (dev, 3#u32, 0#u32)
     if i != 1897103494#u32
-    then ok (cont iter1)
+    then
+      cpu.piix4_soft_off_loop coreopsfunctionFnT0TupleU16U32Inst
+        coreopsfunctionFnT1PairU16U32TupleInst
+        coreopsfunctionFnT2PairU16U16TupleInst iter1 inl outl outw
     else
       let i1 ←
         cpu.piix4_soft_off.closure.Insts.CoreOpsFunctionFnTupleU32U32U32U32.call
@@ -5009,7 +4746,7 @@ def cpu.piix4_soft_off_loop.body
       let i2 ← lift (i1 &&& 65472#u32)
       let base ← lift (UScalar.cast .U16 i2)
       if base = 0#u16
-      then ok (done ())
+      then ok ()
       else
         let misc ←
           cpu.piix4_soft_off.closure.Insts.CoreOpsFunctionFnTupleU32U32U32U32.call
@@ -5032,25 +4769,7 @@ def cpu.piix4_soft_off_loop.body
           else ok iter1
         let i4 ← base + 4#u16
         coreopsfunctionFnT2PairU16U16TupleInst.call outw (i4, 8192#u16)
-        ok (done ())
-
-/-- [arch_x86_core::cpu::piix4_soft_off]: loop 0:
-    Source: 'arch-x86/core/src/cpu.rs', lines 281:8-298:1 -/
-@[rust_loop]
-def cpu.piix4_soft_off_loop
-  {T0 : Type _} {T1 : Type _} {T2 : Type _} (coreopsfunctionFnT0TupleU16U32Inst
-  : core.ops.function.Fn T0 Std.U16 Std.U32)
-  (coreopsfunctionFnT1PairU16U32TupleInst : core.ops.function.Fn T1 (Std.U16 ×
-  Std.U32) Unit) (coreopsfunctionFnT2PairU16U16TupleInst : core.ops.function.Fn
-  T2 (Std.U16 × Std.U16) Unit) (iter : core.ops.range.Range Std.U32)
-  (inl : T0) (outl : T1) (outw : T2) :
-  Result Unit
-  := do
-  loop
-    (fun iter1 => cpu.piix4_soft_off_loop.body
-      coreopsfunctionFnT0TupleU16U32Inst coreopsfunctionFnT1PairU16U32TupleInst
-      coreopsfunctionFnT2PairU16U16TupleInst inl outl outw iter1)
-    iter
+partial_fixpoint
 
 /-- [arch_x86_core::cpu::piix4_soft_off]:
     Source: 'arch-x86/core/src/cpu.rs', lines 270:0-298:1 -/
@@ -5507,25 +5226,6 @@ def descriptors.guest_exit_core
       ok (some i4)
     else ok none
 
-/-- [arch_x86_core::descriptors::install_io_policy_core]: loop body 0:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 257:4-260:5
-    Visibility: public -/
-@[rust_loop_body]
-def descriptors.install_io_policy_core_loop.body
-  (denied : Array Std.U8 124#usize) (bitmap : Array Std.U8 125#usize)
-  (i : Std.Usize) :
-  Result (ControlFlow ((Array Std.U8 125#usize) × Std.Usize) (Array Std.U8
-    125#usize))
-  := do
-  let i1 ← arch_abi.raw.IO_POLICY_BYTES
-  if i < i1
-  then
-    let i2 ← Array.index_usize denied i
-    let a ← Array.update bitmap i i2
-    let i3 ← i + 1#usize
-    ok (cont (a, i3))
-  else ok (done bitmap)
-
 /-- [arch_x86_core::descriptors::install_io_policy_core]: loop 0:
     Source: 'arch-x86/core/src/descriptors.rs', lines 257:4-260:5
     Visibility: public -/
@@ -5535,10 +5235,15 @@ def descriptors.install_io_policy_core_loop
   (i : Std.Usize) :
   Result (Array Std.U8 125#usize)
   := do
-  loop
-    (fun (bitmap1, i1) => descriptors.install_io_policy_core_loop.body denied
-      bitmap1 i1)
-    (bitmap, i)
+  let i1 ← arch_abi.raw.IO_POLICY_BYTES
+  if i < i1
+  then
+    let i2 ← Array.index_usize denied i
+    let a ← Array.update bitmap i i2
+    let i3 ← i + 1#usize
+    descriptors.install_io_policy_core_loop denied a i3
+  else ok bitmap
+partial_fixpoint
 
 /-- [arch_x86_core::descriptors::install_io_policy_core]:
     Source: 'arch-x86/core/src/descriptors.rs', lines 254:0-262:1
@@ -6165,15 +5870,15 @@ def live_paging.swap_destination
   let address ← i + i1
   live_paging.swap_window hardwareHardwareInst hw address entry
 
-/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop body 0:
+/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 289:4-298:5 -/
-@[rust_loop_body]
-def paging.share_and_copy_from_phys_low_loop0.body
+@[rust_loop]
+def paging.share_and_copy_from_phys_low_loop0
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (n : Std.Usize)
-  (hw : H) (i : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) H)
+  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
+  (n : Std.Usize) (i : Std.Usize) :
+  Result H
   := do
   if i < n
   then
@@ -6195,33 +5900,20 @@ def paging.share_and_copy_from_phys_low_loop0.body
       else ok (hw, e)
     let hw2 ← live_paging.write_child hardwareHardwareInst hw1 i e1
     let i2 ← i + 1#usize
-    ok (cont (hw2, i2))
-  else ok (done hw)
+    paging.share_and_copy_from_phys_low_loop0 EntryInst hardwareHardwareInst
+      hw2 n i2
+  else ok hw
+partial_fixpoint
 
-/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 289:4-298:5 -/
+/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop 1:
+    Source: 'arch-x86/core/src/paging.rs', lines 302:4-308:5 -/
 @[rust_loop]
-def paging.share_and_copy_from_phys_low_loop0
+def paging.share_and_copy_from_phys_low_loop1
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
   hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
   (n : Std.Usize) (i : Std.Usize) :
   Result H
-  := do
-  loop
-    (fun (hw1, i1) => paging.share_and_copy_from_phys_low_loop0.body EntryInst
-      hardwareHardwareInst n hw1 i1)
-    (hw, i)
-
-/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop body 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 302:4-308:5 -/
-@[rust_loop_body]
-def paging.share_and_copy_from_phys_low_loop1.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (n : Std.Usize)
-  (hw : H) (i : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) H)
   := do
   if i < n
   then
@@ -6237,23 +5929,10 @@ def paging.share_and_copy_from_phys_low_loop1.body
         ok hw2
       else ok hw
     let i1 ← i + 1#usize
-    ok (cont (hw1, i1))
-  else ok (done hw)
-
-/-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 302:4-308:5 -/
-@[rust_loop]
-def paging.share_and_copy_from_phys_low_loop1
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
-  (n : Std.Usize) (i : Std.Usize) :
-  Result H
-  := do
-  loop
-    (fun (hw1, i1) => paging.share_and_copy_from_phys_low_loop1.body EntryInst
-      hardwareHardwareInst n hw1 i1)
-    (hw, i)
+    paging.share_and_copy_from_phys_low_loop1 EntryInst hardwareHardwareInst
+      hw1 n i1
+  else ok hw
+partial_fixpoint
 
 /-- [arch_x86_core::paging::share_and_copy_from_phys_low]:
     Source: 'arch-x86/core/src/paging.rs', lines 280:0-310:1 -/
@@ -6459,9 +6138,9 @@ def paging.prepare_tables
   else
     paging.prepare_table EntryInst hardwareHardwareInst ctx pd true zero_page
 
-/-- [arch_x86_core::pf::resolve_low_pf_core]:
-    Source: 'arch-x86/core/src/pf.rs', lines 15:0-44:1 -/
-def pf.resolve_low_pf_core
+/-- [arch_x86_core::page_fault::resolve_low_pf_core]:
+    Source: 'arch-x86/core/src/page_fault.rs', lines 15:0-44:1 -/
+def page_fault.resolve_low_pf_core
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
   hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
@@ -6749,54 +6428,712 @@ def pf.resolve_low_pf_core
               ok (true, { hw := t1, state := cs })
   else ok (false, ctx1)
 
-/-- [arch_x86_core::mapping::resolve_user_page_in::{closure}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 271:44-273:17 -/
-@[reducible]
-def mapping.resolve_user_page_in.closure (H : Type _) (E : Type _)
-  (Clause0_Guard : Type _) (Clause0_FaultSample : Type _) :=
-  arch_abi.mapping.UserPage
+/-- [arch_x86_core::live_paging::leaf_entry_fast]:
+    Source: 'arch-x86/core/src/live_paging.rs', lines 246:0-261:1
+    Visibility: public -/
+def live_paging.leaf_entry_fast
+  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
+  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
+  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (hw : T1)
+  (page_idx : Std.Usize) (write : Bool) :
+  Result (Option E)
+  := do
+  let epp ← pagingEntryInst.epp
+  let p1 ← paging.parent_index_for_epp page_idx epp
+  let b ← pagingEntryInst.is_pae
+  if b
+  then
+    let p2 ← paging.parent_index_for_epp p1 epp
+    let e2 ← live_paging.load_entry hardwareHardwareInst hw p2
+    let b1 ← pagingEntryInst.present e2
+    if b1
+    then
+      if write
+      then
+        let b2 ← pagingEntryInst.hw_writable e2
+        if b2
+        then
+          let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
+          let b3 ← pagingEntryInst.present e1
+          if b3
+          then
+            if write
+            then
+              let b4 ← pagingEntryInst.hw_writable e1
+              if b4
+              then
+                let t ←
+                  live_paging.load_entry hardwareHardwareInst hw page_idx
+                ok (some t)
+              else ok none
+            else
+              let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
+              ok (some t)
+          else ok none
+        else ok none
+      else
+        let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
+        let b2 ← pagingEntryInst.present e1
+        if b2
+        then
+          if write
+          then
+            let b3 ← pagingEntryInst.hw_writable e1
+            if b3
+            then
+              let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
+              ok (some t)
+            else ok none
+          else
+            let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
+            ok (some t)
+        else ok none
+    else ok none
+  else
+    let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
+    let b1 ← pagingEntryInst.present e1
+    if b1
+    then
+      if write
+      then
+        let b2 ← pagingEntryInst.hw_writable e1
+        if b2
+        then
+          let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
+          ok (some t)
+        else ok none
+      else
+        let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
+        ok (some t)
+    else ok none
 
-/-- [arch_x86_core::high_paging::END]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 14:0-14:29
+/-- [arch_x86_core::mapping::direct_page]:
+    Source: 'arch-x86/core/src/mapping.rs', lines 223:0-229:1 -/
+def mapping.direct_page
+  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
+  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
+  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (hw : T1)
+  (page : arch_abi.mapping.UserPage) (write : Bool) :
+  Result Bool
+  := do
+  let i ← arch_abi.mapping.UserPage.address page
+  let i1 ← lift (UScalar.cast .U64 x86_defs.KERNEL_BASE)
+  if i >= i1
+  then ok false
+  else
+    let i2 ← lift (UScalar.cast .Usize i)
+    let i3 ← arch_abi.PAGE_SIZE
+    let i4 ← i2 / i3
+    let o ←
+      live_paging.leaf_entry_fast pagingEntryInst hardwareHardwareInst hw i4
+        write
+    match o with
+    | none => ok false
+    | some leaf =>
+      let b ← pagingEntryInst.present leaf
+      if b
+      then
+        let i5 ← pagingEntryInst.raw leaf
+        let i6 ← paging.flags.USER
+        let i7 ← lift (i5 &&& i6)
+        if i7 != 0#u64
+        then if write
+             then pagingEntryInst.hw_writable leaf
+             else ok true
+        else ok false
+      else ok false
+
+/-- [arch_x86_core::paging::flags::WRITE_COMBINE]
+    Source: 'arch-x86/core/src/paging.rs', lines 53:4-53:42
     Visibility: public -/
 @[global_simps, irreducible]
-def high_paging.END : Result Std.U64 := 1#u64 <<< 47#i32
+def paging.flags.WRITE_COMBINE : Result Std.U64 := 1#u64 <<< 7#i32
 
-/-- [arch_x86_core::high_paging::START]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 13:0-13:31
-    Visibility: public -/
-@[global_simps, irreducible]
-def high_paging.START : Result Std.U64 := 1#u64 <<< 39#i32
+/-- [arch_x86_core::mapping::zero_mapping]:
+    Source: 'arch-x86/core/src/mapping.rs', lines 34:0-36:1 -/
+def mapping.zero_mapping
+  (zero : arch_abi.mapping.PhysicalFrame) :
+  Result arch_ring0.page_entry.Mapping
+  := do
+  let a ← arch_abi.mapping.Attributes.EXECUTABLE
+  ok
+    { backing := (arch_ring0.page_entry.Backing.Borrowed zero), attributes := a
+    }
 
-/-- [arch_x86_core::pf::RESERVED]
-    Source: 'arch-x86/core/src/pf.rs', lines 13:0-13:39 -/
-@[global_simps, irreducible]
-def pf.RESERVED : Result Std.U64 := paging.flags.NO_ACCESS
+/-- [arch_x86_core::mapping::decode]:
+    Source: 'arch-x86/core/src/mapping.rs', lines 38:0-65:1 -/
+def mapping.decode
+  {E : Type _} (pagingEntryInst : paging.Entry E)
+  (zero : arch_abi.mapping.PhysicalFrame) (entry : E) (inherited_cow : Bool) :
+  Result (core.result.Result arch_ring0.page_entry.PageEntry
+    arch_abi.mapping.MappingError)
+  := do
+  let raw ← pagingEntryInst.raw entry
+  if raw = 0#u64
+  then
+    let m ← mapping.zero_mapping zero
+    ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.CopyOnWrite m))
+  else
+    let i ← paging.flags.PRESENT
+    let i1 ← lift (raw &&& i)
+    if i1 != 0#u64
+    then
+      let i2 ← pagingEntryInst.page entry
+      let r ← arch_abi.mapping.PhysicalFrame.new i2
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let i3 ← paging.flags.FOREIGN
+        let i4 ← lift (raw &&& i3)
+        let backing ←
+          if i4 != 0#u64
+          then ok (arch_ring0.page_entry.Backing.Borrowed val)
+          else ok (arch_ring0.page_entry.Backing.Owned val)
+        let attributes ←
+          arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
+        let i5 ← paging.flags.NO_EXECUTE
+        let i6 ← lift (raw &&& i5)
+        let attributes1 ←
+          if i6 = 0#u64
+          then
+            do
+            let a ← arch_abi.mapping.Attributes.EXECUTABLE
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+              attributes a
+          else ok attributes
+        let i7 ← paging.flags.WRITE_THROUGH
+        let i8 ← lift (raw &&& i7)
+        let attributes2 ←
+          if i8 != 0#u64
+          then
+            do
+            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+              attributes1 a
+          else ok attributes1
+        let i9 ← paging.flags.CACHE_DISABLE
+        let i10 ← lift (raw &&& i9)
+        let attributes3 ←
+          if i10 != 0#u64
+          then
+            do
+            let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+              attributes2 a
+          else ok attributes2
+        let i11 ← paging.flags.WRITE_COMBINE
+        let i12 ← lift (raw &&& i11)
+        let attributes4 ←
+          if i12 != 0#u64
+          then
+            do
+            let a ← arch_abi.mapping.Attributes.PAT
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+              attributes3 a
+          else ok attributes3
+        if i1 != 0#u64
+        then
+          let i13 ← paging.flags.SOFT_RO
+          let i14 ← lift (raw &&& i13)
+          if i14 != 0#u64
+          then
+            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.ReadOnly
+              { backing, attributes := attributes4 }))
+          else
+            let i15 ← paging.flags.READ_WRITE
+            let i16 ← lift (raw &&& i15)
+            if i16 = 0#u64
+            then
+              ok (core.result.Result.Ok
+                (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                { backing, attributes := attributes4 }))
+            else
+              if inherited_cow
+              then
+                if i4 != 0#u64
+                then
+                  ok (core.result.Result.Ok
+                    (arch_ring0.page_entry.PageEntry.Writable
+                    { backing, attributes := attributes4 }))
+                else
+                  ok (core.result.Result.Ok
+                    (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                    { backing, attributes := attributes4 }))
+              else
+                ok (core.result.Result.Ok
+                  (arch_ring0.page_entry.PageEntry.Writable
+                  { backing, attributes := attributes4 }))
+        else
+          ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
+            { backing, attributes := attributes4 }))
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          arch_ring0.page_entry.PageEntry
+          arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError
+          residual
+    else
+      let i2 ← paging.flags.NO_ACCESS
+      let i3 ← lift (raw &&& i2)
+      if i3 = 0#u64
+      then
+        let i4 ← paging.flags.SOFT_RO
+        let i5 ← lift (raw &&& i4)
+        if i5 != 0#u64
+        then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Absent)
+        else
+          ok (core.result.Result.Ok
+            arch_ring0.page_entry.PageEntry.Intercepted)
+      else
+        let i4 ← pagingEntryInst.page entry
+        let r ← arch_abi.mapping.PhysicalFrame.new i4
+        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+        match cf with
+        | core.ops.control_flow.ControlFlow.Continue val =>
+          let i5 ← paging.flags.FOREIGN
+          let i6 ← lift (raw &&& i5)
+          let backing ←
+            if i6 != 0#u64
+            then ok (arch_ring0.page_entry.Backing.Borrowed val)
+            else ok (arch_ring0.page_entry.Backing.Owned val)
+          let attributes ←
+            arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
+          let i7 ← paging.flags.NO_EXECUTE
+          let i8 ← lift (raw &&& i7)
+          let attributes1 ←
+            if i8 = 0#u64
+            then
+              do
+              let a ← arch_abi.mapping.Attributes.EXECUTABLE
+              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                attributes a
+            else ok attributes
+          let i9 ← paging.flags.WRITE_THROUGH
+          let i10 ← lift (raw &&& i9)
+          let attributes2 ←
+            if i10 != 0#u64
+            then
+              do
+              let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                attributes1 a
+            else ok attributes1
+          let i11 ← paging.flags.CACHE_DISABLE
+          let i12 ← lift (raw &&& i11)
+          let attributes3 ←
+            if i12 != 0#u64
+            then
+              do
+              let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                attributes2 a
+            else ok attributes2
+          let i13 ← paging.flags.WRITE_COMBINE
+          let i14 ← lift (raw &&& i13)
+          let attributes4 ←
+            if i14 != 0#u64
+            then
+              do
+              let a ← arch_abi.mapping.Attributes.PAT
+              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                attributes3 a
+            else ok attributes3
+          if i1 != 0#u64
+          then
+            let i15 ← paging.flags.SOFT_RO
+            let i16 ← lift (raw &&& i15)
+            if i16 != 0#u64
+            then
+              ok (core.result.Result.Ok
+                (arch_ring0.page_entry.PageEntry.ReadOnly
+                { backing, attributes := attributes4 }))
+            else
+              let i17 ← paging.flags.READ_WRITE
+              let i18 ← lift (raw &&& i17)
+              if i18 = 0#u64
+              then
+                ok (core.result.Result.Ok
+                  (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                  { backing, attributes := attributes4 }))
+              else
+                if inherited_cow
+                then
+                  if i6 != 0#u64
+                  then
+                    ok (core.result.Result.Ok
+                      (arch_ring0.page_entry.PageEntry.Writable
+                      { backing, attributes := attributes4 }))
+                  else
+                    ok (core.result.Result.Ok
+                      (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                      { backing, attributes := attributes4 }))
+                else
+                  ok (core.result.Result.Ok
+                    (arch_ring0.page_entry.PageEntry.Writable
+                    { backing, attributes := attributes4 }))
+          else
+            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
+              { backing, attributes := attributes4 }))
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            arch_ring0.page_entry.PageEntry
+            arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError
+            residual
 
-/-- [arch_x86_core::pf::BLOCKED]
-    Source: 'arch-x86/core/src/pf.rs', lines 12:0-12:28 -/
-@[global_simps, irreducible] def pf.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
+/-- [arch_x86_core::mapping::read_low_page]: loop 0:
+    Source: 'arch-x86/core/src/mapping.rs', lines 111:4-117:5 -/
+@[rust_loop]
+def mapping.read_low_page_loop0
+  (epp : Std.Usize) (chain : Array Std.Usize 4#usize) (count : Std.Usize)
+  (p : Std.Usize) :
+  Result ((Array Std.Usize 4#usize) × Std.Usize)
+  := do
+  if count < 4#usize
+  then
+    let (_, index_mut_back) ← Array.index_mut_usize chain count
+    let count1 ← count + 1#usize
+    let next ← paging.parent_index_for_epp p epp
+    if next = p
+    then let a := index_mut_back p
+         ok (a, count1)
+    else
+      let a := index_mut_back p
+      mapping.read_low_page_loop0 epp a count1 next
+  else ok (chain, count)
+partial_fixpoint
 
-/-- [arch_x86_core::paging::high_fill_table]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 389:4-392:5 -/
-@[rust_loop_body]
-def paging.high_fill_table_loop.body
+/-- [arch_x86_core::mapping::read_low_page]: loop 1:
+    Source: 'arch-x86/core/src/mapping.rs', lines 120:4-129:1 -/
+@[rust_loop]
+def mapping.read_low_page_loop1
+  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
+  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
+  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
+  (zero : arch_abi.mapping.PhysicalFrame) (idx : Std.Usize)
+  (chain : Array Std.Usize 4#usize) (cow : Bool) (i : Std.Usize) :
+  Result (core.result.Result arch_ring0.page_entry.PageEntry
+    arch_abi.mapping.MappingError)
+  := do
+  if i > 0#usize
+  then
+    let i1 ← i - 1#usize
+    let i2 ← Array.index_usize chain i1
+    let e ← live_paging.load_entry hardwareHardwareInst hw i2
+    let b ← pagingEntryInst.present e
+    if b
+    then
+      let b1 ← pagingEntryInst.hw_writable e
+      if b1
+      then
+        mapping.read_low_page_loop1 pagingEntryInst hardwareHardwareInst hw
+          zero idx chain cow i1
+      else
+        mapping.read_low_page_loop1 pagingEntryInst hardwareHardwareInst hw
+          zero idx chain true i1
+    else
+      let m ← mapping.zero_mapping zero
+      ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.CopyOnWrite
+        m))
+  else
+    let t ← live_paging.load_entry hardwareHardwareInst hw idx
+    mapping.decode pagingEntryInst zero t cow
+partial_fixpoint
+
+/-- [arch_x86_core::mapping::read_low_page]:
+    Source: 'arch-x86/core/src/mapping.rs', lines 105:0-129:1 -/
+def mapping.read_low_page
+  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
+  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
+  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
+  (zero : arch_abi.mapping.PhysicalFrame) (page : arch_abi.mapping.UserPage) :
+  Result (core.result.Result arch_ring0.page_entry.PageEntry
+    arch_abi.mapping.MappingError)
+  := do
+  let epp ← pagingEntryInst.epp
+  let i ← arch_abi.mapping.UserPage.address page
+  let i1 ← i / 4096#u64
+  let idx ← lift (UScalar.cast .Usize i1)
+  let chain := Array.repeat 4#usize 0#usize
+  let p ← paging.parent_index_for_epp idx epp
+  let (chain1, count) ← mapping.read_low_page_loop0 epp chain 0#usize p
+  mapping.read_low_page_loop1 pagingEntryInst hardwareHardwareInst hw zero idx
+    chain1 false count
+
+/-- [arch_x86_core::mapping::zero_frame]:
+    Source: 'arch-x86/core/src/mapping.rs', lines 30:0-32:1 -/
+def mapping.zero_frame
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (fill : paging.Entry64)
-  (temp : Std.Usize) (hw : H) (index : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) H)
+  Clause0_Slot Clause0_Guard Clause0_FaultSample) (hw : H) :
+  Result arch_abi.mapping.PhysicalFrame
   := do
-  if index < 512#usize
+  let i ← hardwareHardwareInst.zero_page
+  let i1 ←
+    live_paging.physical_page_in hardwareHardwareInst.pagingEntryInst
+      hardwareHardwareInst hw i
+  let r ← arch_abi.mapping.PhysicalFrame.new i1
+  core.result.Result.expect arch_abi.mapping.EncodingError.Insts.CoreFmtDebug r
+    (toStr "invalid zero frame")
+
+/-- [arch_x86_core::live_paging::sync_high_user_alias_in]:
+    Source: 'arch-x86/core/src/live_paging.rs', lines 265:0-272:1
+    Visibility: public -/
+def live_paging.sync_high_user_alias_in
+  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
+  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (hw : H)
+  (phys_frame : Std.U64) :
+  Result (Std.Usize × H)
+  := do
+  let alias_va ← hardwareHardwareInst.ipc_alias
+  let i ← arch_abi.PAGE_SIZE
+  let vpage ← alias_va / i
+  let i1 ← lift (UScalar.cast .U64 i)
+  let i2 ← phys_frame * i1
+  let i3 ← paging.flags.PRESENT
+  let i4 ← lift (i2 ||| i3)
+  let i5 ← paging.flags.READ_WRITE
+  let i6 ← lift (i4 ||| i5)
+  let leaf ← live_paging.kernel_leaf pagingEntryInst vpage i6
+  let (_, hw1) ←
+    live_paging.write_kernel hardwareHardwareInst pagingEntryInst hw leaf
+  let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 alias_va
+  ok (alias_va, hw2)
+
+/-- [arch_x86_core::live_paging::read_slot_in]:
+    Source: 'arch-x86/core/src/live_paging.rs', lines 360:0-369:1 -/
+def live_paging.read_slot_in
+  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
+  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (hw : H)
+  (page : Std.U64) (index : Std.Usize) :
+  Result (paging.Entry64 × H)
+  := do
+  let (saved, hw1) ← live_paging.temp_swap_in hardwareHardwareInst hw page
+  let i ← hardwareHardwareInst.temp_window
+  let i1 ←
+    live_paging.temp_entry_address
+      paging.Entry64.Insts.Arch_x86_corePagingEntry i index
+  let entry ←
+    hardwareHardwareInst.X86Inst.load paging.Entry64.Insts.CoreMarkerCopy hw1
+      i1
+  let (_, hw2) ← live_paging.temp_swap_in hardwareHardwareInst hw1 saved
+  ok (entry, hw2)
+
+/-- [arch_x86_core::live_paging::pml4_entry]:
+    Source: 'arch-x86/core/src/live_paging.rs', lines 343:0-346:1
+    Visibility: public -/
+def live_paging.pml4_entry
+  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
+  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
+  Clause0_Slot Clause0_Guard Clause0_FaultSample) (hw : H) (index : Std.Usize)
+  :
+  Result paging.Entry64
+  := do
+  massert (index < 512#usize)
+  let i ← hardwareHardwareInst.pml4_window
+  let i1 ← index * 8#usize
+  let i2 ← i + i1
+  hardwareHardwareInst.X86Inst.load paging.Entry64.Insts.CoreMarkerCopy hw i2
+
+/-- [arch_x86_core::high_paging::BLOCKED]
+    Source: 'arch-x86/core/src/high_paging.rs', lines 16:0-16:28 -/
+@[global_simps, irreducible]
+def high_paging.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
+
+/-- [arch_x86_core::high_paging::RESERVED]
+    Source: 'arch-x86/core/src/high_paging.rs', lines 15:0-15:30 -/
+@[global_simps, irreducible]
+def high_paging.RESERVED : Result Std.U64 := 1#u64 <<< 10#i32
+
+/-- [arch_x86_core::high_paging::decode_uniform]:
+    Source: 'arch-x86/core/src/high_paging.rs', lines 62:0-74:1 -/
+def high_paging.decode_uniform
+  (zero : arch_abi.mapping.PhysicalFrame) (entry : paging.Entry64) :
+  Result (core.result.Result arch_ring0.page_entry.PageEntry
+    arch_abi.mapping.MappingError)
+  := do
+  let i ← paging.Entry64.Insts.Arch_x86_corePagingEntry.raw entry
+  if i = 0#u64
+  then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Absent)
+  else
+    let i1 ← high_paging.RESERVED
+    let i2 ← lift (i &&& i1)
+    if i2 = 0#u64
+    then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Intercepted)
+    else
+      let i3 ← lift (~~~ i1)
+      let i4 ← lift (i &&& i3)
+      let i5 ← high_paging.BLOCKED
+      let i6 ← lift (~~~ i5)
+      let i7 ← lift (i4 &&& i6)
+      let i8 ← paging.flags.PRESENT
+      let i9 ← lift (i7 ||| i8)
+      let r ←
+        mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry zero i9
+          false
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        let i10 ← lift (i &&& i5)
+        if i10 != 0#u64
+        then
+          match val with
+          | arch_ring0.page_entry.PageEntry.Absent =>
+            ok (core.result.Result.Err
+              arch_abi.mapping.MappingError.InvalidFrame)
+          | arch_ring0.page_entry.PageEntry.Intercepted =>
+            ok (core.result.Result.Err
+              arch_abi.mapping.MappingError.InvalidFrame)
+          | arch_ring0.page_entry.PageEntry.NoAccess _ =>
+            ok (core.result.Result.Err
+              arch_abi.mapping.MappingError.InvalidFrame)
+          | arch_ring0.page_entry.PageEntry.ReadOnly m =>
+            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
+              m))
+          | arch_ring0.page_entry.PageEntry.Writable m =>
+            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
+              m))
+          | arch_ring0.page_entry.PageEntry.CopyOnWrite m =>
+            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
+              m))
+        else ok (core.result.Result.Ok val)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          arch_ring0.page_entry.PageEntry (core.convert.FromSame
+          arch_abi.mapping.MappingError) residual
+
+/-- [arch_x86_core::high_paging::supported]:
+    Source: 'arch-x86/core/src/high_paging.rs', lines 18:0-20:1 -/
+def high_paging.supported (cpu : paging.CpuPaging) : Result Bool := do
+  paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq cpu.mode
+    paging.CoreCpuMode.Compat
+
+/-- [arch_x86_core::high_paging::read_run]: loop 0:
+    Source: 'arch-x86/core/src/high_paging.rs', lines 102:4-122:5 -/
+@[rust_loop]
+def high_paging.read_run_loop
+  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
+  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
+  (zero : arch_abi.mapping.PhysicalFrame) (maximum : Std.Usize)
+  (address : Std.U64) (entry : paging.Entry64) (inherited_cow : Bool)
+  (level : Std.U32) :
+  Result ((core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
+    arch_abi.mapping.MappingError) × H)
+  := do
+  let b ←
+    paging.Entry.present.default paging.Entry64.Insts.Arch_x86_corePagingEntry
+      entry
+  if b
   then
-    let i ← index * 8#usize
-    let i1 ← temp + i
-    let hw1 ←
-      hardwareHardwareInst.X86Inst.store paging.Entry64.Insts.CoreMarkerCopy hw
-        i1 fill
-    let index1 ← index + 1#usize
-    ok (cont (hw1, index1))
-  else ok (done hw)
+    if level = 0#u32
+    then
+      let r ←
+        mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry zero entry
+          inherited_cow
+      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+      match cf with
+      | core.ops.control_flow.ControlFlow.Continue val =>
+        ok (core.result.Result.Ok (val, 1#usize), t)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r1 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            (arch_ring0.page_entry.PageEntry × Std.Usize)
+            (core.convert.FromSame arch_abi.mapping.MappingError) residual
+        ok (r1, t)
+    else
+      let b1 ←
+        paging.Entry.hw_writable.default
+          paging.Entry64.Insts.Arch_x86_corePagingEntry entry
+      let i ← level - 1#u32
+      let i1 ← 9#u32 * i
+      let i2 ← 12#u32 + i1
+      let i3 ← address >>> i2
+      let i4 ← lift (i3 &&& 511#u64)
+      let index ← lift (UScalar.cast .Usize i4)
+      let i5 ←
+        paging.Entry.page.default paging.Entry64.Insts.Arch_x86_corePagingEntry
+          entry
+      let (entry1, t1) ←
+        live_paging.read_slot_in hardwareHardwareInst pagingEntryInst t i5
+          index
+      high_paging.read_run_loop hardwareHardwareInst pagingEntryInst t1 zero
+        maximum address entry1 (inherited_cow || (¬ b1)) i
+  else
+    let i ← 9#u32 * level
+    let i1 ← 12#u32 + i
+    let span ← 1#u64 <<< i1
+    let i2 ← span - 1#u64
+    let i3 ← lift (address &&& i2)
+    let i4 ← span - i3
+    let i5 ← i4 / 4096#u64
+    let i6 ← lift (UScalar.cast .U64 maximum)
+    let i7 ← lift (core.cmp.impls.OrdU64.min i5 i6)
+    let remaining ← lift (UScalar.cast .Usize i7)
+    let r ← high_paging.decode_uniform zero entry
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      if inherited_cow
+      then
+        match val with
+        | arch_ring0.page_entry.PageEntry.Absent =>
+          ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.Absent,
+            remaining), t)
+        | arch_ring0.page_entry.PageEntry.Intercepted =>
+          ok (core.result.Result.Ok
+            (arch_ring0.page_entry.PageEntry.Intercepted, remaining), t)
+        | arch_ring0.page_entry.PageEntry.NoAccess _ =>
+          ok (core.result.Result.Ok (val, remaining), t)
+        | arch_ring0.page_entry.PageEntry.ReadOnly _ =>
+          ok (core.result.Result.Ok (val, remaining), t)
+        | arch_ring0.page_entry.PageEntry.Writable m =>
+          let (b1, b2) ←
+            match m.backing with
+            | arch_ring0.page_entry.Backing.Owned _ => ok (m.backing, true)
+            | arch_ring0.page_entry.Backing.Borrowed _ => ok (m.backing, false)
+          if b2
+          then
+            ok (core.result.Result.Ok
+              (arch_ring0.page_entry.PageEntry.CopyOnWrite
+              { m with backing := b1 }, remaining), t)
+          else ok (core.result.Result.Ok (val, remaining), t)
+        | arch_ring0.page_entry.PageEntry.CopyOnWrite _ =>
+          ok (core.result.Result.Ok (val, remaining), t)
+      else ok (core.result.Result.Ok (val, remaining), t)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          (arch_ring0.page_entry.PageEntry × Std.Usize) (core.convert.FromSame
+          arch_abi.mapping.MappingError) residual
+      ok (r1, t)
+partial_fixpoint
+
+/-- [arch_x86_core::high_paging::read_run]:
+    Source: 'arch-x86/core/src/high_paging.rs', lines 90:0-123:1 -/
+def high_paging.read_run
+  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
+  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
+  (ctx : core_state.Core H) (zero : arch_abi.mapping.PhysicalFrame)
+  (page : arch_abi.mapping.UserPage) (maximum : Std.Usize) :
+  Result ((core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
+    arch_abi.mapping.MappingError) × (core_state.Core H))
+  := do
+  let _ ← hardwareHardwareInst.lock ctx.hw
+  let b ← high_paging.supported ctx.state.paging
+  if b
+  then
+    let address ← arch_abi.mapping.UserPage.address page
+    let i ← address >>> 39#i32
+    let i1 ← lift (UScalar.cast .Usize i)
+    let entry ← live_paging.pml4_entry hardwareHardwareInst ctx.hw i1
+    let (r, t) ←
+      high_paging.read_run_loop hardwareHardwareInst pagingEntryInst 
+        ctx.hw zero maximum address entry false 3#u32
+    ok (r, { ctx with hw := t })
+  else
+    ok (core.result.Result.Err arch_abi.mapping.MappingError.Unsupported, ctx)
 
 /-- [arch_x86_core::paging::high_fill_table]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 389:4-392:5 -/
@@ -6808,10 +7145,17 @@ def paging.high_fill_table_loop
   (fill : paging.Entry64) (temp : Std.Usize) (index : Std.Usize) :
   Result H
   := do
-  loop
-    (fun (hw1, index1) => paging.high_fill_table_loop.body hardwareHardwareInst
-      fill temp hw1 index1)
-    (hw, index)
+  if index < 512#usize
+  then
+    let i ← index * 8#usize
+    let i1 ← temp + i
+    let hw1 ←
+      hardwareHardwareInst.X86Inst.store paging.Entry64.Insts.CoreMarkerCopy hw
+        i1 fill
+    let index1 ← index + 1#usize
+    paging.high_fill_table_loop hardwareHardwareInst hw1 fill temp index1
+  else ok hw
+partial_fixpoint
 
 /-- [arch_x86_core::paging::high_fill_table]:
     Source: 'arch-x86/core/src/paging.rs', lines 385:0-394:1 -/
@@ -6920,15 +7264,15 @@ def paging.Entry64.page_num (self : paging.Entry64) : Result Std.U64 := do
   let i ← lift (self &&& paging.ADDR_MASK_64)
   i >>> 12#i32
 
-/-- [arch_x86_core::paging::high_table_core]: loop body 0:
+/-- [arch_x86_core::paging::high_table_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 467:8-476:9 -/
-@[rust_loop_body]
-def paging.high_table_core_loop.body
+@[rust_loop]
+def paging.high_table_core_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (old_page : Std.U64)
-  (page : Std.U64) (t : H) (index : Std.Usize) :
-  Result (ControlFlow (H × Std.Usize) H)
+  Clause0_Slot Clause0_Guard Clause0_FaultSample) (t : H) (old_page : Std.U64)
+  (page : Std.U64) (index : Std.Usize) :
+  Result H
   := do
   if index < 512#usize
   then
@@ -6950,23 +7294,9 @@ def paging.high_table_core_loop.body
     let t3 ←
       paging.high_write_table hardwareHardwareInst t2 page index child1
     let index1 ← index + 1#usize
-    ok (cont (t3, index1))
-  else ok (done t)
-
-/-- [arch_x86_core::paging::high_table_core]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 467:8-476:9 -/
-@[rust_loop]
-def paging.high_table_core_loop
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (t : H) (old_page : Std.U64)
-  (page : Std.U64) (index : Std.Usize) :
-  Result H
-  := do
-  loop
-    (fun (t1, index1) => paging.high_table_core_loop.body hardwareHardwareInst
-      old_page page t1 index1)
-    (t, index)
+    paging.high_table_core_loop hardwareHardwareInst t3 old_page page index1
+  else ok t
+partial_fixpoint
 
 /-- [arch_x86_core::paging::high_table_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 447:0-483:1 -/
@@ -7039,46 +7369,50 @@ def paging.Entry64.is_foreign (self : paging.Entry64) : Result Bool := do
   let i1 ← lift (self &&& i)
   ok (i1 != 0#u64)
 
-/-- [arch_x86_core::live_paging::pml4_entry]:
-    Source: 'arch-x86/core/src/live_paging.rs', lines 343:0-346:1
+/-- [arch_x86_core::high_paging::END]
+    Source: 'arch-x86/core/src/high_paging.rs', lines 14:0-14:29
     Visibility: public -/
-def live_paging.pml4_entry
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (hw : H) (index : Std.Usize)
-  :
-  Result paging.Entry64
-  := do
-  massert (index < 512#usize)
-  let i ← hardwareHardwareInst.pml4_window
-  let i1 ← index * 8#usize
-  let i2 ← i + i1
-  hardwareHardwareInst.X86Inst.load paging.Entry64.Insts.CoreMarkerCopy hw i2
+@[global_simps, irreducible]
+def high_paging.END : Result Std.U64 := 1#u64 <<< 47#i32
 
-/-- [arch_x86_core::pf::resolve_high_pf_core]: loop body 0:
-    Source: 'arch-x86/core/src/pf.rs', lines 72:4-79:5 -/
-@[rust_loop_body]
-def pf.resolve_high_pf_core_loop.body
+/-- [arch_x86_core::high_paging::START]
+    Source: 'arch-x86/core/src/high_paging.rs', lines 13:0-13:31
+    Visibility: public -/
+@[global_simps, irreducible]
+def high_paging.START : Result Std.U64 := 1#u64 <<< 39#i32
+
+/-- [arch_x86_core::page_fault::RESERVED]
+    Source: 'arch-x86/core/src/page_fault.rs', lines 13:0-13:39 -/
+@[global_simps, irreducible]
+def page_fault.RESERVED : Result Std.U64 := paging.flags.NO_ACCESS
+
+/-- [arch_x86_core::page_fault::BLOCKED]
+    Source: 'arch-x86/core/src/page_fault.rs', lines 12:0-12:28 -/
+@[global_simps, irreducible]
+def page_fault.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
+
+/-- [arch_x86_core::page_fault::resolve_high_pf_core]: loop 0:
+    Source: 'arch-x86/core/src/page_fault.rs', lines 72:4-79:5 -/
+@[rust_loop]
+def page_fault.resolve_high_pf_core_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (address : Std.U64)
-  (iter : core.array.iter.IntoIter Std.U32 2#usize) (t : H)
-  (cs : core_state.CoreState) (table : Std.U64) :
-  Result (ControlFlow ((core.array.iter.IntoIter Std.U32 2#usize) × H ×
-    core_state.CoreState × Std.U64) (H × core_state.CoreState × Std.U64 ×
-    Bool))
+  Clause0_Slot Clause0_Guard Clause0_FaultSample)
+  (iter : core.array.iter.IntoIter Std.U32 2#usize) (address : Std.U64) 
+  (t : H) (cs : core_state.CoreState) (table : Std.U64) :
+  Result (H × core_state.CoreState × Std.U64 × Bool)
   := do
   let (o, iter1) ←
     core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
   match o with
-  | none => ok (done (t, cs, table, true))
+  | none => ok (t, cs, table, true)
   | some shift =>
     let i ← address >>> shift
     let i1 ← lift (i &&& 511#u64)
     let idx ← lift (UScalar.cast .Usize i1)
     let (entry, t1) ← paging.high_read_table hardwareHardwareInst t table idx
     if entry = 0#u64
-    then ok (done (t1, cs, table, false))
+    then ok (t1, cs, table, false)
     else
       let (o1, ctx, entry1) ←
         paging.high_table_core hardwareHardwareInst { hw := t1, state := cs }
@@ -7088,27 +7422,13 @@ def pf.resolve_high_pf_core_loop.body
           "user access has no supplied table page")
       let t2 ←
         paging.high_write_table hardwareHardwareInst ctx.hw table idx entry1
-      ok (cont (iter1, t2, ctx.state, next))
+      page_fault.resolve_high_pf_core_loop hardwareHardwareInst iter1 address
+        t2 ctx.state next
+partial_fixpoint
 
-/-- [arch_x86_core::pf::resolve_high_pf_core]: loop 0:
-    Source: 'arch-x86/core/src/pf.rs', lines 72:4-79:5 -/
-@[rust_loop]
-def pf.resolve_high_pf_core_loop
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (iter : core.array.iter.IntoIter Std.U32 2#usize) (address : Std.U64) 
-  (t : H) (cs : core_state.CoreState) (table : Std.U64) :
-  Result (H × core_state.CoreState × Std.U64 × Bool)
-  := do
-  loop
-    (fun (iter1, t1, cs1, table1) => pf.resolve_high_pf_core_loop.body
-      hardwareHardwareInst address iter1 t1 cs1 table1)
-    (iter, t, cs, table)
-
-/-- [arch_x86_core::pf::resolve_high_pf_core]:
-    Source: 'arch-x86/core/src/pf.rs', lines 59:0-104:1 -/
-def pf.resolve_high_pf_core
+/-- [arch_x86_core::page_fault::resolve_high_pf_core]:
+    Source: 'arch-x86/core/src/page_fault.rs', lines 59:0-104:1 -/
+def page_fault.resolve_high_pf_core
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (address : Std.U64)
@@ -7137,8 +7457,8 @@ def pf.resolve_high_pf_core
         Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
           (Array.make 2#usize [ 30#u32, 21#u32 ])
       let (t1, cs, table1, found) ←
-        pf.resolve_high_pf_core_loop hardwareHardwareInst iter address t
-          ctx1.state table
+        page_fault.resolve_high_pf_core_loop hardwareHardwareInst iter address
+          t ctx1.state table
       if found
       then
         let i4 ← address >>> 12#i32
@@ -7596,12 +7916,12 @@ def pf.resolve_high_pf_core
                   let i8 ← paging.Entry64.page_num e01
                   ok (some i8, { ctx2 with hw := t3 })
           else
-            let i6 ← pf.RESERVED
+            let i6 ← page_fault.RESERVED
             let i7 ← lift (e0 &&& i6)
             if i7 = 0#u64
             then ok (none, { hw := t2, state := cs })
             else
-              let i8 ← pf.BLOCKED
+              let i8 ← page_fault.BLOCKED
               let i9 ← lift (e0 &&& i8)
               if i9 != 0#u64
               then ok (none, { hw := t2, state := cs })
@@ -8115,836 +8435,11 @@ def high_paging.resolve
   (execute : Bool) :
   Result ((Option Std.U64) × (core_state.Core H))
   := do
-  pf.resolve_high_pf_core hardwareHardwareInst address write_access execute ctx
-
-/-- [arch_x86_core::mapping::resolve_user_page_in::{impl core::ops::function::FnOnce<(&'_2 mut arch_x86_core::core_state::Core<H>,), core::result::Result<u64, arch_abi::mapping::MappingError>> for arch_x86_core::mapping::resolve_user_page_in::{closure}<'_0, '_1, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 271:44-273:17 -/
-def
-  mapping.resolve_user_page_in.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CoreResultU64MappingError.call_once
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (c : mapping.resolve_user_page_in.closure H E Clause0_Guard
-  Clause0_FaultSample) (tupled_args : core_state.Core H) :
-  Result ((core.result.Result Std.U64 arch_abi.mapping.MappingError) ×
-    (core_state.Core H))
-  := do
-  let i ← arch_abi.mapping.UserPage.address c
-  let (o, tupled_args1) ←
-    high_paging.resolve hardwareHardwareInst pagingEntryInst tupled_args i true
-      false
-  let r ←
-    core.option.Option.ok_or o arch_abi.mapping.MappingError.InvalidAddress
-  ok (r, tupled_args1)
-
-/-- Trait implementation: [arch_x86_core::mapping::resolve_user_page_in::{impl core::ops::function::FnOnce<(&'_2 mut arch_x86_core::core_state::Core<H>,), core::result::Result<u64, arch_abi::mapping::MappingError>> for arch_x86_core::mapping::resolve_user_page_in::{closure}<'_0, '_1, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 271:44-273:17 -/
-@[reducible]
-def
-  mapping.resolve_user_page_in.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CoreResultU64MappingError
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) :
-  core.ops.function.FnOnce (mapping.resolve_user_page_in.closure H E
-  Clause0_Guard Clause0_FaultSample) (core_state.Core H) (core.result.Result
-  Std.U64 arch_abi.mapping.MappingError) := {
-  call_once :=
-    mapping.resolve_user_page_in.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CoreResultU64MappingError.call_once
-    hardwareHardwareInst pagingEntryInst
-}
-
-/-- [arch_x86_core::mapping::as_guest_fault]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 229:0-235:1 -/
-def mapping.as_guest_fault
-  {H : Type _} {T : Type _} {T2 : Type _} {Clause0_Slot : Type _}
-  {Clause0_Guard : Type _} {Clause0_FaultSample : Type _} (hardwareHardwareInst
-  : hardware.Hardware H Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (coreopsfunctionFnOnceT2TupleMut0CoreResultTMappingErrorInst :
-  core.ops.function.FnOnce T2 (core_state.Core H) (core.result.Result T
-  arch_abi.mapping.MappingError)) (ctx : core_state.Core H) (f : T2) :
-  Result ((core.result.Result T arch_abi.mapping.MappingError) ×
-    (core_state.Core H))
-  := do
-  let b ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
-  if b
-  then
-    let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
-    let (res, ctx1) ←
-      coreopsfunctionFnOnceT2TupleMut0CoreResultTMappingErrorInst.call_once f
-        { ctx with state := { ctx.state with supply := { core := sc } } }
-    let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
-    ok (res,
-      { ctx1 with state := { ctx1.state with supply := { core := sc1 } } })
-  else ok (core.result.Result.Err arch_abi.mapping.MappingError.NeedPages, ctx)
-
-/-- [arch_x86_core::live_paging::leaf_entry_fast]:
-    Source: 'arch-x86/core/src/live_paging.rs', lines 246:0-261:1
-    Visibility: public -/
-def live_paging.leaf_entry_fast
-  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (hw : T1)
-  (page_idx : Std.Usize) (write : Bool) :
-  Result (Option E)
-  := do
-  let epp ← pagingEntryInst.epp
-  let p1 ← paging.parent_index_for_epp page_idx epp
-  let b ← pagingEntryInst.is_pae
-  if b
-  then
-    let p2 ← paging.parent_index_for_epp p1 epp
-    let e2 ← live_paging.load_entry hardwareHardwareInst hw p2
-    let b1 ← pagingEntryInst.present e2
-    if b1
-    then
-      if write
-      then
-        let b2 ← pagingEntryInst.hw_writable e2
-        if b2
-        then
-          let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
-          let b3 ← pagingEntryInst.present e1
-          if b3
-          then
-            if write
-            then
-              let b4 ← pagingEntryInst.hw_writable e1
-              if b4
-              then
-                let t ←
-                  live_paging.load_entry hardwareHardwareInst hw page_idx
-                ok (some t)
-              else ok none
-            else
-              let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
-              ok (some t)
-          else ok none
-        else ok none
-      else
-        let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
-        let b2 ← pagingEntryInst.present e1
-        if b2
-        then
-          if write
-          then
-            let b3 ← pagingEntryInst.hw_writable e1
-            if b3
-            then
-              let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
-              ok (some t)
-            else ok none
-          else
-            let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
-            ok (some t)
-        else ok none
-    else ok none
-  else
-    let e1 ← live_paging.load_entry hardwareHardwareInst hw p1
-    let b1 ← pagingEntryInst.present e1
-    if b1
-    then
-      if write
-      then
-        let b2 ← pagingEntryInst.hw_writable e1
-        if b2
-        then
-          let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
-          ok (some t)
-        else ok none
-      else
-        let t ← live_paging.load_entry hardwareHardwareInst hw page_idx
-        ok (some t)
-    else ok none
-
-/-- [arch_x86_core::mapping::direct_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 221:0-227:1 -/
-def mapping.direct_page
-  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware T1 E Clause1_Guard Clause1_FaultSample) (hw : T1)
-  (page : arch_abi.mapping.UserPage) (write : Bool) :
-  Result Bool
-  := do
-  let i ← arch_abi.mapping.UserPage.address page
-  let i1 ← lift (UScalar.cast .U64 x86_defs.KERNEL_BASE)
-  if i >= i1
-  then ok false
-  else
-    let i2 ← lift (UScalar.cast .Usize i)
-    let i3 ← arch_abi.PAGE_SIZE
-    let i4 ← i2 / i3
-    let o ←
-      live_paging.leaf_entry_fast pagingEntryInst hardwareHardwareInst hw i4
-        write
-    match o with
-    | none => ok false
-    | some leaf =>
-      let b ← pagingEntryInst.present leaf
-      if b
-      then
-        let i5 ← pagingEntryInst.raw leaf
-        let i6 ← paging.flags.USER
-        let i7 ← lift (i5 &&& i6)
-        if i7 != 0#u64
-        then if write
-             then pagingEntryInst.hw_writable leaf
-             else ok true
-        else ok false
-      else ok false
-
-/-- [arch_x86_core::paging::flags::WRITE_COMBINE]
-    Source: 'arch-x86/core/src/paging.rs', lines 53:4-53:42
-    Visibility: public -/
-@[global_simps, irreducible]
-def paging.flags.WRITE_COMBINE : Result Std.U64 := 1#u64 <<< 7#i32
-
-/-- [arch_x86_core::mapping::zero_mapping]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 34:0-36:1 -/
-def mapping.zero_mapping
-  (zero : arch_abi.mapping.PhysicalFrame) :
-  Result arch_ring0.page_entry.Mapping
-  := do
-  let a ← arch_abi.mapping.Attributes.EXECUTABLE
-  ok
-    { backing := (arch_ring0.page_entry.Backing.Borrowed zero), attributes := a
-    }
-
-/-- [arch_x86_core::mapping::decode]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 38:0-65:1 -/
-def mapping.decode
-  {E : Type _} (pagingEntryInst : paging.Entry E)
-  (zero : arch_abi.mapping.PhysicalFrame) (entry : E) (inherited_cow : Bool) :
-  Result (core.result.Result arch_ring0.page_entry.PageEntry
-    arch_abi.mapping.MappingError)
-  := do
-  let raw ← pagingEntryInst.raw entry
-  if raw = 0#u64
-  then
-    let m ← mapping.zero_mapping zero
-    ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.CopyOnWrite m))
-  else
-    let i ← paging.flags.PRESENT
-    let i1 ← lift (raw &&& i)
-    if i1 != 0#u64
-    then
-      let i2 ← pagingEntryInst.page entry
-      let r ← arch_abi.mapping.PhysicalFrame.new i2
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        let i3 ← paging.flags.FOREIGN
-        let i4 ← lift (raw &&& i3)
-        let backing ←
-          if i4 != 0#u64
-          then ok (arch_ring0.page_entry.Backing.Borrowed val)
-          else ok (arch_ring0.page_entry.Backing.Owned val)
-        let attributes ←
-          arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
-        let i5 ← paging.flags.NO_EXECUTE
-        let i6 ← lift (raw &&& i5)
-        let attributes1 ←
-          if i6 = 0#u64
-          then
-            do
-            let a ← arch_abi.mapping.Attributes.EXECUTABLE
-            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes a
-          else ok attributes
-        let i7 ← paging.flags.WRITE_THROUGH
-        let i8 ← lift (raw &&& i7)
-        let attributes2 ←
-          if i8 != 0#u64
-          then
-            do
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes1 a
-          else ok attributes1
-        let i9 ← paging.flags.CACHE_DISABLE
-        let i10 ← lift (raw &&& i9)
-        let attributes3 ←
-          if i10 != 0#u64
-          then
-            do
-            let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
-            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes2 a
-          else ok attributes2
-        let i11 ← paging.flags.WRITE_COMBINE
-        let i12 ← lift (raw &&& i11)
-        let attributes4 ←
-          if i12 != 0#u64
-          then
-            do
-            let a ← arch_abi.mapping.Attributes.PAT
-            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes3 a
-          else ok attributes3
-        if i1 != 0#u64
-        then
-          let i13 ← paging.flags.SOFT_RO
-          let i14 ← lift (raw &&& i13)
-          if i14 != 0#u64
-          then
-            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.ReadOnly
-              { backing, attributes := attributes4 }))
-          else
-            let i15 ← paging.flags.READ_WRITE
-            let i16 ← lift (raw &&& i15)
-            if i16 = 0#u64
-            then
-              ok (core.result.Result.Ok
-                (arch_ring0.page_entry.PageEntry.CopyOnWrite
-                { backing, attributes := attributes4 }))
-            else
-              if inherited_cow
-              then
-                if i4 != 0#u64
-                then
-                  ok (core.result.Result.Ok
-                    (arch_ring0.page_entry.PageEntry.Writable
-                    { backing, attributes := attributes4 }))
-                else
-                  ok (core.result.Result.Ok
-                    (arch_ring0.page_entry.PageEntry.CopyOnWrite
-                    { backing, attributes := attributes4 }))
-              else
-                ok (core.result.Result.Ok
-                  (arch_ring0.page_entry.PageEntry.Writable
-                  { backing, attributes := attributes4 }))
-        else
-          ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
-            { backing, attributes := attributes4 }))
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          arch_ring0.page_entry.PageEntry
-          arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError
-          residual
-    else
-      let i2 ← paging.flags.NO_ACCESS
-      let i3 ← lift (raw &&& i2)
-      if i3 = 0#u64
-      then
-        let i4 ← paging.flags.SOFT_RO
-        let i5 ← lift (raw &&& i4)
-        if i5 != 0#u64
-        then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Absent)
-        else
-          ok (core.result.Result.Ok
-            arch_ring0.page_entry.PageEntry.Intercepted)
-      else
-        let i4 ← pagingEntryInst.page entry
-        let r ← arch_abi.mapping.PhysicalFrame.new i4
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
-          let i5 ← paging.flags.FOREIGN
-          let i6 ← lift (raw &&& i5)
-          let backing ←
-            if i6 != 0#u64
-            then ok (arch_ring0.page_entry.Backing.Borrowed val)
-            else ok (arch_ring0.page_entry.Backing.Owned val)
-          let attributes ←
-            arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
-          let i7 ← paging.flags.NO_EXECUTE
-          let i8 ← lift (raw &&& i7)
-          let attributes1 ←
-            if i8 = 0#u64
-            then
-              do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
-              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes a
-            else ok attributes
-          let i9 ← paging.flags.WRITE_THROUGH
-          let i10 ← lift (raw &&& i9)
-          let attributes2 ←
-            if i10 != 0#u64
-            then
-              do
-              let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes1 a
-            else ok attributes1
-          let i11 ← paging.flags.CACHE_DISABLE
-          let i12 ← lift (raw &&& i11)
-          let attributes3 ←
-            if i12 != 0#u64
-            then
-              do
-              let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
-              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes2 a
-            else ok attributes2
-          let i13 ← paging.flags.WRITE_COMBINE
-          let i14 ← lift (raw &&& i13)
-          let attributes4 ←
-            if i14 != 0#u64
-            then
-              do
-              let a ← arch_abi.mapping.Attributes.PAT
-              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes3 a
-            else ok attributes3
-          if i1 != 0#u64
-          then
-            let i15 ← paging.flags.SOFT_RO
-            let i16 ← lift (raw &&& i15)
-            if i16 != 0#u64
-            then
-              ok (core.result.Result.Ok
-                (arch_ring0.page_entry.PageEntry.ReadOnly
-                { backing, attributes := attributes4 }))
-            else
-              let i17 ← paging.flags.READ_WRITE
-              let i18 ← lift (raw &&& i17)
-              if i18 = 0#u64
-              then
-                ok (core.result.Result.Ok
-                  (arch_ring0.page_entry.PageEntry.CopyOnWrite
-                  { backing, attributes := attributes4 }))
-              else
-                if inherited_cow
-                then
-                  if i6 != 0#u64
-                  then
-                    ok (core.result.Result.Ok
-                      (arch_ring0.page_entry.PageEntry.Writable
-                      { backing, attributes := attributes4 }))
-                  else
-                    ok (core.result.Result.Ok
-                      (arch_ring0.page_entry.PageEntry.CopyOnWrite
-                      { backing, attributes := attributes4 }))
-                else
-                  ok (core.result.Result.Ok
-                    (arch_ring0.page_entry.PageEntry.Writable
-                    { backing, attributes := attributes4 }))
-          else
-            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
-              { backing, attributes := attributes4 }))
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            arch_ring0.page_entry.PageEntry
-            arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError
-            residual
-
-/-- [arch_x86_core::mapping::read_low_page]: loop body 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 111:4-117:5 -/
-@[rust_loop_body]
-def mapping.read_low_page_loop0.body
-  (epp : Std.Usize) (chain : Array Std.Usize 4#usize) (count : Std.Usize)
-  (p : Std.Usize) :
-  Result (ControlFlow ((Array Std.Usize 4#usize) × Std.Usize × Std.Usize)
-    ((Array Std.Usize 4#usize) × Std.Usize))
-  := do
-  if count < 4#usize
-  then
-    let (_, index_mut_back) ← Array.index_mut_usize chain count
-    let count1 ← count + 1#usize
-    let next ← paging.parent_index_for_epp p epp
-    if next = p
-    then let a := index_mut_back p
-         ok (done (a, count1))
-    else let a := index_mut_back p
-         ok (cont (a, count1, next))
-  else ok (done (chain, count))
-
-/-- [arch_x86_core::mapping::read_low_page]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 111:4-117:5 -/
-@[rust_loop]
-def mapping.read_low_page_loop0
-  (epp : Std.Usize) (chain : Array Std.Usize 4#usize) (count : Std.Usize)
-  (p : Std.Usize) :
-  Result ((Array Std.Usize 4#usize) × Std.Usize)
-  := do
-  loop
-    (fun (chain1, count1, p1) => mapping.read_low_page_loop0.body epp chain1
-      count1 p1)
-    (chain, count, p)
-
-/-- [arch_x86_core::mapping::read_low_page]: loop body 1:
-    Source: 'arch-x86/core/src/mapping.rs', lines 119:4-127:1 -/
-@[rust_loop_body]
-def mapping.read_low_page_loop1.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
-  (zero : arch_abi.mapping.PhysicalFrame) (idx : Std.Usize)
-  (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter Std.Usize))
-  (cow : Bool) :
-  Result (ControlFlow ((core.iter.adapters.rev.Rev (core.slice.iter.Iter
-    Std.Usize)) × Bool) (core.result.Result arch_ring0.page_entry.PageEntry
-    arch_abi.mapping.MappingError))
-  := do
-  let (o, iter1) ←
-    core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next
-      (core.slice.iter.Iter.Insts.CoreIterTraitsDouble_endedDoubleEndedIteratorSharedT
-      Std.Usize) iter
-  match o with
-  | none =>
-    let t ← live_paging.load_entry hardwareHardwareInst hw idx
-    let r ← mapping.decode pagingEntryInst zero t cow
-    ok (done r)
-  | some anc =>
-    let e ← live_paging.load_entry hardwareHardwareInst hw anc
-    let b ← pagingEntryInst.present e
-    if b
-    then
-      let b1 ← pagingEntryInst.hw_writable e
-      if b1
-      then ok (cont (iter1, cow))
-      else ok (cont (iter1, true))
-    else
-      let m ← mapping.zero_mapping zero
-      ok (done (core.result.Result.Ok
-        (arch_ring0.page_entry.PageEntry.CopyOnWrite m)))
-
-/-- [arch_x86_core::mapping::read_low_page]: loop 1:
-    Source: 'arch-x86/core/src/mapping.rs', lines 119:4-127:1 -/
-@[rust_loop]
-def mapping.read_low_page_loop1
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter Std.Usize)) 
-  (hw : H) (zero : arch_abi.mapping.PhysicalFrame) (idx : Std.Usize)
-  (cow : Bool) :
-  Result (core.result.Result arch_ring0.page_entry.PageEntry
-    arch_abi.mapping.MappingError)
-  := do
-  loop
-    (fun (iter1, cow1) => mapping.read_low_page_loop1.body pagingEntryInst
-      hardwareHardwareInst hw zero idx iter1 cow1)
-    (iter, cow)
-
-/-- [arch_x86_core::mapping::read_low_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 105:0-127:1 -/
-def mapping.read_low_page
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (hw : H)
-  (zero : arch_abi.mapping.PhysicalFrame) (page : arch_abi.mapping.UserPage) :
-  Result (core.result.Result arch_ring0.page_entry.PageEntry
-    arch_abi.mapping.MappingError)
-  := do
-  let epp ← pagingEntryInst.epp
-  let i ← arch_abi.mapping.UserPage.address page
-  let i1 ← i / 4096#u64
-  let idx ← lift (UScalar.cast .Usize i1)
-  let chain := Array.repeat 4#usize 0#usize
-  let p ← paging.parent_index_for_epp idx epp
-  let (chain1, count) ← mapping.read_low_page_loop0 epp chain 0#usize p
-  let s ←
-    core.array.Array.index (core.ops.index.IndexSlice
-      (core.slice.index.SliceIndexRangeToUsizeSlice Std.Usize)) chain1
-      { «end» := count }
-  let i2 ← core.slice.Slice.iter s
-  let iter ←
-    core.iter.traits.iterator.Iterator.rev.trait_default
-      (core.iter.traits.iterator.IteratorSliceIter Std.Usize)
-      (core.slice.iter.Iter.Insts.CoreIterTraitsDouble_endedDoubleEndedIteratorSharedT
-      Std.Usize) i2
-  mapping.read_low_page_loop1 pagingEntryInst hardwareHardwareInst iter hw zero
-    idx false
-
-/-- [arch_x86_core::mapping::zero_frame]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 30:0-32:1 -/
-def mapping.zero_frame
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (hw : H) :
-  Result arch_abi.mapping.PhysicalFrame
-  := do
-  let i ← hardwareHardwareInst.zero_page
-  let i1 ←
-    live_paging.physical_page_in hardwareHardwareInst.pagingEntryInst
-      hardwareHardwareInst hw i
-  let r ← arch_abi.mapping.PhysicalFrame.new i1
-  core.result.Result.expect arch_abi.mapping.EncodingError.Insts.CoreFmtDebug r
-    (toStr "invalid zero frame")
-
-/-- [arch_x86_core::live_paging::sync_high_user_alias_in]:
-    Source: 'arch-x86/core/src/live_paging.rs', lines 265:0-272:1
-    Visibility: public -/
-def live_paging.sync_high_user_alias_in
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (hw : H)
-  (phys_frame : Std.U64) :
-  Result (Std.Usize × H)
-  := do
-  let alias_va ← hardwareHardwareInst.ipc_alias
-  let i ← arch_abi.PAGE_SIZE
-  let vpage ← alias_va / i
-  let i1 ← lift (UScalar.cast .U64 i)
-  let i2 ← phys_frame * i1
-  let i3 ← paging.flags.PRESENT
-  let i4 ← lift (i2 ||| i3)
-  let i5 ← paging.flags.READ_WRITE
-  let i6 ← lift (i4 ||| i5)
-  let leaf ← live_paging.kernel_leaf pagingEntryInst vpage i6
-  let (_, hw1) ←
-    live_paging.write_kernel hardwareHardwareInst pagingEntryInst hw leaf
-  let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 alias_va
-  ok (alias_va, hw2)
-
-/-- [arch_x86_core::live_paging::read_slot_in]:
-    Source: 'arch-x86/core/src/live_paging.rs', lines 360:0-369:1 -/
-def live_paging.read_slot_in
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (hw : H)
-  (page : Std.U64) (index : Std.Usize) :
-  Result (paging.Entry64 × H)
-  := do
-  let (saved, hw1) ← live_paging.temp_swap_in hardwareHardwareInst hw page
-  let i ← hardwareHardwareInst.temp_window
-  let i1 ←
-    live_paging.temp_entry_address
-      paging.Entry64.Insts.Arch_x86_corePagingEntry i index
-  let entry ←
-    hardwareHardwareInst.X86Inst.load paging.Entry64.Insts.CoreMarkerCopy hw1
-      i1
-  let (_, hw2) ← live_paging.temp_swap_in hardwareHardwareInst hw1 saved
-  ok (entry, hw2)
-
-/-- [arch_x86_core::high_paging::BLOCKED]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 16:0-16:28 -/
-@[global_simps, irreducible]
-def high_paging.BLOCKED : Result Std.U64 := 1#u64 <<< 8#i32
-
-/-- [arch_x86_core::high_paging::RESERVED]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 15:0-15:30 -/
-@[global_simps, irreducible]
-def high_paging.RESERVED : Result Std.U64 := 1#u64 <<< 10#i32
-
-/-- [arch_x86_core::high_paging::decode_uniform]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 62:0-74:1 -/
-def high_paging.decode_uniform
-  (zero : arch_abi.mapping.PhysicalFrame) (entry : paging.Entry64) :
-  Result (core.result.Result arch_ring0.page_entry.PageEntry
-    arch_abi.mapping.MappingError)
-  := do
-  let i ← paging.Entry64.Insts.Arch_x86_corePagingEntry.raw entry
-  if i = 0#u64
-  then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Absent)
-  else
-    let i1 ← high_paging.RESERVED
-    let i2 ← lift (i &&& i1)
-    if i2 = 0#u64
-    then ok (core.result.Result.Ok arch_ring0.page_entry.PageEntry.Intercepted)
-    else
-      let i3 ← lift (~~~ i1)
-      let i4 ← lift (i &&& i3)
-      let i5 ← high_paging.BLOCKED
-      let i6 ← lift (~~~ i5)
-      let i7 ← lift (i4 &&& i6)
-      let i8 ← paging.flags.PRESENT
-      let i9 ← lift (i7 ||| i8)
-      let r ←
-        mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry zero i9
-          false
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        let i10 ← lift (i &&& i5)
-        if i10 != 0#u64
-        then
-          match val with
-          | arch_ring0.page_entry.PageEntry.Absent =>
-            ok (core.result.Result.Err
-              arch_abi.mapping.MappingError.InvalidFrame)
-          | arch_ring0.page_entry.PageEntry.Intercepted =>
-            ok (core.result.Result.Err
-              arch_abi.mapping.MappingError.InvalidFrame)
-          | arch_ring0.page_entry.PageEntry.NoAccess _ =>
-            ok (core.result.Result.Err
-              arch_abi.mapping.MappingError.InvalidFrame)
-          | arch_ring0.page_entry.PageEntry.ReadOnly m =>
-            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
-              m))
-          | arch_ring0.page_entry.PageEntry.Writable m =>
-            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
-              m))
-          | arch_ring0.page_entry.PageEntry.CopyOnWrite m =>
-            ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.NoAccess
-              m))
-        else ok (core.result.Result.Ok val)
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          arch_ring0.page_entry.PageEntry (core.convert.FromSame
-          arch_abi.mapping.MappingError) residual
-
-/-- [arch_x86_core::high_paging::supported]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 18:0-20:1 -/
-def high_paging.supported (cpu : paging.CpuPaging) : Result Bool := do
-  paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq cpu.mode
-    paging.CoreCpuMode.Compat
-
-/-- [arch_x86_core::high_paging::read_run]: loop body 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 101:4-121:18 -/
-@[rust_loop_body]
-def high_paging.read_run_loop.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (zero : arch_abi.mapping.PhysicalFrame) (maximum : Std.Usize)
-  (address : Std.U64)
-  (iter : core.iter.adapters.rev.Rev (core.ops.range.RangeInclusive Std.U32))
-  (t : H) (entry : paging.Entry64) (inherited_cow : Bool) :
-  Result (ControlFlow ((core.iter.adapters.rev.Rev
-    (core.ops.range.RangeInclusive Std.U32)) × H × paging.Entry64 × Bool)
-    ((core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
-    arch_abi.mapping.MappingError) × H))
-  := do
-  let (o, iter1) ←
-    core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next
-      (core.ops.range.RangeInclusive.Insts.CoreIterTraitsDouble_endedDoubleEndedIterator
-      core.iter.range.StepU32) iter
-  match o with
-  | none => fail panic
-  | some level =>
-    let b ←
-      paging.Entry.present.default
-        paging.Entry64.Insts.Arch_x86_corePagingEntry entry
-    if b
-    then
-      if level = 0#u32
-      then
-        let r ←
-          mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry zero
-            entry inherited_cow
-        let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-        match cf with
-        | core.ops.control_flow.ControlFlow.Continue val =>
-          ok (done (core.result.Result.Ok (val, 1#usize), t))
-        | core.ops.control_flow.ControlFlow.Break residual =>
-          let r1 ←
-            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-              (arch_ring0.page_entry.PageEntry × Std.Usize)
-              (core.convert.FromSame arch_abi.mapping.MappingError) residual
-          ok (done (r1, t))
-      else
-        let b1 ←
-          paging.Entry.hw_writable.default
-            paging.Entry64.Insts.Arch_x86_corePagingEntry entry
-        let i ← level - 1#u32
-        let i1 ← 9#u32 * i
-        let i2 ← 12#u32 + i1
-        let i3 ← address >>> i2
-        let i4 ← lift (i3 &&& 511#u64)
-        let index ← lift (UScalar.cast .Usize i4)
-        let i5 ←
-          paging.Entry.page.default
-            paging.Entry64.Insts.Arch_x86_corePagingEntry entry
-        let (entry1, t1) ←
-          live_paging.read_slot_in hardwareHardwareInst pagingEntryInst t i5
-            index
-        ok (cont (iter1, t1, entry1, inherited_cow || (¬ b1)))
-    else
-      let i ← 9#u32 * level
-      let i1 ← 12#u32 + i
-      let span ← 1#u64 <<< i1
-      let i2 ← span - 1#u64
-      let i3 ← lift (address &&& i2)
-      let i4 ← span - i3
-      let i5 ← i4 / 4096#u64
-      let i6 ← lift (UScalar.cast .U64 maximum)
-      let i7 ← lift (core.cmp.impls.OrdU64.min i5 i6)
-      let remaining ← lift (UScalar.cast .Usize i7)
-      let r ← high_paging.decode_uniform zero entry
-      let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-      match cf with
-      | core.ops.control_flow.ControlFlow.Continue val =>
-        if inherited_cow
-        then
-          match val with
-          | arch_ring0.page_entry.PageEntry.Absent =>
-            ok (done (core.result.Result.Ok
-              (arch_ring0.page_entry.PageEntry.Absent, remaining), t))
-          | arch_ring0.page_entry.PageEntry.Intercepted =>
-            ok (done (core.result.Result.Ok
-              (arch_ring0.page_entry.PageEntry.Intercepted, remaining), t))
-          | arch_ring0.page_entry.PageEntry.NoAccess _ =>
-            ok (done (core.result.Result.Ok (val, remaining), t))
-          | arch_ring0.page_entry.PageEntry.ReadOnly _ =>
-            ok (done (core.result.Result.Ok (val, remaining), t))
-          | arch_ring0.page_entry.PageEntry.Writable m =>
-            let (b1, b2) ←
-              match m.backing with
-              | arch_ring0.page_entry.Backing.Owned _ => ok (m.backing, true)
-              | arch_ring0.page_entry.Backing.Borrowed _ =>
-                ok (m.backing, false)
-            if b2
-            then
-              ok (done (core.result.Result.Ok
-                (arch_ring0.page_entry.PageEntry.CopyOnWrite
-                { m with backing := b1 }, remaining), t))
-            else ok (done (core.result.Result.Ok (val, remaining), t))
-          | arch_ring0.page_entry.PageEntry.CopyOnWrite _ =>
-            ok (done (core.result.Result.Ok (val, remaining), t))
-        else ok (done (core.result.Result.Ok (val, remaining), t))
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r1 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            (arch_ring0.page_entry.PageEntry × Std.Usize)
-            (core.convert.FromSame arch_abi.mapping.MappingError) residual
-        ok (done (r1, t))
-
-/-- [arch_x86_core::high_paging::read_run]: loop 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 101:4-121:18 -/
-@[rust_loop]
-def high_paging.read_run_loop
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (iter : core.iter.adapters.rev.Rev (core.ops.range.RangeInclusive Std.U32))
-  (t : H) (zero : arch_abi.mapping.PhysicalFrame) (maximum : Std.Usize)
-  (address : Std.U64) (entry : paging.Entry64) (inherited_cow : Bool) :
-  Result ((core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
-    arch_abi.mapping.MappingError) × H)
-  := do
-  loop
-    (fun (iter1, t1, entry1, inherited_cow1) => high_paging.read_run_loop.body
-      hardwareHardwareInst pagingEntryInst zero maximum address iter1 t1 entry1
-      inherited_cow1)
-    (iter, t, entry, inherited_cow)
-
-/-- [arch_x86_core::high_paging::read_run]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 90:0-122:1 -/
-def high_paging.read_run
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (zero : arch_abi.mapping.PhysicalFrame)
-  (page : arch_abi.mapping.UserPage) (maximum : Std.Usize) :
-  Result ((core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
-    arch_abi.mapping.MappingError) × (core_state.Core H))
-  := do
-  let _ ← hardwareHardwareInst.lock ctx.hw
-  let b ← high_paging.supported ctx.state.paging
-  if b
-  then
-    let address ← arch_abi.mapping.UserPage.address page
-    let i ← address >>> 39#i32
-    let i1 ← lift (UScalar.cast .Usize i)
-    let entry ← live_paging.pml4_entry hardwareHardwareInst ctx.hw i1
-    let ri ← core.ops.range.RangeInclusive.new 0#u32 3#u32
-    let iter ←
-      core.iter.traits.iterator.Iterator.rev.trait_default
-        (core.ops.range.RangeInclusive.Insts.CoreIterTraitsIteratorIterator
-        core.iter.range.StepU32)
-        (core.ops.range.RangeInclusive.Insts.CoreIterTraitsDouble_endedDoubleEndedIterator
-        core.iter.range.StepU32) ri
-    let (r, t) ←
-      high_paging.read_run_loop hardwareHardwareInst pagingEntryInst iter
-        ctx.hw zero maximum address entry false
-    ok (r, { ctx with hw := t })
-  else
-    ok (core.result.Result.Err arch_abi.mapping.MappingError.Unsupported, ctx)
+  page_fault.resolve_high_pf_core hardwareHardwareInst address write_access
+    execute ctx
 
 /-- [arch_x86_core::mapping::resolve_user_page_in]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 259:0-303:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 256:0-302:1 -/
 def mapping.resolve_user_page_in
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -8990,26 +8485,49 @@ def mapping.resolve_user_page_in
       | arch_ring0.page_entry.PageEntry.Writable m =>
         if write
         then
-          let (r1, ctx2) ←
-            mapping.as_guest_fault hardwareHardwareInst
-              (mapping.resolve_user_page_in.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CoreResultU64MappingError
-              hardwareHardwareInst pagingEntryInst) ctx1 page
-          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-          match cf1 with
-          | core.ops.control_flow.ControlFlow.Continue val1 =>
-            let ctx3 ←
-              live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst
-                ctx2
-            let (i2, t) ←
-              live_paging.sync_high_user_alias_in hardwareHardwareInst
-                pagingEntryInst ctx3.hw val1
-            ok (core.result.Result.Ok i2, { ctx3 with hw := t })
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            let r2 ←
-              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                Std.Usize (core.convert.FromSame arch_abi.mapping.MappingError)
-                residual
-            ok (r2, ctx2)
+          let b ← arch_ring0.SupplyCore.can_fault ctx1.state.supply.core
+          if b
+          then
+            let sc ← arch_ring0.SupplyCore.fault_enter ctx1.state.supply.core
+            let (resolved, ctx2) ←
+              high_paging.resolve hardwareHardwareInst pagingEntryInst
+                {
+                  ctx1
+                    with
+                    state := { ctx1.state with supply := { core := sc } }
+                } i true false
+            let sc1 ← arch_ring0.SupplyCore.fault_exit ctx2.state.supply.core
+            let r1 ←
+              core.option.Option.ok_or resolved
+                arch_abi.mapping.MappingError.InvalidAddress
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue val1 =>
+              let ctx3 ←
+                live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst
+                  {
+                    ctx2
+                      with
+                      state := { ctx2.state with supply := { core := sc1 } }
+                  }
+              let (i2, t) ←
+                live_paging.sync_high_user_alias_in hardwareHardwareInst
+                  pagingEntryInst ctx3.hw val1
+              ok (core.result.Result.Ok i2, { ctx3 with hw := t })
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r2 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Std.Usize (core.convert.FromSame
+                  arch_abi.mapping.MappingError) residual
+              ok (r2,
+                {
+                  ctx2
+                    with
+                    state := { ctx2.state with supply := { core := sc1 } }
+                })
+          else
+            ok (core.result.Result.Err arch_abi.mapping.MappingError.NeedPages,
+              ctx1)
         else
           let pf ← arch_ring0.page_entry.Backing.frame m.backing
           let frame ← arch_abi.mapping.PhysicalFrame.number pf
@@ -9020,26 +8538,49 @@ def mapping.resolve_user_page_in
       | arch_ring0.page_entry.PageEntry.CopyOnWrite m =>
         if write
         then
-          let (r1, ctx2) ←
-            mapping.as_guest_fault hardwareHardwareInst
-              (mapping.resolve_user_page_in.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CoreResultU64MappingError
-              hardwareHardwareInst pagingEntryInst) ctx1 page
-          let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-          match cf1 with
-          | core.ops.control_flow.ControlFlow.Continue val1 =>
-            let ctx3 ←
-              live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst
-                ctx2
-            let (i2, t) ←
-              live_paging.sync_high_user_alias_in hardwareHardwareInst
-                pagingEntryInst ctx3.hw val1
-            ok (core.result.Result.Ok i2, { ctx3 with hw := t })
-          | core.ops.control_flow.ControlFlow.Break residual =>
-            let r2 ←
-              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-                Std.Usize (core.convert.FromSame arch_abi.mapping.MappingError)
-                residual
-            ok (r2, ctx2)
+          let b ← arch_ring0.SupplyCore.can_fault ctx1.state.supply.core
+          if b
+          then
+            let sc ← arch_ring0.SupplyCore.fault_enter ctx1.state.supply.core
+            let (resolved, ctx2) ←
+              high_paging.resolve hardwareHardwareInst pagingEntryInst
+                {
+                  ctx1
+                    with
+                    state := { ctx1.state with supply := { core := sc } }
+                } i true false
+            let sc1 ← arch_ring0.SupplyCore.fault_exit ctx2.state.supply.core
+            let r1 ←
+              core.option.Option.ok_or resolved
+                arch_abi.mapping.MappingError.InvalidAddress
+            let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+            match cf1 with
+            | core.ops.control_flow.ControlFlow.Continue val1 =>
+              let ctx3 ←
+                live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst
+                  {
+                    ctx2
+                      with
+                      state := { ctx2.state with supply := { core := sc1 } }
+                  }
+              let (i2, t) ←
+                live_paging.sync_high_user_alias_in hardwareHardwareInst
+                  pagingEntryInst ctx3.hw val1
+              ok (core.result.Result.Ok i2, { ctx3 with hw := t })
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r2 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  Std.Usize (core.convert.FromSame
+                  arch_abi.mapping.MappingError) residual
+              ok (r2,
+                {
+                  ctx2
+                    with
+                    state := { ctx2.state with supply := { core := sc1 } }
+                })
+          else
+            ok (core.result.Result.Err arch_abi.mapping.MappingError.NeedPages,
+              ctx1)
         else
           let pf ← arch_ring0.page_entry.Backing.frame m.backing
           let frame ← arch_abi.mapping.PhysicalFrame.number pf
@@ -9090,8 +8631,8 @@ def mapping.resolve_user_page_in
               let idx ← i2 / 4096#usize
               let i3 ← arch_abi.mapping.PhysicalFrame.number zero
               let (b1, ctx1) ←
-                pf.resolve_low_pf_core pagingEntryInst hardwareHardwareInst ctx
-                  idx 6#u64 true i3
+                page_fault.resolve_low_pf_core pagingEntryInst
+                  hardwareHardwareInst ctx idx 6#u64 true i3
               if b1
               then
                 let b2 ←
@@ -9134,8 +8675,8 @@ def mapping.resolve_user_page_in
             let idx ← i2 / 4096#usize
             let i3 ← arch_abi.mapping.PhysicalFrame.number zero
             let (b1, ctx1) ←
-              pf.resolve_low_pf_core pagingEntryInst hardwareHardwareInst ctx
-                idx 6#u64 true i3
+              page_fault.resolve_low_pf_core pagingEntryInst
+                hardwareHardwareInst ctx idx 6#u64 true i3
             if b1
             then
               let b2 ←
@@ -9178,8 +8719,8 @@ def mapping.resolve_user_page_in
             let idx ← i2 / 4096#usize
             let i3 ← arch_abi.mapping.PhysicalFrame.number zero
             let (b1, ctx1) ←
-              pf.resolve_low_pf_core pagingEntryInst hardwareHardwareInst ctx
-                idx 6#u64 true i3
+              page_fault.resolve_low_pf_core pagingEntryInst
+                hardwareHardwareInst ctx idx 6#u64 true i3
             if b1
             then
               let b2 ←
@@ -9223,7 +8764,7 @@ def mapping.resolve_user_page_in
         ok (r1, ctx)
 
 /-- [arch_x86_core::mapping::resolve_user_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 305:0-308:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 304:0-307:1 -/
 def mapping.resolve_user_page
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -9238,7 +8779,7 @@ def mapping.resolve_user_page
   ok (ctx1, { req with result := r })
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::release]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 216:4-218:5
+    Source: 'arch-x86/core/src/mapping.rs', lines 218:4-220:5
     Visibility: public -/
 def core_state.Core.Insts.Arch_ring0MappingEditMappings.release
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -9251,14 +8792,14 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.release
   paging.release_page hardwareHardwareInst self i
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy::{closure}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 213:40-213:72 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 215:40-215:72 -/
 @[reducible]
 def mapping.EditMappingsCore.copy.closure (H : Type _) (Clause0_Slot : Type _)
   (Clause0_Guard : Type _) (Clause0_FaultSample : Type _) :=
 Unit
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy::{impl core::ops::function::FnOnce<(arch_abi::mapping::EncodingError,), arch_abi::mapping::MappingError> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy::{closure}<'_0, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 213:40-213:72 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 215:40-215:72 -/
 def
   mapping.EditMappingsCore.copy.closure.Insts.CoreOpsFunctionFnOnceTupleEncodingErrorMappingError.call_once
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -9271,7 +8812,7 @@ def
   ok arch_abi.mapping.MappingError.InvalidAddress
 
 /-- Trait implementation: [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy::{impl core::ops::function::FnOnce<(arch_abi::mapping::EncodingError,), arch_abi::mapping::MappingError> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy::{closure}<'_0, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 213:40-213:72 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 215:40-215:72 -/
 @[reducible]
 def
   mapping.EditMappingsCore.copy.closure.Insts.CoreOpsFunctionFnOnceTupleEncodingErrorMappingError
@@ -9287,7 +8828,7 @@ def
 }
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::copy]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 210:4-214:5
+    Source: 'arch-x86/core/src/mapping.rs', lines 212:4-216:5
     Visibility: public -/
 def core_state.Core.Insts.Arch_ring0MappingEditMappings.copy
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -9321,14 +8862,14 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.copy
       { self with state := { self.state with supply := ps, input := pi } })
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure#1}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 205:55-205:98 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 207:55-207:98 -/
 @[reducible]
 def mapping.EditMappingsCore.fill.closure_1 (H : Type _) (Clause0_Slot :
   Type _) (Clause0_Guard : Type _) (Clause0_FaultSample : Type _) :=
   Std.Usize
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure#1}<'_0, '_1, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 205:55-205:98 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 207:55-207:98 -/
 def
   mapping.EditMappingsCore.fill.closure_1.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure.call_once
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -9341,7 +8882,7 @@ def
   ok { completed := c, error := tupled_args }
 
 /-- Trait implementation: [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure#1}<'_0, '_1, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 205:55-205:98 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 207:55-207:98 -/
 @[reducible]
 def
   mapping.EditMappingsCore.fill.closure_1.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure
@@ -9357,14 +8898,14 @@ def
 }
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 204:53-204:96 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 206:53-206:96 -/
 @[reducible]
 def mapping.EditMappingsCore.fill.closure (H : Type _) (Clause0_Slot : Type _)
   (Clause0_Guard : Type _) (Clause0_FaultSample : Type _) :=
   Std.Usize
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure}<'_0, '_1, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 204:53-204:96 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 206:53-206:96 -/
 def
   mapping.EditMappingsCore.fill.closure.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure.call_once
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -9377,7 +8918,7 @@ def
   ok { completed := c, error := tupled_args }
 
 /-- Trait implementation: [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill::{closure}<'_0, '_1, H, Clause0_Slot, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 204:53-204:96 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 206:53-206:96 -/
 @[reducible]
 def
   mapping.EditMappingsCore.fill.closure.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure
@@ -10053,7 +9594,7 @@ def mapping.encode
             ok (core.result.Result.Ok t)
 
 /-- [arch_x86_core::mapping::replace_low_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 129:0-145:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 131:0-147:1 -/
 def mapping.replace_low_page
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
@@ -10118,14 +9659,14 @@ def mapping.replace_low_page
     ok (r1, ctx)
 
 /-- [arch_x86_core::high_paging::fill::{closure#1}]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 196:23-196:66 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 197:23-197:66 -/
 @[reducible]
 def high_paging.fill.closure_1 (H : Type _) (E : Type _) (Clause0_Guard :
   Type _) (Clause0_FaultSample : Type _) :=
   Std.Usize
 
 /-- [arch_x86_core::high_paging::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure#1}<'_0, '_1, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 196:23-196:66 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 197:23-197:66 -/
 def
   high_paging.fill.closure_1.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10138,7 +9679,7 @@ def
   ok { completed := c, error := tupled_args }
 
 /-- Trait implementation: [arch_x86_core::high_paging::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure#1}<'_0, '_1, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 196:23-196:66 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 197:23-197:66 -/
 @[reducible]
 def
   high_paging.fill.closure_1.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure
@@ -10154,14 +9695,14 @@ def
 }
 
 /-- [arch_x86_core::high_paging::fill::{closure}]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 181:15-181:61 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 182:15-182:61 -/
 @[reducible]
 def high_paging.fill.closure (H : Type _) (E : Type _) (Clause0_Guard : Type _)
   (Clause0_FaultSample : Type _) :=
 Unit
 
 /-- [arch_x86_core::high_paging::fill::{impl core::ops::function::Fn<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}::call]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 181:15-181:61 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 182:15-182:61 -/
 def
   high_paging.fill.closure.Insts.CoreOpsFunctionFnTupleMappingErrorMappingFailure.call
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10174,7 +9715,7 @@ def
   ok { completed := 0#usize, error := tupled_args }
 
 /-- [arch_x86_core::high_paging::fill::{impl core::ops::function::FnMut<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}::call_mut]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 181:15-181:61 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 182:15-182:61 -/
 def
   high_paging.fill.closure.Insts.CoreOpsFunctionFnMutTupleMappingErrorMappingFailure.call_mut
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10191,7 +9732,7 @@ def
   ok (mf, ())
 
 /-- [arch_x86_core::high_paging::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 181:15-181:61 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 182:15-182:61 -/
 def
   high_paging.fill.closure.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10207,7 +9748,7 @@ def
   ok mf
 
 /-- Trait implementation: [arch_x86_core::high_paging::fill::{impl core::ops::function::FnOnce<(arch_abi::mapping::MappingError,), arch_ring0::mapping::MappingFailure> for arch_x86_core::high_paging::fill::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 181:15-181:61 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 182:15-182:61 -/
 @[reducible]
 def
   high_paging.fill.closure.Insts.CoreOpsFunctionFnOnceTupleMappingErrorMappingFailure
@@ -10255,28 +9796,10 @@ def paging.high_release_core_loop
   (level : Std.U32) (page : Std.U64) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.high_release_core_loop.body
-      hardwareHardwareInst level page iter1 ctx1)
-    (iter, ctx)
-partial_fixpoint
-
-/-- [arch_x86_core::paging::high_release_core]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 424:8-427:9 -/
-@[rust_loop_body]
-def paging.high_release_core_loop.body
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (level : Std.U32)
-  (page : Std.U64) (iter : core.ops.range.Range Std.Usize)
-  (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done ctx)
+  | none => ok ctx
   | some index =>
     let (child, t) ←
       paging.high_read_table hardwareHardwareInst ctx.hw page index
@@ -10284,7 +9807,7 @@ def paging.high_release_core_loop.body
     let ctx1 ←
       paging.high_release_core hardwareHardwareInst { ctx with hw := t } child
         i
-    ok (cont (iter1, ctx1))
+    paging.high_release_core_loop hardwareHardwareInst iter1 ctx1 level page
 partial_fixpoint
 
 /-- [arch_x86_core::paging::high_release_core]:
@@ -10324,7 +9847,7 @@ partial_fixpoint
 end
 
 /-- [arch_x86_core::high_paging::Run]
-    Source: 'arch-x86/core/src/high_paging.rs', lines 124:0-129:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 125:0-130:1 -/
 structure high_paging.Run where
   start : Std.U64
   «end» : Std.U64
@@ -10332,7 +9855,7 @@ structure high_paging.Run where
   owned : Option Std.U64
 
 /-- [arch_x86_core::high_paging::write_entry]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 131:0-147:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 132:0-148:1 -/
 def high_paging.write_entry
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -10377,7 +9900,7 @@ def high_paging.write_entry
 mutual
 
 /-- [arch_x86_core::high_paging::update_level]: loop 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 166:4-173:1 -/
 @[rust_loop]
 def high_paging.update_level_loop0
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10390,15 +9913,41 @@ def high_paging.update_level_loop0
   Result ((core.result.Result Unit arch_abi.mapping.MappingError) ×
     (core_state.Core H) × Std.Usize)
   := do
-  loop
-    (fun (iter1, ctx1, completed1) => high_paging.update_level_loop0.body
-      hardwareHardwareInst pagingEntryInst i i1 e o level base table_page
-      child_span iter1 ctx1 completed1)
-    (iter, ctx, completed)
+  let (o1, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o1 with
+  | none => ok (core.result.Result.Ok (), ctx, completed)
+  | some index =>
+    let (child, t) ←
+      live_paging.read_slot_in hardwareHardwareInst pagingEntryInst ctx.hw
+        table_page index
+    let i2 ← level - 1#u32
+    let i3 ← lift (UScalar.cast .U64 index)
+    let i4 ← i3 * child_span
+    let i5 ← base + i4
+    let (result, ctx1, child1, completed1) ←
+      high_paging.update_level hardwareHardwareInst pagingEntryInst
+        { ctx with hw := t }
+        { start := i, «end» := i1, encoded := e, owned := o } child i2 i5
+        completed
+    let t1 ←
+      live_paging.write_slot_in hardwareHardwareInst pagingEntryInst 
+        ctx1.hw table_page index child1
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch result
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      high_paging.update_level_loop0 hardwareHardwareInst pagingEntryInst iter1
+        { ctx1 with hw := t1 } i i1 e o level base completed1 table_page
+        child_span
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
+      ok (r, { ctx1 with hw := t1 }, completed1)
 partial_fixpoint
 
 /-- [arch_x86_core::high_paging::update_level]: loop 1:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 166:4-173:1 -/
 @[rust_loop]
 def high_paging.update_level_loop1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10411,15 +9960,41 @@ def high_paging.update_level_loop1
   Result ((core.result.Result Unit arch_abi.mapping.MappingError) ×
     (core_state.Core H) × Std.Usize)
   := do
-  loop
-    (fun (iter1, ctx1, completed1) => high_paging.update_level_loop1.body
-      hardwareHardwareInst pagingEntryInst i i1 e o level base table_page
-      child_span iter1 ctx1 completed1)
-    (iter, ctx, completed)
+  let (o1, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o1 with
+  | none => ok (core.result.Result.Ok (), ctx, completed)
+  | some index =>
+    let (child, t) ←
+      live_paging.read_slot_in hardwareHardwareInst pagingEntryInst ctx.hw
+        table_page index
+    let i2 ← level - 1#u32
+    let i3 ← lift (UScalar.cast .U64 index)
+    let i4 ← i3 * child_span
+    let i5 ← base + i4
+    let (result, ctx1, child1, completed1) ←
+      high_paging.update_level hardwareHardwareInst pagingEntryInst
+        { ctx with hw := t }
+        { start := i, «end» := i1, encoded := e, owned := o } child i2 i5
+        completed
+    let t1 ←
+      live_paging.write_slot_in hardwareHardwareInst pagingEntryInst 
+        ctx1.hw table_page index child1
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch result
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      high_paging.update_level_loop1 hardwareHardwareInst pagingEntryInst iter1
+        { ctx1 with hw := t1 } i i1 e o level base completed1 table_page
+        child_span
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
+      ok (r, { ctx1 with hw := t1 }, completed1)
 partial_fixpoint
 
 /-- [arch_x86_core::high_paging::update_level]: loop 2:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 166:4-173:1 -/
 @[rust_loop]
 def high_paging.update_level_loop2
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -10432,32 +10007,10 @@ def high_paging.update_level_loop2
   Result ((core.result.Result Unit arch_abi.mapping.MappingError) ×
     (core_state.Core H) × Std.Usize)
   := do
-  loop
-    (fun (iter1, ctx1, completed1) => high_paging.update_level_loop2.body
-      hardwareHardwareInst pagingEntryInst i i1 e o level base table_page
-      child_span iter1 ctx1 completed1)
-    (iter, ctx, completed)
-partial_fixpoint
-
-/-- [arch_x86_core::high_paging::update_level]: loop body 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
-@[rust_loop_body]
-def high_paging.update_level_loop0.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.U64)
-  (i1 : Std.U64) (e : paging.Entry64) (o : Option Std.U64) (level : Std.U32)
-  (base : Std.U64) (table_page : Std.U64) (child_span : Std.U64)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H)
-  (completed : Std.Usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H)
-    × Std.Usize) ((core.result.Result Unit arch_abi.mapping.MappingError) ×
-    (core_state.Core H) × Std.Usize))
-  := do
   let (o1, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o1 with
-  | none => ok (done (core.result.Result.Ok (), ctx, completed))
+  | none => ok (core.result.Result.Ok (), ctx, completed)
   | some index =>
     let (child, t) ←
       live_paging.read_slot_in hardwareHardwareInst pagingEntryInst ctx.hw
@@ -10477,108 +10030,18 @@ def high_paging.update_level_loop0.body
     let cf ← core.result.Result.Insts.CoreOpsTry.branch result
     match cf with
     | core.ops.control_flow.ControlFlow.Continue _ =>
-      ok (cont (iter1, { ctx1 with hw := t1 }, completed1))
+      high_paging.update_level_loop2 hardwareHardwareInst pagingEntryInst iter1
+        { ctx1 with hw := t1 } i i1 e o level base completed1 table_page
+        child_span
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r ←
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
-      ok (done (r, { ctx1 with hw := t1 }, completed1))
-partial_fixpoint
-
-/-- [arch_x86_core::high_paging::update_level]: loop body 1:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
-@[rust_loop_body]
-def high_paging.update_level_loop1.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.U64)
-  (i1 : Std.U64) (e : paging.Entry64) (o : Option Std.U64) (level : Std.U32)
-  (base : Std.U64) (table_page : Std.U64) (child_span : Std.U64)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H)
-  (completed : Std.Usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H)
-    × Std.Usize) ((core.result.Result Unit arch_abi.mapping.MappingError) ×
-    (core_state.Core H) × Std.Usize))
-  := do
-  let (o1, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o1 with
-  | none => ok (done (core.result.Result.Ok (), ctx, completed))
-  | some index =>
-    let (child, t) ←
-      live_paging.read_slot_in hardwareHardwareInst pagingEntryInst ctx.hw
-        table_page index
-    let i2 ← level - 1#u32
-    let i3 ← lift (UScalar.cast .U64 index)
-    let i4 ← i3 * child_span
-    let i5 ← base + i4
-    let (result, ctx1, child1, completed1) ←
-      high_paging.update_level hardwareHardwareInst pagingEntryInst
-        { ctx with hw := t }
-        { start := i, «end» := i1, encoded := e, owned := o } child i2 i5
-        completed
-    let t1 ←
-      live_paging.write_slot_in hardwareHardwareInst pagingEntryInst 
-        ctx1.hw table_page index child1
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch result
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue _ =>
-      ok (cont (iter1, { ctx1 with hw := t1 }, completed1))
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r ←
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
-      ok (done (r, { ctx1 with hw := t1 }, completed1))
-partial_fixpoint
-
-/-- [arch_x86_core::high_paging::update_level]: loop body 2:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 165:4-172:1 -/
-@[rust_loop_body]
-def high_paging.update_level_loop2.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.U64)
-  (i1 : Std.U64) (e : paging.Entry64) (o : Option Std.U64) (level : Std.U32)
-  (base : Std.U64) (table_page : Std.U64) (child_span : Std.U64)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H)
-  (completed : Std.Usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H)
-    × Std.Usize) ((core.result.Result Unit arch_abi.mapping.MappingError) ×
-    (core_state.Core H) × Std.Usize))
-  := do
-  let (o1, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o1 with
-  | none => ok (done (core.result.Result.Ok (), ctx, completed))
-  | some index =>
-    let (child, t) ←
-      live_paging.read_slot_in hardwareHardwareInst pagingEntryInst ctx.hw
-        table_page index
-    let i2 ← level - 1#u32
-    let i3 ← lift (UScalar.cast .U64 index)
-    let i4 ← i3 * child_span
-    let i5 ← base + i4
-    let (result, ctx1, child1, completed1) ←
-      high_paging.update_level hardwareHardwareInst pagingEntryInst
-        { ctx with hw := t }
-        { start := i, «end» := i1, encoded := e, owned := o } child i2 i5
-        completed
-    let t1 ←
-      live_paging.write_slot_in hardwareHardwareInst pagingEntryInst 
-        ctx1.hw table_page index child1
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch result
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue _ =>
-      ok (cont (iter1, { ctx1 with hw := t1 }, completed1))
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r ←
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
-      ok (done (r, { ctx1 with hw := t1 }, completed1))
+      ok (r, { ctx1 with hw := t1 }, completed1)
 partial_fixpoint
 
 /-- [arch_x86_core::high_paging::update_level]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 149:0-172:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 150:0-173:1 -/
 def high_paging.update_level
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -10783,24 +10246,23 @@ def high_paging.encode_uniform
       paging.Entry64 (core.convert.FromSame arch_abi.mapping.MappingError)
       residual
 
-/-- [arch_x86_core::high_paging::fill]: loop body 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 192:4-199:1 -/
-@[rust_loop_body]
-def high_paging.fill_loop.body
+/-- [arch_x86_core::high_paging::fill]: loop 0:
+    Source: 'arch-x86/core/src/high_paging.rs', lines 193:4-200:1 -/
+@[rust_loop]
+def high_paging.fill_loop
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.U64)
-  (i1 : Std.U64) (val : paging.Entry64) (owned : Option Std.U64)
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
   (iter : core.ops.range.Range Std.Usize) (t : H) (cs : core_state.CoreState)
+  (i : Std.U64) (i1 : Std.U64) (val : paging.Entry64) (owned : Option Std.U64)
   (completed : Std.Usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × H ×
-    core_state.CoreState × Std.Usize) ((core.result.Result Unit
-    arch_ring0.mapping.MappingFailure) × H × core_state.CoreState))
+  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) × H ×
+    core_state.CoreState)
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done (core.result.Result.Ok (), t, cs))
+  | none => ok (core.result.Result.Ok (), t, cs)
   | some index =>
     let entry ← live_paging.pml4_entry hardwareHardwareInst t index
     let i2 ← lift (UScalar.cast .U64 index)
@@ -10819,35 +10281,18 @@ def high_paging.fill_loop.body
     let cf ← core.result.Result.Insts.CoreOpsTry.branch r
     match cf with
     | core.ops.control_flow.ControlFlow.Continue _ =>
-      ok (cont (iter1, t1, ctx.state, completed1))
+      high_paging.fill_loop hardwareHardwareInst pagingEntryInst iter1 t1
+        ctx.state i i1 val owned completed1
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r1 ←
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame arch_ring0.mapping.MappingFailure)
           residual
-      ok (done (r1, t1, ctx.state))
-
-/-- [arch_x86_core::high_paging::fill]: loop 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 192:4-199:1 -/
-@[rust_loop]
-def high_paging.fill_loop
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (iter : core.ops.range.Range Std.Usize) (t : H) (cs : core_state.CoreState)
-  (i : Std.U64) (i1 : Std.U64) (val : paging.Entry64) (owned : Option Std.U64)
-  (completed : Std.Usize) :
-  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) × H ×
-    core_state.CoreState)
-  := do
-  loop
-    (fun (iter1, t1, cs1, completed1) => high_paging.fill_loop.body
-      hardwareHardwareInst pagingEntryInst i i1 val owned iter1 t1 cs1
-      completed1)
-    (iter, t, cs, completed)
+      ok (r1, t1, ctx.state)
+partial_fixpoint
 
 /-- [arch_x86_core::high_paging::fill]:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 174:0-199:1 -/
+    Source: 'arch-x86/core/src/high_paging.rs', lines 175:0-200:1 -/
 def high_paging.fill
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -10928,24 +10373,24 @@ def high_paging.fill
         arch_abi.mapping.MappingError.Unsupported
     ok (core.result.Result.Err mf, ctx)
 
-/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill]: loop body 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 203:8-208:5
+/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill]: loop 0:
+    Source: 'arch-x86/core/src/mapping.rs', lines 205:8-210:5
     Visibility: public -/
-@[rust_loop_body]
-def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop.body
+@[rust_loop]
+def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample)
+  (iter : core.ops.range.Range Std.Usize) (self : core_state.Core H)
   (page : arch_abi.mapping.UserPage) (entry : arch_ring0.page_entry.PageEntry)
-  (iter : core.ops.range.Range Std.Usize) (self : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    ((core.result.Result Unit arch_ring0.mapping.MappingFailure) ×
-    (core_state.Core H)))
+  :
+  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) ×
+    (core_state.Core H))
   := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done (core.result.Result.Ok (), self))
+  | none => ok (core.result.Result.Ok (), self)
   | some completed =>
     let r ← arch_abi.mapping.UserPage.offset page completed
     let r1 ←
@@ -10965,42 +10410,24 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop.body
       let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r3
       match cf1 with
       | core.ops.control_flow.ControlFlow.Continue _ =>
-        ok (cont (iter1, self1))
+        core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop
+          hardwareHardwareInst iter1 self1 page entry
       | core.ops.control_flow.ControlFlow.Break residual =>
         let r4 ←
           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
             Unit (core.convert.FromSame arch_ring0.mapping.MappingFailure)
             residual
-        ok (done (r4, self1))
+        ok (r4, self1)
     | core.ops.control_flow.ControlFlow.Break residual =>
       let r2 ←
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           Unit (core.convert.FromSame arch_ring0.mapping.MappingFailure)
           residual
-      ok (done (r2, self))
-
-/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 203:8-208:5
-    Visibility: public -/
-@[rust_loop]
-def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (self : core_state.Core H)
-  (page : arch_abi.mapping.UserPage) (entry : arch_ring0.page_entry.PageEntry)
-  :
-  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) ×
-    (core_state.Core H))
-  := do
-  loop
-    (fun (iter1, self1) =>
-      core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop.body
-      hardwareHardwareInst page entry iter1 self1)
-    (iter, self)
+      ok (r2, self)
+partial_fixpoint
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::fill]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 197:4-208:5
+    Source: 'arch-x86/core/src/mapping.rs', lines 199:4-210:5
     Visibility: public -/
 def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -11026,20 +10453,19 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.fill
         hardwareHardwareInst { start := 0#usize, «end» := count } self page
         entry
 
-/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::read_run]: loop body 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 191:8-195:5
+/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::read_run]: loop 0:
+    Source: 'arch-x86/core/src/mapping.rs', lines 193:8-197:5
     Visibility: public -/
-@[rust_loop_body]
-def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop.body
+@[rust_loop]
+def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (t : H)
   (page : arch_abi.mapping.UserPage) (zero : arch_abi.mapping.PhysicalFrame)
   (entry : arch_ring0.page_entry.PageEntry) (limit : Std.Usize)
   (count : Std.Usize) :
-  Result (ControlFlow Std.Usize (core.result.Result
-    (arch_ring0.page_entry.PageEntry × Std.Usize)
-    arch_abi.mapping.MappingError))
+  Result (core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
+    arch_abi.mapping.MappingError)
   := do
   if count < limit
   then
@@ -11057,45 +10483,24 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop.body
           arch_ring0.page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry.eq
             val1 entry
         if b
-        then let count1 ← count + 1#usize
-             ok (cont count1)
-        else ok (done (core.result.Result.Ok (entry, count)))
+        then
+          let count1 ← count + 1#usize
+          core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop
+            hardwareHardwareInst t page zero entry limit count1
+        else ok (core.result.Result.Ok (entry, count))
       | core.ops.control_flow.ControlFlow.Break residual =>
-        let r2 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            (arch_ring0.page_entry.PageEntry × Std.Usize)
-            (core.convert.FromSame arch_abi.mapping.MappingError) residual
-        ok (done r2)
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r1 ←
         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
           (arch_ring0.page_entry.PageEntry × Std.Usize) (core.convert.FromSame
           arch_abi.mapping.MappingError) residual
-      ok (done r1)
-  else ok (done (core.result.Result.Ok (entry, count)))
-
-/-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::read_run]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 191:8-195:5
-    Visibility: public -/
-@[rust_loop]
-def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample) (t : H)
-  (page : arch_abi.mapping.UserPage) (zero : arch_abi.mapping.PhysicalFrame)
-  (entry : arch_ring0.page_entry.PageEntry) (limit : Std.Usize)
-  (count : Std.Usize) :
-  Result (core.result.Result (arch_ring0.page_entry.PageEntry × Std.Usize)
-    arch_abi.mapping.MappingError)
-  := do
-  loop
-    (fun count1 =>
-      core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop.body
-      hardwareHardwareInst t page zero entry limit count1)
-    count
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        (arch_ring0.page_entry.PageEntry × Std.Usize) (core.convert.FromSame
+        arch_abi.mapping.MappingError) residual
+  else ok (core.result.Result.Ok (entry, count))
+partial_fixpoint
 
 /-- [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}::read_run]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 182:4-195:5
+    Source: 'arch-x86/core/src/mapping.rs', lines 184:4-197:5
     Visibility: public -/
 def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -11137,7 +10542,7 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run
       ok (r1, self)
 
 /-- Trait implementation: [arch_x86_core::mapping::{impl arch_ring0::mapping::EditMappings for arch_x86_core::core_state::Core<H>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 181:0-219:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 183:0-221:1 -/
 @[reducible]
 def core_state.Core.Insts.Arch_ring0MappingEditMappings {H : Type _}
   {Clause0_Slot : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -11155,7 +10560,7 @@ def core_state.Core.Insts.Arch_ring0MappingEditMappings {H : Type _}
 }
 
 /-- [arch_x86_core::mapping::edit_mappings]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 174:0-179:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 176:0-181:1 -/
 def mapping.edit_mappings
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -11175,14 +10580,14 @@ def mapping.edit_mappings
   ok (ctx2, { arguments with result := r })
 
 /-- [arch_x86_core::mapping::replace_user_page::{closure}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 149:62-149:73 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 151:62-151:73 -/
 @[reducible]
 def mapping.replace_user_page.closure (H : Type _) (E : Type _) (Clause0_Guard
   : Type _) (Clause0_FaultSample : Type _) :=
 Unit
 
 /-- [arch_x86_core::mapping::replace_user_page::{impl core::ops::function::FnOnce<(arch_ring0::mapping::MappingFailure,), arch_abi::mapping::MappingError> for arch_x86_core::mapping::replace_user_page::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 149:62-149:73 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 151:62-151:73 -/
 def
   mapping.replace_user_page.closure.Insts.CoreOpsFunctionFnOnceTupleMappingFailureMappingError.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -11195,7 +10600,7 @@ def
   ok tupled_args.error
 
 /-- Trait implementation: [arch_x86_core::mapping::replace_user_page::{impl core::ops::function::FnOnce<(arch_ring0::mapping::MappingFailure,), arch_abi::mapping::MappingError> for arch_x86_core::mapping::replace_user_page::{closure}<'_0, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 149:62-149:73 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 151:62-151:73 -/
 @[reducible]
 def
   mapping.replace_user_page.closure.Insts.CoreOpsFunctionFnOnceTupleMappingFailureMappingError
@@ -11211,7 +10616,7 @@ def
 }
 
 /-- [arch_x86_core::mapping::replace_user_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 147:0-153:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 149:0-155:1 -/
 def mapping.replace_user_page
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -11237,40 +10642,8 @@ def mapping.replace_user_page
     mapping.replace_low_page pagingEntryInst hardwareHardwareInst ctx page
       entry
 
-/-- [arch_x86_core::mapping::replace_mappings]: loop body 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 163:4-169:5 -/
-@[rust_loop_body]
-def mapping.replace_mappings_loop.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (base_page : arch_abi.mapping.UserPage)
-  (incoming : Slice arch_ring0.page_entry.PageEntry)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    ((core_state.Core H) × (core.result.Result Unit
-    arch_ring0.mapping.MappingFailure)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (ctx, core.result.Result.Ok ()))
-  | some completed =>
-    let r ← arch_abi.mapping.UserPage.offset base_page completed
-    let page ←
-      core.result.Result.unwrap
-        arch_abi.mapping.MappingError.Insts.CoreFmtDebug r
-    let pe ← Slice.index_usize incoming completed
-    let (r1, ctx1) ←
-      mapping.replace_user_page hardwareHardwareInst pagingEntryInst ctx page
-        pe
-    match r1 with
-    | core.result.Result.Ok _ => ok (cont (iter1, ctx1))
-    | core.result.Result.Err error =>
-      ok (done (ctx1, core.result.Result.Err { completed, error }))
-
 /-- [arch_x86_core::mapping::replace_mappings]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 163:4-169:5 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 165:4-171:5 -/
 @[rust_loop]
 def mapping.replace_mappings_loop
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -11282,13 +10655,29 @@ def mapping.replace_mappings_loop
   Result ((core_state.Core H) × (core.result.Result Unit
     arch_ring0.mapping.MappingFailure))
   := do
-  loop
-    (fun (iter1, ctx1) => mapping.replace_mappings_loop.body
-      hardwareHardwareInst pagingEntryInst base_page incoming iter1 ctx1)
-    (iter, ctx)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (ctx, core.result.Result.Ok ())
+  | some completed =>
+    let r ← arch_abi.mapping.UserPage.offset base_page completed
+    let page ←
+      core.result.Result.unwrap
+        arch_abi.mapping.MappingError.Insts.CoreFmtDebug r
+    let pe ← Slice.index_usize incoming completed
+    let (r1, ctx1) ←
+      mapping.replace_user_page hardwareHardwareInst pagingEntryInst ctx page
+        pe
+    match r1 with
+    | core.result.Result.Ok _ =>
+      mapping.replace_mappings_loop hardwareHardwareInst pagingEntryInst iter1
+        ctx1 base_page incoming
+    | core.result.Result.Err error =>
+      ok (ctx1, core.result.Result.Err { completed, error })
+partial_fixpoint
 
 /-- [arch_x86_core::mapping::replace_mappings]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 155:0-172:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 157:0-174:1 -/
 def mapping.replace_mappings
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -11467,45 +10856,6 @@ def paging.build_kernel_entry
     EntryInst.from_raw i7
   | arch_abi.KernelMapMode.Unmap => EntryInst.from_raw 0#u64
 
-/-- [arch_x86_core::paging::map_supervisor]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 1007:4-1013:5 -/
-@[rust_loop_body]
-def paging.map_supervisor_loop0.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (vpage : Std.Usize)
-  (ppage : Std.U64) (mode : arch_abi.KernelMapMode) (table : Option Std.U64)
-  (nx_bit : Std.U64) (iter : core.ops.range.Range Std.Usize)
-  (ctx : core_state.Core H) (consumed : Bool) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H)
-    × Bool) ((core_state.Core H) × Bool × Bool))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (ctx, consumed, true))
-  | some i =>
-    let vp ← vpage + i
-    let (o1, ctx1, consumed1) ←
-      paging.map_supervisor.closure.Insts.CoreOpsFunctionFnTupleMut2CoreUsizeMut3BoolOptionTuple.call
-        EntryInst hardwareHardwareInst table (ctx, vp, consumed)
-    let b := core.option.Option.is_none o1
-    if b
-    then ok (done (ctx1, consumed1, false))
-    else
-      let i1 ← lift (UScalar.cast .U64 i)
-      let i2 ← ppage + i1
-      let t ← paging.build_kernel_entry EntryInst i2 mode
-      let i3 ← EntryInst.raw t
-      let raw ← lift (i3 ||| nx_bit)
-      let o2 ← paging.kernel_leaf EntryInst vp raw
-      match o2 with
-      | none => ok (done (ctx1, consumed1, false))
-      | some lw =>
-        let ctx2 ←
-          paging.replace_kernel EntryInst hardwareHardwareInst ctx1 lw
-        ok (cont (iter1, ctx2, consumed1))
-
 /-- [arch_x86_core::paging::map_supervisor]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 1007:4-1013:5 -/
 @[rust_loop]
@@ -11518,28 +10868,10 @@ def paging.map_supervisor_loop0
   (table : Option Std.U64) (consumed : Bool) (nx_bit : Std.U64) :
   Result ((core_state.Core H) × Bool × Bool)
   := do
-  loop
-    (fun (iter1, ctx1, consumed1) => paging.map_supervisor_loop0.body EntryInst
-      hardwareHardwareInst vpage ppage mode table nx_bit iter1 ctx1 consumed1)
-    (iter, ctx, consumed)
-
-/-- [arch_x86_core::paging::map_supervisor]: loop body 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 1007:4-1013:5 -/
-@[rust_loop_body]
-def paging.map_supervisor_loop1.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (vpage : Std.Usize)
-  (ppage : Std.U64) (mode : arch_abi.KernelMapMode) (table : Option Std.U64)
-  (nx_bit : Std.U64) (iter : core.ops.range.Range Std.Usize)
-  (ctx : core_state.Core H) (consumed : Bool) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H)
-    × Bool) ((core_state.Core H) × Bool × Bool))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done (ctx, consumed, true))
+  | none => ok (ctx, consumed, true)
   | some i =>
     let vp ← vpage + i
     let (o1, ctx1, consumed1) ←
@@ -11547,7 +10879,7 @@ def paging.map_supervisor_loop1.body
         EntryInst hardwareHardwareInst table (ctx, vp, consumed)
     let b := core.option.Option.is_none o1
     if b
-    then ok (done (ctx1, consumed1, false))
+    then ok (ctx1, consumed1, false)
     else
       let i1 ← lift (UScalar.cast .U64 i)
       let i2 ← ppage + i1
@@ -11556,11 +10888,13 @@ def paging.map_supervisor_loop1.body
       let raw ← lift (i3 ||| nx_bit)
       let o2 ← paging.kernel_leaf EntryInst vp raw
       match o2 with
-      | none => ok (done (ctx1, consumed1, false))
+      | none => ok (ctx1, consumed1, false)
       | some lw =>
         let ctx2 ←
           paging.replace_kernel EntryInst hardwareHardwareInst ctx1 lw
-        ok (cont (iter1, ctx2, consumed1))
+        paging.map_supervisor_loop0 EntryInst hardwareHardwareInst iter1 ctx2
+          vpage ppage mode table consumed1 nx_bit
+partial_fixpoint
 
 /-- [arch_x86_core::paging::map_supervisor]: loop 1:
     Source: 'arch-x86/core/src/paging.rs', lines 1007:4-1013:5 -/
@@ -11574,10 +10908,33 @@ def paging.map_supervisor_loop1
   (table : Option Std.U64) (consumed : Bool) (nx_bit : Std.U64) :
   Result ((core_state.Core H) × Bool × Bool)
   := do
-  loop
-    (fun (iter1, ctx1, consumed1) => paging.map_supervisor_loop1.body EntryInst
-      hardwareHardwareInst vpage ppage mode table nx_bit iter1 ctx1 consumed1)
-    (iter, ctx, consumed)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (ctx, consumed, true)
+  | some i =>
+    let vp ← vpage + i
+    let (o1, ctx1, consumed1) ←
+      paging.map_supervisor.closure.Insts.CoreOpsFunctionFnTupleMut2CoreUsizeMut3BoolOptionTuple.call
+        EntryInst hardwareHardwareInst table (ctx, vp, consumed)
+    let b := core.option.Option.is_none o1
+    if b
+    then ok (ctx1, consumed1, false)
+    else
+      let i1 ← lift (UScalar.cast .U64 i)
+      let i2 ← ppage + i1
+      let t ← paging.build_kernel_entry EntryInst i2 mode
+      let i3 ← EntryInst.raw t
+      let raw ← lift (i3 ||| nx_bit)
+      let o2 ← paging.kernel_leaf EntryInst vp raw
+      match o2 with
+      | none => ok (ctx1, consumed1, false)
+      | some lw =>
+        let ctx2 ←
+          paging.replace_kernel EntryInst hardwareHardwareInst ctx1 lw
+        paging.map_supervisor_loop1 EntryInst hardwareHardwareInst iter1 ctx2
+          vpage ppage mode table consumed1 nx_bit
+partial_fixpoint
 
 /-- [arch_x86_core::paging::map_supervisor]:
     Source: 'arch-x86/core/src/paging.rs', lines 973:0-1017:1 -/
@@ -11755,16 +11112,16 @@ def paging.replace_mapping_low
     paging.release_page hardwareHardwareInst { ctx with hw := t } i
   else ok { ctx with hw := t }
 
-/-- [arch_x86_core::paging::free_leaf_table]: loop body 0:
+/-- [arch_x86_core::paging::free_leaf_table]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 352:4-361:5 -/
-@[rust_loop_body]
-def paging.free_leaf_table_loop.body
+@[rust_loop]
+def paging.free_leaf_table_loop
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
   hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (child_base : Std.Usize) (epp : Std.Usize) (ctx : core_state.Core H)
+  (ctx : core_state.Core H) (child_base : Std.Usize) (epp : Std.Usize)
   (j : Std.Usize) :
-  Result (ControlFlow ((core_state.Core H) × Std.Usize) (core_state.Core H))
+  Result (core_state.Core H)
   := do
   if j < epp
   then
@@ -11800,24 +11157,10 @@ def paging.free_leaf_table_loop.body
           else ok { ctx with hw := t1 }
         else ok ctx
     let j1 ← j + 1#usize
-    ok (cont (ctx1, j1))
-  else ok (done ctx)
-
-/-- [arch_x86_core::paging::free_leaf_table]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 352:4-361:5 -/
-@[rust_loop]
-def paging.free_leaf_table_loop
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (ctx : core_state.Core H) (child_base : Std.Usize) (epp : Std.Usize)
-  (j : Std.Usize) :
-  Result (core_state.Core H)
-  := do
-  loop
-    (fun (ctx1, j1) => paging.free_leaf_table_loop.body EntryInst
-      hardwareHardwareInst child_base epp ctx1 j1)
-    (ctx, j)
+    paging.free_leaf_table_loop EntryInst hardwareHardwareInst ctx1 child_base
+      epp j1
+  else ok ctx
+partial_fixpoint
 
 /-- [arch_x86_core::paging::free_leaf_table]:
     Source: 'arch-x86/core/src/paging.rs', lines 346:0-362:1 -/
@@ -11845,33 +11188,16 @@ def paging.free_table_loop
   (level : Std.U32) (child_base : Std.Usize) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.free_table_loop.body EntryInst
-      hardwareHardwareInst level child_base iter1 ctx1)
-    (iter, ctx)
-partial_fixpoint
-
-/-- [arch_x86_core::paging::free_table]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 783:12-783:75 -/
-@[rust_loop_body]
-def paging.free_table_loop.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (level : Std.U32)
-  (child_base : Std.Usize) (iter : core.ops.range.Range Std.Usize)
-  (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
   let (o, iter1) ←
     core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
   match o with
-  | none => ok (done ctx)
+  | none => ok ctx
   | some j =>
     let i ← child_base + j
     let i1 ← level - 1#u32
     let ctx1 ← paging.free_table EntryInst hardwareHardwareInst ctx i i1
-    ok (cont (iter1, ctx1))
+    paging.free_table_loop EntryInst hardwareHardwareInst iter1 ctx1 level
+      child_base
 partial_fixpoint
 
 /-- [arch_x86_core::paging::free_table]:
@@ -11926,27 +11252,6 @@ partial_fixpoint
 
 end
 
-/-- [arch_x86_core::paging::free_user_core]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 807:4-809:5 -/
-@[rust_loop_body]
-def paging.free_user_core_loop.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (root : Std.Usize)
-  (depth : Std.U32) (iter : core.ops.range.Range Std.Usize)
-  (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done ctx)
-  | some i =>
-    let i1 ← root + i
-    let ctx1 ← paging.free_table EntryInst hardwareHardwareInst ctx i1 depth
-    ok (cont (iter1, ctx1))
-
 /-- [arch_x86_core::paging::free_user_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 807:4-809:5 -/
 @[rust_loop]
@@ -11958,10 +11263,16 @@ def paging.free_user_core_loop
   (root : Std.Usize) (depth : Std.U32) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.free_user_core_loop.body EntryInst
-      hardwareHardwareInst root depth iter1 ctx1)
-    (iter, ctx)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok ctx
+  | some i =>
+    let i1 ← root + i
+    let ctx1 ← paging.free_table EntryInst hardwareHardwareInst ctx i1 depth
+    paging.free_user_core_loop EntryInst hardwareHardwareInst iter1 ctx1 root
+      depth
+partial_fixpoint
 
 /-- [arch_x86_core::paging::free_user_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 802:0-811:1 -/
@@ -12011,30 +11322,6 @@ def live_paging.clear_high_user_alias_in
     hardwareHardwareInst.X86Inst.invlpg hw1 alias_va
   else ok hw
 
-/-- [arch_x86_core::paging::high_clean_core]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 434:4-438:5 -/
-@[rust_loop_body]
-def paging.high_clean_core_loop.body
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (core_state.Core H))
-    (core_state.Core H))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done ctx)
-  | some index =>
-    let entry ← live_paging.pml4_entry hardwareHardwareInst ctx.hw index
-    let t ←
-      live_paging.set_pml4_entry hardwareHardwareInst ctx.hw index 0#u64
-    let ctx1 ←
-      paging.high_release_core hardwareHardwareInst { ctx with hw := t } entry
-        3#u32
-    ok (cont (iter1, ctx1))
-
 /-- [arch_x86_core::paging::high_clean_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 434:4-438:5 -/
 @[rust_loop]
@@ -12045,10 +11332,19 @@ def paging.high_clean_core_loop
   (iter : core.ops.range.Range Std.Usize) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
-  loop
-    (fun (iter1, ctx1) => paging.high_clean_core_loop.body hardwareHardwareInst
-      iter1 ctx1)
-    (iter, ctx)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok ctx
+  | some index =>
+    let entry ← live_paging.pml4_entry hardwareHardwareInst ctx.hw index
+    let t ←
+      live_paging.set_pml4_entry hardwareHardwareInst ctx.hw index 0#u64
+    let ctx1 ←
+      paging.high_release_core hardwareHardwareInst { ctx with hw := t } entry
+        3#u32
+    paging.high_clean_core_loop hardwareHardwareInst iter1 ctx1
+partial_fixpoint
 
 /-- [arch_x86_core::paging::high_clean_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 433:0-440:1 -/
@@ -12097,17 +11393,16 @@ def live_paging.free_user_pages
   paging.free_user_core pagingEntryInst hardwareHardwareInst
     { ctx1 with hw := t }
 
-/-- [arch_x86_core::paging::fork_core]: loop body 0:
+/-- [arch_x86_core::paging::fork_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 710:4-719:5 -/
-@[rust_loop_body]
-def paging.fork_core_loop0.body
+@[rust_loop]
+def paging.fork_core_loop0
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (root : Std.Usize)
-  (user_count : Std.Usize) (ctx : core_state.Core H) (dst : Slice E)
-  (i : Std.Usize) :
-  Result (ControlFlow ((core_state.Core H) × (Slice E) × Std.Usize)
-    ((core_state.Core H) × (Slice E)))
+  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
+  (ctx : core_state.Core H) (dst : Slice E) (root : Std.Usize)
+  (user_count : Std.Usize) (i : Std.Usize) :
+  Result ((core_state.Core H) × (Slice E))
   := do
   if i < user_count
   then
@@ -12131,35 +11426,22 @@ def paging.fork_core_loop0.body
         else ok (ctx.hw, e)
       let s ← Slice.update dst i e1
       let i3 ← i + 1#usize
-      ok (cont ({ ctx with hw := t }, s, i3))
-    else ok (done (ctx, dst))
-  else ok (done (ctx, dst))
+      paging.fork_core_loop0 EntryInst hardwareHardwareInst
+        { ctx with hw := t } s root user_count i3
+    else ok (ctx, dst)
+  else ok (ctx, dst)
+partial_fixpoint
 
-/-- [arch_x86_core::paging::fork_core]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 710:4-719:5 -/
+/-- [arch_x86_core::paging::fork_core]: loop 1:
+    Source: 'arch-x86/core/src/paging.rs', lines 724:12-730:13 -/
 @[rust_loop]
-def paging.fork_core_loop0
+def paging.fork_core_loop1
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
   hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (ctx : core_state.Core H) (dst : Slice E) (root : Std.Usize)
-  (user_count : Std.Usize) (i : Std.Usize) :
-  Result ((core_state.Core H) × (Slice E))
-  := do
-  loop
-    (fun (ctx1, dst1, i1) => paging.fork_core_loop0.body EntryInst
-      hardwareHardwareInst root user_count ctx1 dst1 i1)
-    (ctx, dst, i)
-
-/-- [arch_x86_core::paging::fork_core]: loop body 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 724:12-730:13 -/
-@[rust_loop_body]
-def paging.fork_core_loop1.body
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample) (root : Std.Usize)
-  (user_count : Std.Usize) (ctx : core_state.Core H) (j : Std.Usize) :
-  Result (ControlFlow ((core_state.Core H) × Std.Usize) (core_state.Core H))
+  (ctx : core_state.Core H) (root : Std.Usize) (user_count : Std.Usize)
+  (j : Std.Usize) :
+  Result (core_state.Core H)
   := do
   if j < user_count
   then
@@ -12176,24 +11458,10 @@ def paging.fork_core_loop1.body
         else paging.cow_entry_core EntryInst hardwareHardwareInst ctx i
       else ok ctx
     let j1 ← j + 1#usize
-    ok (cont (ctx1, j1))
-  else ok (done ctx)
-
-/-- [arch_x86_core::paging::fork_core]: loop 1:
-    Source: 'arch-x86/core/src/paging.rs', lines 724:12-730:13 -/
-@[rust_loop]
-def paging.fork_core_loop1
-  {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (EntryInst : paging.Entry E) (hardwareHardwareInst :
-  hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
-  (ctx : core_state.Core H) (root : Std.Usize) (user_count : Std.Usize)
-  (j : Std.Usize) :
-  Result (core_state.Core H)
-  := do
-  loop
-    (fun (ctx1, j1) => paging.fork_core_loop1.body EntryInst
-      hardwareHardwareInst root user_count ctx1 j1)
-    (ctx, j)
+    paging.fork_core_loop1 EntryInst hardwareHardwareInst ctx1 root user_count
+      j1
+  else ok ctx
+partial_fixpoint
 
 /-- [arch_x86_core::paging::fork_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 702:0-734:1 -/
@@ -12238,16 +11506,15 @@ def paging.fork_core
     let ctx2 ← live_paging.flush_tlb_for hardwareHardwareInst EntryInst ctx1
     ok (ctx2, dst1)
 
-/-- [arch_x86_core::paging::high_fork_core]: loop body 0:
+/-- [arch_x86_core::paging::high_fork_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 400:4-409:5 -/
-@[rust_loop_body]
-def paging.high_fork_core_loop.body
+@[rust_loop]
+def paging.high_fork_core_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample)
   (child_slots : Slice paging.Entry64) (hw : H) (index : Std.Usize) :
-  Result (ControlFlow ((Slice paging.Entry64) × H × Std.Usize) ((Slice
-    paging.Entry64) × H))
+  Result ((Slice paging.Entry64) × H)
   := do
   if index < 256#usize
   then
@@ -12271,24 +11538,10 @@ def paging.high_fork_core_loop.body
         else ok (hw, entry)
       let s ← Slice.update child_slots i entry1
       let index1 ← index + 1#usize
-      ok (cont (s, hw1, index1))
-    else ok (done (child_slots, hw))
-  else ok (done (child_slots, hw))
-
-/-- [arch_x86_core::paging::high_fork_core]: loop 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 400:4-409:5 -/
-@[rust_loop]
-def paging.high_fork_core_loop
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (child_slots : Slice paging.Entry64) (hw : H) (index : Std.Usize) :
-  Result ((Slice paging.Entry64) × H)
-  := do
-  loop
-    (fun (child_slots1, hw1, index1) => paging.high_fork_core_loop.body
-      hardwareHardwareInst child_slots1 hw1 index1)
-    (child_slots, hw, index)
+      paging.high_fork_core_loop hardwareHardwareInst s hw1 index1
+    else ok (child_slots, hw)
+  else ok (child_slots, hw)
+partial_fixpoint
 
 /-- [arch_x86_core::paging::high_fork_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 398:0-411:1 -/
@@ -12341,61 +11594,30 @@ def live_paging.fork_current
       ctx2.hw
   ok ({ ctx2 with hw := t }, { child_root with low := s1, high := s })
 
-/-- [arch_x86_core::paging::swap_user_root_core]: loop body 0:
-    Source: 'arch-x86/core/src/paging.rs', lines 795:4-799:1 -/
-@[rust_loop_body]
-def paging.swap_user_root_core_loop.body
-  {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware T1 E Clause1_Guard
-  Clause1_FaultSample) (root : Std.Usize)
-  (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E))
-  (back : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E)
-  → core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E))
-  (hw : T1) :
-  Result (ControlFlow ((core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut E)) × (core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut E) → core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut E)) × T1) (T1 ×
-    (core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E))))
-  := do
-  let (o, iter1, next_back) ←
-    core.iter.adapters.enumerate.IteratorEnumerate.next
-      (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT E)
-      iter
-  match o with
-  | none => ok (done (hw, let e := next_back iter1 none
-                          back e))
-  | some p =>
-    let (i, slot) := p
-    let i1 ← root + i
-    if i1 >= paging.NUM_ENTRIES
-    then ok (done (hw, let e := next_back iter1 o
-                       back e))
-    else
-      let (slot1, hw1) ←
-        live_paging.swap_entry hardwareHardwareInst hw i1 slot
-      ok (cont (iter1,
-        fun e => let e1 := next_back e (some (i, slot1))
-                 back e1, hw1))
-
 /-- [arch_x86_core::paging::swap_user_root_core]: loop 0:
     Source: 'arch-x86/core/src/paging.rs', lines 795:4-799:1 -/
 @[rust_loop]
 def paging.swap_user_root_core_loop
   {E : Type _} {T1 : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware T1 E Clause1_Guard
-  Clause1_FaultSample)
-  (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E))
-  (back : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E)
-  → core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut E))
-  (hw : T1) (root : Std.Usize) :
-  Result (T1 × (core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut E)))
+  Clause1_FaultSample) (iter : core.ops.range.Range Std.Usize)
+  (saved : Slice E) (hw : T1) (root : Std.Usize) :
+  Result ((Slice E) × T1)
   := do
-  loop
-    (fun (iter1, back1, hw1) => paging.swap_user_root_core_loop.body
-      hardwareHardwareInst root iter1 back1 hw1)
-    (iter, back, hw)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (saved, hw)
+  | some i =>
+    let i1 ← root + i
+    if i1 >= paging.NUM_ENTRIES
+    then ok (saved, hw)
+    else
+      let t ← Slice.index_usize saved i
+      let (t1, hw1) ← live_paging.swap_entry hardwareHardwareInst hw i1 t
+      let s ← Slice.update saved i t1
+      paging.swap_user_root_core_loop hardwareHardwareInst iter1 s hw1 root
+partial_fixpoint
 
 /-- [arch_x86_core::paging::swap_user_root_core]:
     Source: 'arch-x86/core/src/paging.rs', lines 791:0-799:1 -/
@@ -12416,22 +11638,8 @@ def paging.swap_user_root_core
   let i2 ← i1 - root
   let i3 := Slice.len saved
   let user_count ← lift (core.cmp.impls.OrdUsize.min i2 i3)
-  let (s, index_mut_back) ←
-    core.slice.index.Slice.index_mut
-      (core.slice.index.SliceIndexRangeToUsizeSlice E) saved
-      { «end» := user_count }
-  let (im, iter_mut_back) ← core.slice.Slice.iter_mut s
-  let (iter, trait_default_back) ←
-    core.iter.traits.iterator.Iterator.enumerate.trait_default
-      (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT E) im
-  let (hw1, back) ←
-    paging.swap_user_root_core_loop hardwareHardwareInst iter (fun e => e) hw
-      root
-  let im1 := trait_default_back back
-  let s1 := iter_mut_back im1
-  let s2 := (fun s3 => s3) s1
-  let saved1 := index_mut_back s2
-  ok (saved1, hw1)
+  paging.swap_user_root_core_loop hardwareHardwareInst
+    { start := 0#usize, «end» := user_count } saved hw root
 
 /-- [arch_x86_core::paging::target_cr3_for_mode]:
     Source: 'arch-x86/core/src/paging.rs', lines 566:0-577:1 -/
@@ -12488,42 +11696,6 @@ def live_paging.hw_pdpt_phys
   let i6 ← lift (UScalar.cast .U64 i5)
   i4 + i6
 
-/-- [arch_x86_core::high_paging::swap]: loop body 0:
-    Source: 'arch-x86/core/src/high_paging.rs', lines 25:4-30:5 -/
-@[rust_loop_body]
-def high_paging.swap_loop.body
-  {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
-  {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
-  Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-  paging.Entry64))
-  (back : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-  paging.Entry64) → core.iter.adapters.enumerate.Enumerate
-  (core.slice.iter.IterMut paging.Entry64)) (t : H) :
-  Result (ControlFlow ((core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut paging.Entry64)) ×
-    (core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-    paging.Entry64) → core.iter.adapters.enumerate.Enumerate
-    (core.slice.iter.IterMut paging.Entry64)) × H) (H ×
-    (core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-    paging.Entry64))))
-  := do
-  let (o, iter1, next_back) ←
-    core.iter.adapters.enumerate.IteratorEnumerate.next
-      (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT
-      paging.Entry64) iter
-  match o with
-  | none => ok (done (t, let e := next_back iter1 none
-                         back e))
-  | some p =>
-    let (offset, slot) := p
-    let index ← offset + 1#usize
-    let old ← live_paging.pml4_entry hardwareHardwareInst t index
-    let t1 ← live_paging.set_pml4_entry hardwareHardwareInst t index slot
-    ok (cont (iter1,
-      fun e => let e1 := next_back e (some (offset, old))
-               back e1, t1))
-
 /-- [arch_x86_core::high_paging::swap]: loop 0:
     Source: 'arch-x86/core/src/high_paging.rs', lines 25:4-30:5 -/
 @[rust_loop]
@@ -12531,18 +11703,22 @@ def high_paging.swap_loop
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample)
-  (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-  paging.Entry64))
-  (back : core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-  paging.Entry64) → core.iter.adapters.enumerate.Enumerate
-  (core.slice.iter.IterMut paging.Entry64)) (t : H) :
-  Result (H × (core.iter.adapters.enumerate.Enumerate (core.slice.iter.IterMut
-    paging.Entry64)))
+  (iter : core.ops.range.Range Std.Usize) (t : H) (high : Slice paging.Entry64)
+  :
+  Result (H × (Slice paging.Entry64))
   := do
-  loop
-    (fun (iter1, back1, t1) => high_paging.swap_loop.body hardwareHardwareInst
-      iter1 back1 t1)
-    (iter, back, t)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (t, high)
+  | some offset =>
+    let index ← offset + 1#usize
+    let old ← live_paging.pml4_entry hardwareHardwareInst t index
+    let e ← Slice.index_usize high offset
+    let t1 ← live_paging.set_pml4_entry hardwareHardwareInst t index e
+    let s ← Slice.update high offset old
+    high_paging.swap_loop hardwareHardwareInst iter1 t1 s
+partial_fixpoint
 
 /-- [arch_x86_core::high_paging::swap]:
     Source: 'arch-x86/core/src/high_paging.rs', lines 22:0-31:1 -/
@@ -12557,15 +11733,10 @@ def high_paging.swap
   let b ← paging.CpuPaging.is_pae ctx.state.paging
   if b
   then
-    let (im, iter_mut_back) ← core.slice.Slice.iter_mut high
-    let (iter, trait_default_back) ←
-      core.iter.traits.iterator.Iterator.enumerate.trait_default
-        (core.slice.iter.IterMut.Insts.CoreIterTraitsIteratorIteratorMutAT
-        paging.Entry64) im
-    let (t, back) ←
-      high_paging.swap_loop hardwareHardwareInst iter (fun e => e) ctx.hw
-    let im1 := trait_default_back back
-    let high1 := iter_mut_back im1
+    let i := Slice.len high
+    let (t, high1) ←
+      high_paging.swap_loop hardwareHardwareInst
+        { start := 0#usize, «end» := i } ctx.hw high
     ok ({ ctx with hw := t }, high1)
   else ok (ctx, high)
 
@@ -12676,40 +11847,6 @@ def live_paging.transfer
           ok (true, hw3)
     else ok (false, hw)
 
-/-- [arch_x86_core::frames::copy_physical]: loop body 0:
-    Source: 'arch-x86/core/src/frames.rs', lines 44:4-55:1 -/
-@[rust_loop_body]
-def frames.copy_physical_loop0.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool) (t : H)
-  (physical : Std.U64) (copied : Std.Usize) :
-  Result (ControlFlow (H × Std.U64 × Std.Usize) (Bool × H))
-  := do
-  if copied < len
-  then
-    let i1 ← lift (UScalar.cast .U64 i)
-    let page ← physical / i1
-    let i2 ← lift (UScalar.cast .U64 i)
-    let i3 ← physical % i2
-    let offset ← lift (UScalar.cast .Usize i3)
-    let i4 ← len - copied
-    let i5 ← i - offset
-    let amount ← lift (core.cmp.impls.OrdUsize.min i4 i5)
-    let i6 ← buffer_start + copied
-    let (b, t1) ←
-      live_paging.transfer hardwareHardwareInst pagingEntryInst t page offset
-        i6 amount write
-    if b
-    then
-      let copied1 ← copied + amount
-      let i7 ← lift (UScalar.cast .U64 amount)
-      let physical1 ← physical + i7
-      ok (cont (t1, physical1, copied1))
-    else ok (done (false, t1))
-  else ok (done (true, t))
-
 /-- [arch_x86_core::frames::copy_physical]: loop 0:
     Source: 'arch-x86/core/src/frames.rs', lines 44:4-55:1 -/
 @[rust_loop]
@@ -12721,23 +11858,6 @@ def frames.copy_physical_loop0
   (physical : Std.U64) (copied : Std.Usize) :
   Result (Bool × H)
   := do
-  loop
-    (fun (t1, physical1, copied1) => frames.copy_physical_loop0.body
-      hardwareHardwareInst pagingEntryInst i buffer_start len write t1
-      physical1 copied1)
-    (t, physical, copied)
-
-/-- [arch_x86_core::frames::copy_physical]: loop body 1:
-    Source: 'arch-x86/core/src/frames.rs', lines 44:4-55:1 -/
-@[rust_loop_body]
-def frames.copy_physical_loop1.body
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool) (t : H)
-  (physical : Std.U64) (copied : Std.Usize) :
-  Result (ControlFlow (H × Std.U64 × Std.Usize) (Bool × H))
-  := do
   if copied < len
   then
     let i1 ← lift (UScalar.cast .U64 i)
@@ -12757,9 +11877,11 @@ def frames.copy_physical_loop1.body
       let copied1 ← copied + amount
       let i7 ← lift (UScalar.cast .U64 amount)
       let physical1 ← physical + i7
-      ok (cont (t1, physical1, copied1))
-    else ok (done (false, t1))
-  else ok (done (true, t))
+      frames.copy_physical_loop0 hardwareHardwareInst pagingEntryInst i t1
+        buffer_start len write physical1 copied1
+    else ok (false, t1)
+  else ok (true, t)
+partial_fixpoint
 
 /-- [arch_x86_core::frames::copy_physical]: loop 1:
     Source: 'arch-x86/core/src/frames.rs', lines 44:4-55:1 -/
@@ -12772,11 +11894,30 @@ def frames.copy_physical_loop1
   (physical : Std.U64) (copied : Std.Usize) :
   Result (Bool × H)
   := do
-  loop
-    (fun (t1, physical1, copied1) => frames.copy_physical_loop1.body
-      hardwareHardwareInst pagingEntryInst i buffer_start len write t1
-      physical1 copied1)
-    (t, physical, copied)
+  if copied < len
+  then
+    let i1 ← lift (UScalar.cast .U64 i)
+    let page ← physical / i1
+    let i2 ← lift (UScalar.cast .U64 i)
+    let i3 ← physical % i2
+    let offset ← lift (UScalar.cast .Usize i3)
+    let i4 ← len - copied
+    let i5 ← i - offset
+    let amount ← lift (core.cmp.impls.OrdUsize.min i4 i5)
+    let i6 ← buffer_start + copied
+    let (b, t1) ←
+      live_paging.transfer hardwareHardwareInst pagingEntryInst t page offset
+        i6 amount write
+    if b
+    then
+      let copied1 ← copied + amount
+      let i7 ← lift (UScalar.cast .U64 amount)
+      let physical1 ← physical + i7
+      frames.copy_physical_loop1 hardwareHardwareInst pagingEntryInst i t1
+        buffer_start len write physical1 copied1
+    else ok (false, t1)
+  else ok (true, t)
+partial_fixpoint
 
 /-- [arch_x86_core::frames::copy_physical]:
     Source: 'arch-x86/core/src/frames.rs', lines 19:0-55:1 -/
@@ -13142,133 +12283,116 @@ def trap.is_hw_irq (vector : Std.U64) : Result Bool := do
   then ok (vector <= trap.HW_IRQ_LAST)
   else ok false
 
-/-- [arch_x86_core::mapping::write_user_bytes::{closure}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 245:24-256:5 -/
-def mapping.write_user_bytes.closure (H : Type _) (E : Type _) (Clause0_Guard :
-  Type _) (Clause0_FaultSample : Type _) :=
-  Slice Std.U8 × Std.U64
-
-/-- [arch_x86_core::mapping::write_user_bytes::{impl core::ops::function::FnOnce<(&'_5 mut arch_x86_core::core_state::Core<H>,), core::result::Result<(), arch_abi::mapping::MappingError>> for arch_x86_core::mapping::write_user_bytes::{closure}<'_0, '_1, '_2, '_3, '_4, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]: loop body 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 246:8-256:5 -/
-@[rust_loop_body]
-def
-  mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once_loop.body
+/-- [arch_x86_core::mapping::write_user_bytes]: loop 0:
+    Source: 'arch-x86/core/src/mapping.rs', lines 242:4-251:5 -/
+@[rust_loop]
+def mapping.write_user_bytes_loop0
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (s : Slice Std.U8)
-  (i : Std.U64) (ctx : core_state.Core H) :
-  Result (ControlFlow ((Slice Std.U8) × Std.U64 × (core_state.Core H))
-    ((core.result.Result Unit arch_abi.mapping.MappingError) × (Slice Std.U8)
-    × Std.U64 × (core_state.Core H)))
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
+  (cs : core_state.CoreState) (va : Std.U64) (bytes : Slice Std.U8) :
+  Result ((core_state.Core H) × Bool)
   := do
-  let b ← core.slice.Slice.is_empty s
+  let b ← core.slice.Slice.is_empty bytes
   if b
-  then ok (done (core.result.Result.Ok (), s, i, ctx))
+  then ok ({ hw := t, state := cs }, true)
   else
-    let i1 ← lift (~~~ 4095#u64)
-    let i2 ← lift (i &&& i1)
-    let r ← arch_abi.mapping.UserPage.new i2
-    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
-    match cf with
-    | core.ops.control_flow.ControlFlow.Continue val =>
-      let (r1, ctx1) ←
-        mapping.resolve_user_page_in hardwareHardwareInst pagingEntryInst ctx
-          val true
-      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
-      match cf1 with
-      | core.ops.control_flow.ControlFlow.Continue val1 =>
-        let i3 ← lift (UScalar.cast .Usize i)
-        let offset ← lift (i3 &&& 4095#usize)
-        let i4 ← 4096#usize - offset
-        let i5 := Slice.len s
-        let count ← lift (core.cmp.impls.OrdUsize.min i4 i5)
-        let i6 ← val1 + offset
-        let s1 ←
+    let i ← lift (~~~ 4095#u64)
+    let i1 ← lift (va &&& i)
+    let r ← arch_abi.mapping.UserPage.new i1
+    match r with
+    | core.result.Result.Ok page =>
+      let (r1, ctx) ←
+        mapping.resolve_user_page_in hardwareHardwareInst pagingEntryInst
+          { hw := t, state := cs } page true
+      match r1 with
+      | core.result.Result.Ok base =>
+        let i2 ← lift (UScalar.cast .Usize va)
+        let offset ← lift (i2 &&& 4095#usize)
+        let i3 ← 4096#usize - offset
+        let i4 := Slice.len bytes
+        let count ← lift (core.cmp.impls.OrdUsize.min i3 i4)
+        let i5 ← base + offset
+        let s ←
           core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) s
+            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes
             { «end» := count }
-        let t ← hardwareHardwareInst.X86Inst.write_bytes ctx1.hw i6 s1
-        let i7 ← high_paging.START
-        let t1 ←
-          if i >= i7
+        let t1 ← hardwareHardwareInst.X86Inst.write_bytes ctx.hw i5 s
+        let i6 ← high_paging.START
+        let t2 ←
+          if va >= i6
           then
             live_paging.clear_high_user_alias_in hardwareHardwareInst
-              pagingEntryInst t
-          else ok t
-        let s2 ←
+              pagingEntryInst t1
+          else ok t1
+        let bytes1 ←
           core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) s
+            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) bytes
             { start := count }
-        let i8 ← lift (UScalar.cast .U64 count)
-        let i9 ← i + i8
-        ok (cont (s2, i9, { ctx1 with hw := t1 }))
-      | core.ops.control_flow.ControlFlow.Break residual =>
-        let r2 ←
-          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-            Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
-        ok (done (r2, s, i, ctx1))
-    | core.ops.control_flow.ControlFlow.Break residual =>
-      let r1 ←
-        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
-          Unit (core.convert.FromSame arch_abi.mapping.MappingError) residual
-      ok (done (r1, s, i, ctx))
+        let i7 ← lift (UScalar.cast .U64 count)
+        let va1 ← va + i7
+        mapping.write_user_bytes_loop0 hardwareHardwareInst pagingEntryInst t2
+          ctx.state va1 bytes1
+      | core.result.Result.Err _ => ok (ctx, false)
+    | core.result.Result.Err _ => ok ({ hw := t, state := cs }, false)
+partial_fixpoint
 
-/-- [arch_x86_core::mapping::write_user_bytes::{impl core::ops::function::FnOnce<(&'_5 mut arch_x86_core::core_state::Core<H>,), core::result::Result<(), arch_abi::mapping::MappingError>> for arch_x86_core::mapping::write_user_bytes::{closure}<'_0, '_1, '_2, '_3, '_4, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 246:8-256:5 -/
+/-- [arch_x86_core::mapping::write_user_bytes]: loop 1:
+    Source: 'arch-x86/core/src/mapping.rs', lines 242:4-251:5 -/
 @[rust_loop]
-def
-  mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once_loop
+def mapping.write_user_bytes_loop1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (s : Slice Std.U8)
-  (i : Std.U64) (ctx : core_state.Core H) :
-  Result ((core.result.Result Unit arch_abi.mapping.MappingError) × (Slice
-    Std.U8) × Std.U64 × (core_state.Core H))
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
+  (cs : core_state.CoreState) (va : Std.U64) (bytes : Slice Std.U8) :
+  Result ((core_state.Core H) × Bool)
   := do
-  loop
-    (fun (s1, i1, ctx1) =>
-      mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once_loop.body
-      hardwareHardwareInst pagingEntryInst s1 i1 ctx1)
-    (s, i, ctx)
-
-/-- [arch_x86_core::mapping::write_user_bytes::{impl core::ops::function::FnOnce<(&'_5 mut arch_x86_core::core_state::Core<H>,), core::result::Result<(), arch_abi::mapping::MappingError>> for arch_x86_core::mapping::write_user_bytes::{closure}<'_0, '_1, '_2, '_3, '_4, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 245:24-256:5 -/
-def
-  mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (c : mapping.write_user_bytes.closure H E Clause0_Guard Clause0_FaultSample)
-  (tupled_args : core_state.Core H) :
-  Result ((core.result.Result Unit arch_abi.mapping.MappingError) ×
-    (mapping.write_user_bytes.closure H E Clause0_Guard Clause0_FaultSample) ×
-    (mapping.write_user_bytes.closure H E Clause0_Guard Clause0_FaultSample) ×
-    (core_state.Core H))
-  := do
-  let (s, i) := c
-  let (r, s1, i1, back) ←
-    mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once_loop
-      hardwareHardwareInst pagingEntryInst s i tupled_args
-  ok (r, (s1, i), (s, i1), back)
-
-/-- Trait implementation: [arch_x86_core::mapping::write_user_bytes::{impl core::ops::function::FnOnce<(&'_5 mut arch_x86_core::core_state::Core<H>,), core::result::Result<(), arch_abi::mapping::MappingError>> for arch_x86_core::mapping::write_user_bytes::{closure}<'_0, '_1, '_2, '_3, '_4, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/mapping.rs', lines 245:24-256:5 -/
-@[reducible]
-def
-  mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) :
-  core.ops.function.FnOnce (mapping.write_user_bytes.closure H E Clause0_Guard
-  Clause0_FaultSample) (core_state.Core H) (core.result.Result Unit
-  arch_abi.mapping.MappingError) := {
-  call_once :=
-    mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError.call_once
-    hardwareHardwareInst pagingEntryInst
-}
+  let b ← core.slice.Slice.is_empty bytes
+  if b
+  then ok ({ hw := t, state := cs }, true)
+  else
+    let i ← lift (~~~ 4095#u64)
+    let i1 ← lift (va &&& i)
+    let r ← arch_abi.mapping.UserPage.new i1
+    match r with
+    | core.result.Result.Ok page =>
+      let (r1, ctx) ←
+        mapping.resolve_user_page_in hardwareHardwareInst pagingEntryInst
+          { hw := t, state := cs } page true
+      match r1 with
+      | core.result.Result.Ok base =>
+        let i2 ← lift (UScalar.cast .Usize va)
+        let offset ← lift (i2 &&& 4095#usize)
+        let i3 ← 4096#usize - offset
+        let i4 := Slice.len bytes
+        let count ← lift (core.cmp.impls.OrdUsize.min i3 i4)
+        let i5 ← base + offset
+        let s ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes
+            { «end» := count }
+        let t1 ← hardwareHardwareInst.X86Inst.write_bytes ctx.hw i5 s
+        let i6 ← high_paging.START
+        let t2 ←
+          if va >= i6
+          then
+            live_paging.clear_high_user_alias_in hardwareHardwareInst
+              pagingEntryInst t1
+          else ok t1
+        let bytes1 ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) bytes
+            { start := count }
+        let i7 ← lift (UScalar.cast .U64 count)
+        let va1 ← va + i7
+        mapping.write_user_bytes_loop1 hardwareHardwareInst pagingEntryInst t2
+          ctx.state va1 bytes1
+      | core.result.Result.Err _ => ok (ctx, false)
+    | core.result.Result.Err _ => ok ({ hw := t, state := cs }, false)
+partial_fixpoint
 
 /-- [arch_x86_core::mapping::write_user_bytes]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 237:0-257:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 231:0-254:1 -/
 def mapping.write_user_bytes
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -13301,20 +12425,36 @@ def mapping.write_user_bytes
           ok (true, { ctx with hw := t })
         else
           let _ ← hardwareHardwareInst.lock ctx.hw
-          let (r1, ctx1, _, _) ←
-            mapping.as_guest_fault hardwareHardwareInst
-              (mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError
-              hardwareHardwareInst pagingEntryInst) ctx (bytes, va)
-          let b2 ← core.result.Result.is_ok r1
-          ok (b2, ctx1)
+          let b2 ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
+          if b2
+          then
+            let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
+            let (ctx1, ok1) ←
+              mapping.write_user_bytes_loop0 hardwareHardwareInst
+                pagingEntryInst ctx.hw
+                { ctx.state with supply := { core := sc } } va bytes
+            let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
+            ok (ok1,
+              {
+                ctx1
+                  with
+                  state := { ctx1.state with supply := { core := sc1 } }
+              })
+          else ok (false, ctx)
       else
         let _ ← hardwareHardwareInst.lock ctx.hw
-        let (r1, ctx1, _, _) ←
-          mapping.as_guest_fault hardwareHardwareInst
-            (mapping.write_user_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CoreResultTupleMappingError
-            hardwareHardwareInst pagingEntryInst) ctx (bytes, va)
-        let b1 ← core.result.Result.is_ok r1
-        ok (b1, ctx1)
+        let b1 ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
+        if b1
+        then
+          let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
+          let (ctx1, ok1) ←
+            mapping.write_user_bytes_loop1 hardwareHardwareInst pagingEntryInst
+              ctx.hw { ctx.state with supply := { core := sc } } va bytes
+          let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
+          ok (ok1,
+            { ctx1 with state := { ctx1.state with supply := { core := sc1 } }
+            })
+        else ok (false, ctx)
     | core.result.Result.Err _ => ok (false, ctx)
 
 /-- [arch_x86_core::dispatch::reflect_or_escalate]:
@@ -13786,9 +12926,9 @@ def dispatch.isr_handler_ring1
     Visibility: public -/
 @[global_simps, irreducible] def trap.VEC_DEBUG : Std.U64 := 1#u64
 
-/-- [arch_x86_core::pf::handle_low_pf_guarded]:
-    Source: 'arch-x86/core/src/pf.rs', lines 46:0-57:1 -/
-def pf.handle_low_pf_guarded
+/-- [arch_x86_core::page_fault::handle_low_pf_guarded]:
+    Source: 'arch-x86/core/src/page_fault.rs', lines 46:0-57:1 -/
+def page_fault.handle_low_pf_guarded
   {E : Type _} {H : Type _} {Clause1_Guard : Type _} {Clause1_FaultSample :
   Type _} (pagingEntryInst : paging.Entry E) (hardwareHardwareInst :
   hardware.Hardware H E Clause1_Guard Clause1_FaultSample)
@@ -13798,7 +12938,7 @@ def pf.handle_low_pf_guarded
   := do
   let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
   let (ok1, ctx1) ←
-    pf.resolve_low_pf_core pagingEntryInst hardwareHardwareInst
+    page_fault.resolve_low_pf_core pagingEntryInst hardwareHardwareInst
       { ctx with state := { ctx.state with supply := { core := sc } } } index
       error legacy zero_page
   let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
@@ -13821,12 +12961,12 @@ def live_paging.handle_low_pf
   let i1 ← hardwareHardwareInst.zero_page
   let zero_page ←
     live_paging.physical_page_in pagingEntryInst hardwareHardwareInst ctx.hw i1
-  pf.handle_low_pf_guarded pagingEntryInst hardwareHardwareInst ctx index error
-    legacy zero_page
+  page_fault.handle_low_pf_guarded pagingEntryInst hardwareHardwareInst ctx
+    index error legacy zero_page
 
-/-- [arch_x86_core::pf::handle_high_pf_guarded]:
-    Source: 'arch-x86/core/src/pf.rs', lines 106:0-117:1 -/
-def pf.handle_high_pf_guarded
+/-- [arch_x86_core::page_fault::handle_high_pf_guarded]:
+    Source: 'arch-x86/core/src/page_fault.rs', lines 106:0-117:1 -/
+def page_fault.handle_high_pf_guarded
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (address : Std.U64)
@@ -13835,8 +12975,8 @@ def pf.handle_high_pf_guarded
   := do
   let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
   let (o, ctx1) ←
-    pf.resolve_high_pf_core hardwareHardwareInst address write_access execute
-      { ctx with state := { ctx.state with supply := { core := sc } } }
+    page_fault.resolve_high_pf_core hardwareHardwareInst address write_access
+      execute { ctx with state := { ctx.state with supply := { core := sc } } }
   let res := core.option.Option.is_some o
   let t ← live_paging.reload_cr3 hardwareHardwareInst.X86Inst ctx1.hw
   let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
@@ -13861,8 +13001,8 @@ def high_paging.fault
     else
       let i1 ← lift (error &&& 2#u64)
       let i2 ← lift (error &&& 16#u64)
-      pf.handle_high_pf_guarded hardwareHardwareInst address (i1 != 0#u64) (i2
-        != 0#u64) ctx
+      page_fault.handle_high_pf_guarded hardwareHardwareInst address (i1 !=
+        0#u64) (i2 != 0#u64) ctx
   else ok (false, ctx)
 
 /-- [arch_x86_core::dispatch::try_handle_page_fault]:
@@ -15415,30 +14555,6 @@ def segments.boot_gdt : Result (Array x86_defs.GdtEntry 20#usize) := do
   let i4 ← descriptors.gdt_segment32 false 1#u8 0#u32
   Array.update gdt2 descriptors.GDT_KERNEL_TLS i4
 
-/-- [arch_x86_core::segments::build_machine]: loop body 0:
-    Source: 'arch-x86/core/src/segments.rs', lines 25:4-28:5
-    Visibility: public -/
-@[rust_loop_body]
-def segments.build_machine_loop.body
-  (vector_base : Std.U32) (iter : core.ops.range.Range Std.Usize)
-  (a : Array Std.U64 64#usize) (a1 : Array (Array Std.U64 2#usize) 64#usize) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × (Array Std.U64
-    64#usize) × (Array (Array Std.U64 2#usize) 64#usize)) ((Array Std.U64
-    64#usize) × (Array (Array Std.U64 2#usize) 64#usize)))
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done (a, a1))
-  | some i =>
-    let i1 ← descriptors.build_idt32_entry_core i vector_base
-    let a2 ← Array.update a i i1
-    let i2 ← descriptors.build_idt64_entry_lo_core i vector_base
-    let a3 ←
-      Array.update a1 i (Array.make 2#usize [ i2, 0#u64 ] : Array Std.U64
-        2#usize)
-    ok (cont (iter1, a2, a3))
-
 /-- [arch_x86_core::segments::build_machine]: loop 0:
     Source: 'arch-x86/core/src/segments.rs', lines 25:4-28:5
     Visibility: public -/
@@ -15448,10 +14564,19 @@ def segments.build_machine_loop
   (a1 : Array (Array Std.U64 2#usize) 64#usize) (vector_base : Std.U32) :
   Result ((Array Std.U64 64#usize) × (Array (Array Std.U64 2#usize) 64#usize))
   := do
-  loop
-    (fun (iter1, a2, a3) => segments.build_machine_loop.body vector_base iter1
-      a2 a3)
-    (iter, a, a1)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (a, a1)
+  | some i =>
+    let i1 ← descriptors.build_idt32_entry_core i vector_base
+    let a2 ← Array.update a i i1
+    let i2 ← descriptors.build_idt64_entry_lo_core i vector_base
+    let a3 ←
+      Array.update a1 i (Array.make 2#usize [ i2, 0#u64 ] : Array Std.U64
+        2#usize)
+    segments.build_machine_loop iter1 a2 a3 vector_base
+partial_fixpoint
 
 /-- [arch_x86_core::segments::build_machine]:
     Source: 'arch-x86/core/src/segments.rs', lines 23:0-29:1

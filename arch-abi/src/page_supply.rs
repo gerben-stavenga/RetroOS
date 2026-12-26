@@ -89,12 +89,14 @@ impl FrameLayout {
     pub fn from_memory_map(entries: impl Iterator<Item = MemoryRegion> + Clone, limit: u64) -> Self {
         let mut layout = Self::empty();
         let size = crate::PAGE_SIZE as u64;
-        for entry in entries.clone().filter(|entry| entry.usable) {
+        for entry in entries.clone() {
+            if !entry.usable { continue; }
             let first = entry.base.div_ceil(size).min(limit);
             let end = (entry.base.saturating_add(entry.length) / size).min(limit);
             layout.include(first, end);
         }
-        for entry in entries.filter(|entry| !entry.usable) {
+        for entry in entries {
+            if entry.usable { continue; }
             let first = (entry.base / size).min(limit);
             let end = entry.base.saturating_add(entry.length).div_ceil(size).min(limit);
             layout.exclude(first, end);
@@ -251,36 +253,33 @@ impl FrameOwnership {
         if page == self.zero_page { return true; }
         let Some(index) = self.index(page) else { return false; };
         let Some(count) = self.count(index) else { return false; };
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let mut old = count.load(Ordering::Acquire);
+        loop {
             debug_assert!(old != 0, "retained unowned physical page");
-            (old != PERMANENT_SHARED && old != 0).then_some(old + 1)
-        });
-        true
+            if old == PERMANENT_SHARED || old == 0 { return true; }
+            match count.compare_exchange_weak(old, old + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(cur) => old = cur,
+            }
+        }
     }
 
     /// Drop one reference (`n -> n - 1`). Returns `true` iff the count reached `0`
     /// and the caller now holds the unowned frame to recycle or return to the pool.
-    /// Permanently shared frames (`PERMANENT_SHARED`) behave like `zero_page`
-    /// and are never decremented or freed.
     pub fn release_shared(&self, page: u64) -> bool {
         if page == self.zero_page { return false; }
         let Some(index) = self.index(page) else { return false; };
         let Some(count) = self.count(index) else { return true; };
-        let mut freed = false;
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let mut old = count.load(Ordering::Acquire);
+        loop {
             debug_assert!(old != 0, "double-free of physical page");
-            if old == PERMANENT_SHARED || old == 0 {
-                freed = false;
-                None
-            } else if old == 1 {
-                freed = true;
-                Some(0)
-            } else {
-                freed = false;
-                Some(old - 1)
+            if old == PERMANENT_SHARED || old == 0 { return false; }
+            let next = old - 1;
+            match count.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return next == 0,
+                Err(cur) => old = cur,
             }
-        });
-        freed
+        }
     }
 
     /// Permanently mark a frame as occupied (e.g. boot/kernel image) so it is
@@ -299,7 +298,11 @@ impl FrameOwnership {
 
     /// Count how many tracked frames are currently free (`refcount == 0`).
     pub fn count_free(&self) -> usize {
-        self.counts.iter().filter(|c| c.load(Ordering::Acquire) == 0).count()
+        let mut free = 0;
+        for i in 0..self.counts.len() {
+            if self.counts[i].load(Ordering::Acquire) == 0 { free += 1; }
+        }
+        free
     }
 
     /// Release one shared reference, or keep `1` when this was the last owner.
@@ -310,21 +313,16 @@ impl FrameOwnership {
         if page == self.zero_page { return false; }
         let Some(index) = self.index(page) else { return false; };
         let Some(count) = self.count(index) else { return true; };
-        let mut unique = false;
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let mut old = count.load(Ordering::Acquire);
+        loop {
             debug_assert!(old != 0, "double-free of physical page");
-            if old == PERMANENT_SHARED || old == 0 {
-                unique = false;
-                None
-            } else if old == 1 {
-                unique = true;
-                None
-            } else {
-                unique = false;
-                Some(old - 1)
+            if old == PERMANENT_SHARED || old == 0 { return false; }
+            if old == 1 { return true; }
+            match count.compare_exchange_weak(old, old - 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return false,
+                Err(cur) => old = cur,
             }
-        });
-        unique
+        }
     }
 }
 

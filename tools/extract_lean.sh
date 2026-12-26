@@ -34,12 +34,19 @@ rustup run "$toolchain" rustc --sysroot "$miri_dir" --crate-type=rlib --crate-na
 
 # 1. arch_abi
 charon rustc --preset=aeneas \
-  --opaque 'arch_abi::{core::fmt::Debug<_>}::fmt' \
+  --opaque 'arch_abi::{impl core::fmt::Debug for _}::fmt' \
+  --opaque 'arch_abi::page_supply::{impl core::fmt::Debug for _}::fmt' \
+  --opaque 'arch_abi::page_supply::_::new' \
+  --opaque 'arch_abi::page_supply::_::number' \
+  --opaque 'arch_abi::page_supply::_::count_free' \
+  --opaque 'arch_abi::page_supply::_::retain' \
+  --opaque 'arch_abi::page_supply::_::release_shared' \
+  --opaque 'arch_abi::page_supply::_::release_unless_unique' \
   --dest-file "$tmp/arch_abi.llbc" \
   -- --crate-type=lib --crate-name=arch_abi --edition=2024 \
   --extern "bytemuck=$tmp/libbytemuck.rlib" -L "dependency=$tmp" \
   arch-abi/src/lib.rs
-aeneas -backend lean -dest "$dest" "$tmp/arch_abi.llbc"
+aeneas -backend lean -loops-to-rec -filter-trait-methods -dest "$dest" "$tmp/arch_abi.llbc"
 
 rustup run "$toolchain" rustc --sysroot "$miri_dir" --crate-type=rlib --crate-name=arch_abi \
   -Z always-encode-mir -Z mir-opt-level=0 --edition=2024 \
@@ -52,7 +59,7 @@ charon rustc --preset=aeneas \
   -- --crate-type=lib --crate-name=arch_ring0 --edition=2024 \
   --extern "arch_abi=$tmp/libarch_abi.rlib" -L "dependency=$tmp" \
   arch-abi/ring0/lib.rs
-aeneas -backend lean -dest "$dest" "$tmp/arch_ring0.llbc"
+aeneas -backend lean -loops-to-rec -filter-trait-methods -dest "$dest" "$tmp/arch_ring0.llbc"
 
 rustup run "$toolchain" rustc --sysroot "$miri_dir" --crate-type=rlib --crate-name=arch_ring0 \
   -Z always-encode-mir -Z mir-opt-level=0 --edition=2024 \
@@ -67,6 +74,6 @@ charon rustc --preset=aeneas \
   --extern "arch_abi=$tmp/libarch_abi.rlib" \
   --extern "arch_ring0=$tmp/libarch_ring0.rlib" -L "dependency=$tmp" \
   arch-x86/core/src/lib.rs
-aeneas -backend lean -dest "$dest" "$tmp/arch_x86_core.llbc"
+aeneas -backend lean -loops-to-rec -filter-trait-methods -dest "$dest" "$tmp/arch_x86_core.llbc"
 
 wc -l "$dest"/ArchAbi.lean "$dest"/ArchRing0.lean "$dest"/ArchX86Core.lean

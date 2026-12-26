@@ -145,64 +145,6 @@ def U32.Insts.CoreFmtDisplay : core.fmt.Display Std.U32 := {
   fmt := core.fmt.num.imp.DisplayU32.fmt
 }
 
-/-- [core::iter::adapters::filter::Filter]
-    Source: '/rustc/library/core/src/iter/adapters/filter.rs', lines 21:0-21:23
-    Name pattern: [core::iter::adapters::filter::Filter]
-    Visibility: public -/
-@[rust_type "core::iter::adapters::filter::Filter"]
-axiom core.iter.adapters.filter.Filter (I : Type _) (P : Type _) : Type
-
-/-- [core::iter::traits::iterator::Iterator::filter]:
-    Source: '/rustc/library/core/src/iter/traits/iterator.rs', lines 957:4-960:38
-    Name pattern: [core::iter::traits::iterator::Iterator::filter]
-    Visibility: public -/
-@[trait_default, rust_fun "core::iter::traits::iterator::Iterator::filter"]
-axiom core.iter.traits.iterator.Iterator.filter.default
-  {Self : Type _} {P : Type _} {Clause0_Item : Type _} (IteratorInst :
-  core.iter.traits.iterator.Iterator Self Clause0_Item)
-  (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P
-  Clause0_Item Bool) :
-  Self → P → Result (core.iter.adapters.filter.Filter Self P)
-
-/-- [core::iter::adapters::filter::{impl core::iter::traits::iterator::Iterator<Clause0_Item> for core::iter::adapters::filter::Filter<I, P>}::count]:
-    Source: '/rustc/library/core/src/iter/adapters/filter.rs', lines 135:4-135:27
-    Name pattern: [core::iter::adapters::filter::{core::iter::traits::iterator::Iterator<core::iter::adapters::filter::Filter<@I, @P>, @Clause0_Item>}::count]
-    Visibility: public -/
-@[rust_fun
-  "core::iter::adapters::filter::{core::iter::traits::iterator::Iterator<core::iter::adapters::filter::Filter<@I, @P>, @Clause0_Item>}::count"]
-axiom
-  core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.count
-  {I : Type _} {P : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst
-  : core.iter.traits.iterator.Iterator I Clause0_Item)
-  (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P
-  Clause0_Item Bool) :
-  core.iter.adapters.filter.Filter I P → Result Std.Usize
-
-/-- [core::iter::adapters::filter::{impl core::iter::traits::iterator::Iterator<Clause0_Item> for core::iter::adapters::filter::Filter<I, P>}::next]:
-    Source: '/rustc/library/core/src/iter/adapters/filter.rs', lines 97:4-97:41
-    Name pattern: [core::iter::adapters::filter::{core::iter::traits::iterator::Iterator<core::iter::adapters::filter::Filter<@I, @P>, @Clause0_Item>}::next]
-    Visibility: public -/
-@[rust_fun
-  "core::iter::adapters::filter::{core::iter::traits::iterator::Iterator<core::iter::adapters::filter::Filter<@I, @P>, @Clause0_Item>}::next"]
-axiom
-  core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next
-  {I : Type _} {P : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst
-  : core.iter.traits.iterator.Iterator I Clause0_Item)
-  (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut
-  P Clause0_Item Bool) :
-  core.iter.adapters.filter.Filter I P → Result ((Option Clause0_Item) ×
-    (core.iter.adapters.filter.Filter I P))
-
-/-- [core::iter::traits::iterator::Iterator::count]:
-    Source: '/rustc/library/core/src/iter/traits/iterator.rs', lines 224:4-227:37
-    Name pattern: [core::iter::traits::iterator::Iterator::count]
-    Visibility: public -/
-@[trait_default, rust_fun "core::iter::traits::iterator::Iterator::count"]
-axiom core.iter.traits.iterator.Iterator.count.default
-  {Self : Type _} {Clause0_Item : Type _} (IteratorInst :
-  core.iter.traits.iterator.Iterator Self Clause0_Item) :
-  Self → Result Std.Usize
-
 /-- [core::mem::size_of]:
     Source: '/rustc/library/core/src/mem/mod.rs', lines 375:0-375:34
     Name pattern: [core::mem::size_of]
@@ -246,60 +188,6 @@ axiom core.num.Usize.checked_next_multiple_of
 @[rust_type "core::num::niche_types::NonZeroU64Inner"]
 axiom core.num.niche_types.NonZeroU64Inner : Type
 
-/-- [core::num::niche_types::{impl core::clone::Clone for core::num::niche_types::NonZeroU64Inner}::clone]:
-    Source: '/rustc/library/core/src/num/niche_types.rs', lines 18:17-18:22; this code is generated from a macro invocation at: '/rustc/library/core/src/num/niche_types.rs', lines 117:0-142:1
-    Name pattern: [core::num::niche_types::{core::clone::Clone<core::num::niche_types::NonZeroU64Inner>}::clone]
-    Visibility: public -/
-@[rust_fun
-  "core::num::niche_types::{core::clone::Clone<core::num::niche_types::NonZeroU64Inner>}::clone"]
-axiom core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
-  :
-  core.num.niche_types.NonZeroU64Inner → Result
-    core.num.niche_types.NonZeroU64Inner
-
-/-- Trait implementation: [core::num::niche_types::{impl core::clone::Clone for core::num::niche_types::NonZeroU64Inner}]
-    Source: '/rustc/library/core/src/num/niche_types.rs', lines 18:17-18:22; this code is generated from a macro invocation at: '/rustc/library/core/src/num/niche_types.rs', lines 117:0-142:1
-    Name pattern: [core::clone::Clone<core::num::niche_types::NonZeroU64Inner>] -/
-@[reducible, rust_trait_impl
-  "core::clone::Clone<core::num::niche_types::NonZeroU64Inner>"]
-def core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone :
-  core.clone.Clone core.num.niche_types.NonZeroU64Inner := {
-  clone := core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone.clone
-}
-
-/-- Trait implementation: [core::num::niche_types::{impl core::marker::Copy for core::num::niche_types::NonZeroU64Inner}]
-    Source: '/rustc/library/core/src/num/niche_types.rs', lines 18:24-18:28; this code is generated from a macro invocation at: '/rustc/library/core/src/num/niche_types.rs', lines 117:0-142:1
-    Name pattern: [core::marker::Copy<core::num::niche_types::NonZeroU64Inner>] -/
-@[reducible, rust_trait_impl
-  "core::marker::Copy<core::num::niche_types::NonZeroU64Inner>"]
-def core.num.niche_types.NonZeroU64Inner.Insts.CoreMarkerCopy :
-  core.marker.Copy core.num.niche_types.NonZeroU64Inner := {
-  cloneInst := core.num.niche_types.NonZeroU64Inner.Insts.CoreCloneClone
-}
-
-/-- Trait declaration: [core::num::nonzero::ZeroablePrimitive]
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 34:0-34:59
-    Name pattern: [core::num::nonzero::ZeroablePrimitive]
-    Visibility: public -/
-@[rust_trait "core::num::nonzero::ZeroablePrimitive"
-  (parentClauses := ["markerCopyInst", "markerCopyInst"])]
-structure core.num.nonzero.ZeroablePrimitive (Self : Type _) (Self_NonZeroInner
-  : Type _) where
-  markerCopyInst : core.marker.Copy Self
-  markerCopyInst : core.marker.Copy Self_NonZeroInner
-
-/-- Trait implementation: [core::num::nonzero::{impl core::num::nonzero::ZeroablePrimitive<core::num::niche_types::NonZeroU64Inner> for u64}]
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 47:12-47:56; this code is generated from a macro invocation at: '/rustc/library/core/src/num/nonzero.rs', lines 54:0-68:1
-    Name pattern: [core::num::nonzero::ZeroablePrimitive<u64, core::num::niche_types::NonZeroU64Inner>] -/
-@[reducible, rust_trait_impl
-  "core::num::nonzero::ZeroablePrimitive<u64, core::num::niche_types::NonZeroU64Inner>"]
-def U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner :
-  core.num.nonzero.ZeroablePrimitive Std.U64
-  core.num.niche_types.NonZeroU64Inner := {
-  markerCopyInst := core.marker.CopyU64
-  markerCopyInst := core.num.niche_types.NonZeroU64Inner.Insts.CoreMarkerCopy
-}
-
 /-- [core::num::nonzero::NonZero]
     Source: '/rustc/library/core/src/num/nonzero.rs', lines 112:0-112:40
     Name pattern: [core::num::nonzero::NonZero]
@@ -307,55 +195,6 @@ def U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner :
 @[rust_type "core::num::nonzero::NonZero"]
 axiom core.num.nonzero.NonZero (T : Type _) (Clause0_NonZeroInner : Type _) :
   Type
-
-/-- [core::num::nonzero::{impl core::fmt::Debug for core::num::nonzero::NonZero<T, Clause0_NonZeroInner>}::fmt]:
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 123:16-123:72; this code is generated from a macro invocation at: '/rustc/library/core/src/num/nonzero.rs', lines 131:0-148:1
-    Name pattern: [core::num::nonzero::{core::fmt::Debug<core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>>}::fmt]
-    Visibility: public -/
-@[rust_fun
-  "core::num::nonzero::{core::fmt::Debug<core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>>}::fmt"]
-axiom core.num.nonzero.NonZero.Insts.CoreFmtDebug.fmt
-  {T : Type _} {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst :
-  core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (fmtDebugInst :
-  core.fmt.Debug T) :
-  core.num.nonzero.NonZero T Clause0_NonZeroInner → core.fmt.Formatter →
-    Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-
-/-- Trait implementation: [core::num::nonzero::{impl core::fmt::Debug for core::num::nonzero::NonZero<T, Clause0_NonZeroInner>}]
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 118:12-120:51; this code is generated from a macro invocation at: '/rustc/library/core/src/num/nonzero.rs', lines 131:0-148:1
-    Name pattern: [core::fmt::Debug<core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>>] -/
-@[reducible, rust_trait_impl
-  "core::fmt::Debug<core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>>"]
-def core.num.nonzero.NonZero.Insts.CoreFmtDebug {T : Type _}
-  {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst :
-  core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) (fmtDebugInst :
-  core.fmt.Debug T) : core.fmt.Debug (core.num.nonzero.NonZero T
-  Clause0_NonZeroInner) := {
-  fmt := core.num.nonzero.NonZero.Insts.CoreFmtDebug.fmt ZeroablePrimitiveInst
-    fmtDebugInst
-}
-
-/-- [core::num::nonzero::{core::num::nonzero::NonZero<T, Clause0_NonZeroInner>}::new]:
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 496:4-496:42
-    Name pattern: [core::num::nonzero::{core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>}::new]
-    Visibility: public -/
-@[rust_fun
-  "core::num::nonzero::{core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>}::new"]
-axiom core.num.nonzero.NonZero.new
-  {T : Type _} {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst :
-  core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) :
-  T → Result (Option (core.num.nonzero.NonZero T Clause0_NonZeroInner))
-
-/-- [core::num::nonzero::{core::num::nonzero::NonZero<T, Clause0_NonZeroInner>}::get]:
-    Source: '/rustc/library/core/src/num/nonzero.rs', lines 614:4-614:31
-    Name pattern: [core::num::nonzero::{core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>}::get]
-    Visibility: public -/
-@[rust_fun
-  "core::num::nonzero::{core::num::nonzero::NonZero<@T, @Clause0_NonZeroInner>}::get"]
-axiom core.num.nonzero.NonZero.get
-  {T : Type _} {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst :
-  core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) :
-  core.num.nonzero.NonZero T Clause0_NonZeroInner → Result T
 
 /-- Trait declaration: [core::ops::bit::BitOr]
     Source: '/rustc/library/core/src/ops/bit.rs', lines 263:0-263:33
@@ -501,15 +340,6 @@ axiom MutASlice.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter
   Slice T → Result ((core.slice.iter.IterMut T) × (core.slice.iter.IterMut T
     → Slice T))
 
-/-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::count]:
-    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 219:12-219:35; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
-    Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::count]
-    Visibility: public -/
-@[rust_fun
-  "core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::count"]
-axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.count
-  {T : Type _} : core.slice.iter.Iter T → Result Std.Usize
-
 /-- [core::slice::{[T]}::copy_within]:
     Source: '/rustc/library/core/src/slice/mod.rs', lines 4390:4-4392:16
     Name pattern: [core::slice::{[@T]}::copy_within]
@@ -568,19 +398,6 @@ axiom core.sync.atomic.AtomicU32Align4U32.compare_exchange
   core.sync.atomic.Atomic Std.U32 (core.sync.atomic.private.Align4 Std.U32) →
     Std.U32 → Std.U32 → core.sync.atomic.Ordering →
     core.sync.atomic.Ordering → Result (core.result.Result Std.U32 Std.U32)
-
-/-- [core::sync::atomic::{core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>}::fetch_update]:
-    Source: '/rustc/library/core/src/sync/atomic.rs', lines 3736:12-3740:58; this code is generated from a macro invocation at: '/rustc/library/core/src/sync/atomic.rs', lines 4116:0-4133:1
-    Name pattern: [core::sync::atomic::{core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>}::fetch_update]
-    Visibility: public -/
-@[rust_fun
-  "core::sync::atomic::{core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>}::fetch_update"]
-axiom core.sync.atomic.AtomicU32Align4U32.fetch_update
-  {F : Type _} (opsfunctionFnMutFTupleU32OptionU32Inst :
-  core.ops.function.FnMut F Std.U32 (Option Std.U32)) :
-  core.sync.atomic.Atomic Std.U32 (core.sync.atomic.private.Align4 Std.U32) →
-    core.sync.atomic.Ordering → core.sync.atomic.Ordering → F → Result
-    (core.result.Result Std.U32 Std.U32)
 
 /-- [core::sync::atomic::{core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>}::load]:
     Source: '/rustc/library/core/src/sync/atomic.rs', lines 3141:12-3141:66; this code is generated from a macro invocation at: '/rustc/library/core/src/sync/atomic.rs', lines 4116:0-4133:1
@@ -643,14 +460,14 @@ def Pair.Insts.CoreCmpPartialEqPair {U : Type _} {T : Type _} (cmpPartialEqInst
 }
 
 /-- [bytemuck::bytes_of]:
-    Source: '/tmp/tmp.kM2COzOYsw/bytemuck.rs', lines 3:0-3:35
+    Source: '/tmp/tmp.j0naxSbbhZ/bytemuck.rs', lines 3:0-3:35
     Name pattern: [bytemuck::bytes_of]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of"]
 axiom bytemuck.bytes_of {T : Type _} : T → Result (Slice Std.U8)
 
 /-- [bytemuck::bytes_of_mut]:
-    Source: '/tmp/tmp.kM2COzOYsw/bytemuck.rs', lines 4:0-4:47
+    Source: '/tmp/tmp.j0naxSbbhZ/bytemuck.rs', lines 4:0-4:47
     Name pattern: [bytemuck::bytes_of_mut]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of_mut"]
@@ -661,10 +478,10 @@ axiom bytemuck.bytes_of_mut
     Source: 'arch-abi/src/lib.rs', lines 18:0-18:37 -/
 @[global_simps, irreducible] def IO_POLICY_PORTS : Std.Usize := 992#usize
 
-/-- [arch_abi::IO_POLICY_BYTES]
-    Source: 'arch-abi/src/lib.rs', lines 19:0-19:62 -/
+/-- [arch_abi::IO_POLICY_BYTES_INNER]
+    Source: 'arch-abi/src/lib.rs', lines 19:0-19:57 -/
 @[global_simps, irreducible]
-def IO_POLICY_BYTES : Result Std.Usize := IO_POLICY_PORTS / 8#usize
+def IO_POLICY_BYTES_INNER : Result Std.Usize := IO_POLICY_PORTS / 8#usize
 
 /-- [arch_abi::IoPolicy]
     Source: 'arch-abi/src/lib.rs', lines 24:0-26:1
@@ -732,28 +549,6 @@ def IoPolicy.deny_all : Result IoPolicy := do
   let a := Array.repeat 124#usize 255#u8
   ok { denied := a }
 
-/-- [arch_abi::{arch_abi::IoPolicy}::allow]: loop body 0:
-    Source: 'arch-abi/src/lib.rs', lines 35:8-37:9
-    Visibility: public -/
-@[rust_loop_body]
-def IoPolicy.allow_loop.body
-  (iter : core.ops.range.Range Std.Usize) (self : IoPolicy) :
-  Result (ControlFlow ((core.ops.range.Range Std.Usize) × IoPolicy) IoPolicy)
-  := do
-  let (o, iter1) ←
-    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
-  match o with
-  | none => ok (done self)
-  | some p =>
-    let i ← p % 8#usize
-    let i1 ← 1#u8 <<< i
-    let i2 ← lift (~~~ i1)
-    let i3 ← p / 8#usize
-    let i4 ← Array.index_usize self.denied i3
-    let i5 ← lift (i4 &&& i2)
-    let a ← Array.update self.denied i3 i5
-    ok (cont (iter1, { denied := a }))
-
 /-- [arch_abi::{arch_abi::IoPolicy}::allow]: loop 0:
     Source: 'arch-abi/src/lib.rs', lines 35:8-37:9
     Visibility: public -/
@@ -762,9 +557,20 @@ def IoPolicy.allow_loop
   (iter : core.ops.range.Range Std.Usize) (self : IoPolicy) :
   Result IoPolicy
   := do
-  loop
-    (fun (iter1, self1) => IoPolicy.allow_loop.body iter1 self1)
-    (iter, self)
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok self
+  | some p =>
+    let i ← p % 8#usize
+    let i1 ← 1#u8 <<< i
+    let i2 ← lift (~~~ i1)
+    let i3 ← p / 8#usize
+    let i4 ← Array.index_usize self.denied i3
+    let i5 ← lift (i4 &&& i2)
+    let a ← Array.update self.denied i3 i5
+    IoPolicy.allow_loop iter1 { denied := a }
+partial_fixpoint
 
 /-- [arch_abi::{arch_abi::IoPolicy}::allow]:
     Source: 'arch-abi/src/lib.rs', lines 33:4-38:5
@@ -780,7 +586,7 @@ def IoPolicy.allow
   IoPolicy.allow_loop { start := i2, «end» } self
 
 /-- [arch_abi::{arch_abi::IoPolicy}::denied_bytes]:
-    Source: 'arch-abi/src/lib.rs', lines 40:4-40:80 -/
+    Source: 'arch-abi/src/lib.rs', lines 40:4-40:86 -/
 def IoPolicy.denied_bytes
   (self : IoPolicy) : Result (Array Std.U8 124#usize) := do
   ok self.denied
@@ -1703,14 +1509,14 @@ inductive KernelEvent where
 | Exception : Std.U8 → KernelEvent
 
 /-- [arch_abi::page_supply::PageInput]
-    Source: 'arch-abi/src/page_supply.rs', lines 352:0-355:1
+    Source: 'arch-abi/src/page_supply.rs', lines 350:0-353:1
     Visibility: public -/
 structure page_supply.PageInput where
   pages : Array Std.U64 64#usize
   count : Std.Usize
 
 /-- [arch_abi::page_supply::OwnedPage]
-    Source: 'arch-abi/src/page_supply.rs', lines 336:0-336:44
+    Source: 'arch-abi/src/page_supply.rs', lines 334:0-334:44
     Visibility: public -/
 @[reducible]
 def page_supply.OwnedPage :=
@@ -2439,10 +2245,10 @@ def Diagnostics.execution_profile.default
   ExecutionProfile.Insts.CoreDefaultDefault.default
 
 /-- [arch_abi::raw::IO_POLICY_BYTES]
-    Source: 'arch-abi/src/lib.rs', lines 717:4-717:62
+    Source: 'arch-abi/src/lib.rs', lines 717:4-717:68
     Visibility: public -/
 @[global_simps, irreducible]
-def raw.IO_POLICY_BYTES : Result Std.Usize := IO_POLICY_BYTES
+def raw.IO_POLICY_BYTES : Result Std.Usize := IO_POLICY_BYTES_INNER
 
 /-- [arch_abi::raw::io_policy_bitmap]:
     Source: 'arch-abi/src/lib.rs', lines 719:4-721:5
@@ -2452,14 +2258,8 @@ def raw.io_policy_bitmap
   IoPolicy.denied_bytes policy
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::new]:
-    Source: 'arch-abi/src/page_supply.rs', lines 341:4-343:5 -/
-def page_supply.OwnedPage.new
-  (number : Std.U64) : Result page_supply.OwnedPage := do
-  let o ←
-    core.num.nonzero.NonZero.new
-      U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner number
-  let nz ← core.option.Option.expect o (toStr "owned page zero")
-  ok nz
+    Source: 'arch-abi/src/page_supply.rs', lines 339:4-341:5 -/
+axiom page_supply.OwnedPage.new : Std.U64 → Result page_supply.OwnedPage
 
 /-- [arch_abi::raw::owned_page]:
     Source: 'arch-abi/src/lib.rs', lines 722:4-722:74
@@ -2468,11 +2268,8 @@ def raw.owned_page (number : Std.U64) : Result page_supply.OwnedPage := do
   page_supply.OwnedPage.new number
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::number]:
-    Source: 'arch-abi/src/page_supply.rs', lines 345:4-345:61 -/
-def page_supply.OwnedPage.number
-  (self : page_supply.OwnedPage) : Result Std.U64 := do
-  core.num.nonzero.NonZero.get
-    U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner self
+    Source: 'arch-abi/src/page_supply.rs', lines 343:4-343:61 -/
+axiom page_supply.OwnedPage.number : page_supply.OwnedPage → Result Std.U64
 
 /-- [arch_abi::raw::owned_frame]:
     Source: 'arch-abi/src/lib.rs', lines 723:4-723:65
@@ -2481,7 +2278,7 @@ def raw.owned_frame (page : page_supply.OwnedPage) : Result Std.U64 := do
   page_supply.OwnedPage.number page
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::into_number]:
-    Source: 'arch-abi/src/page_supply.rs', lines 348:4-348:66 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 346:4-346:66 -/
 def page_supply.OwnedPage.into_number
   (self : page_supply.OwnedPage) : Result Std.U64 := do
   page_supply.OwnedPage.number self
@@ -2493,7 +2290,7 @@ def raw.page_number (page : page_supply.OwnedPage) : Result Std.U64 := do
   page_supply.OwnedPage.into_number page
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::numbers]:
-    Source: 'arch-abi/src/page_supply.rs', lines 370:4-370:72 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 368:4-368:72 -/
 def page_supply.PageInput.numbers
   (self : page_supply.PageInput) : Result (Slice Std.U64) := do
   core.array.Array.index (core.ops.index.IndexSlice
@@ -2514,7 +2311,7 @@ def raw.page_numbers
 def page_supply.SUPPLY_CAPACITY : Std.Usize := 64#usize
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::from_raw_parts]:
-    Source: 'arch-abi/src/page_supply.rs', lines 371:4-374:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 369:4-372:5 -/
 def page_supply.PageInput.from_raw_parts
   (pages : Array Std.U64 64#usize) (count : Std.Usize) :
   Result page_supply.PageInput
@@ -3622,14 +3419,10 @@ def page_supply.SupplyStatus.Insts.CoreMarkerCopy : core.marker.Copy
 /-- [arch_abi::page_supply::{impl core::fmt::Debug for arch_abi::page_supply::SupplyStatus}::fmt]:
     Source: 'arch-abi/src/page_supply.rs', lines 24:22-24:27
     Visibility: public -/
-def page_supply.SupplyStatus.Insts.CoreFmtDebug.fmt
-  (self : page_supply.SupplyStatus) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn := Dyn.mk _ core.fmt.DebugUsize self.needed
-  let dyn1 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugUsize) self.returned
-  core.fmt.Formatter.debug_struct_field2_finish f (toStr
-    "SupplyStatus needed returned") dyn dyn1
+axiom page_supply.SupplyStatus.Insts.CoreFmtDebug.fmt
+  :
+  page_supply.SupplyStatus → core.fmt.Formatter → Result
+    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::fmt::Debug for arch_abi::page_supply::SupplyStatus}]
     Source: 'arch-abi/src/page_supply.rs', lines 24:22-24:27 -/
@@ -3682,26 +3475,6 @@ def page_supply.SupplyStatus.Insts.CoreCmpEq : core.cmp.Eq
     page_supply.SupplyStatus.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
-/-- [arch_abi::page_supply::region_index]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 33:4-40:5 -/
-@[rust_loop_body]
-def page_supply.region_index_loop.body
-  (regions : Slice page_supply.FrameRegion) (page : Std.U64) (lo : Std.Usize)
-  (hi : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
-  := do
-  if lo < hi
-  then
-    let i ← hi - lo
-    let i1 ← i / 2#usize
-    let mid ← lo + i1
-    let fr ← Slice.index_usize regions mid
-    if fr.end <= page
-    then let lo1 ← mid + 1#usize
-         ok (cont (lo1, hi))
-    else ok (cont (lo, mid))
-  else ok (done lo)
-
 /-- [arch_abi::page_supply::region_index]: loop 0:
     Source: 'arch-abi/src/page_supply.rs', lines 33:4-40:5 -/
 @[rust_loop]
@@ -3710,9 +3483,19 @@ def page_supply.region_index_loop
   (hi : Std.Usize) :
   Result Std.Usize
   := do
-  loop
-    (fun (lo1, hi1) => page_supply.region_index_loop.body regions page lo1 hi1)
-    (lo, hi)
+  if lo < hi
+  then
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let fr ← Slice.index_usize regions mid
+    if fr.end <= page
+    then
+      let lo1 ← mid + 1#usize
+      page_supply.region_index_loop regions page lo1 hi
+    else page_supply.region_index_loop regions page lo mid
+  else ok lo
+partial_fixpoint
 
 /-- [arch_abi::page_supply::region_index]:
     Source: 'arch-abi/src/page_supply.rs', lines 30:0-47:1 -/
@@ -3745,26 +3528,6 @@ def page_supply.region_index
     core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
       Std.Usize residual
 
-/-- [arch_abi::page_supply::region_frame]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 55:4-62:5 -/
-@[rust_loop_body]
-def page_supply.region_frame_loop.body
-  (regions : Slice page_supply.FrameRegion) (index : Std.Usize)
-  (lo : Std.Usize) (hi : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
-  := do
-  if lo < hi
-  then
-    let i ← hi - lo
-    let i1 ← i / 2#usize
-    let mid ← lo + i1
-    let fr ← Slice.index_usize regions mid
-    if fr.offset <= index
-    then let lo1 ← mid + 1#usize
-         ok (cont (lo1, hi))
-    else ok (cont (lo, mid))
-  else ok (done lo)
-
 /-- [arch_abi::page_supply::region_frame]: loop 0:
     Source: 'arch-abi/src/page_supply.rs', lines 55:4-62:5 -/
 @[rust_loop]
@@ -3773,10 +3536,19 @@ def page_supply.region_frame_loop
   (lo : Std.Usize) (hi : Std.Usize) :
   Result Std.Usize
   := do
-  loop
-    (fun (lo1, hi1) => page_supply.region_frame_loop.body regions index lo1
-      hi1)
-    (lo, hi)
+  if lo < hi
+  then
+    let i ← hi - lo
+    let i1 ← i / 2#usize
+    let mid ← lo + i1
+    let fr ← Slice.index_usize regions mid
+    if fr.offset <= index
+    then
+      let lo1 ← mid + 1#usize
+      page_supply.region_frame_loop regions index lo1 hi
+    else page_supply.region_frame_loop regions index lo mid
+  else ok lo
+partial_fixpoint
 
 /-- [arch_abi::page_supply::region_frame]:
     Source: 'arch-abi/src/page_supply.rs', lines 49:0-65:1 -/
@@ -3860,22 +3632,19 @@ def page_supply.FrameLayout.empty : Result page_supply.FrameLayout := do
       { first := 0#u64, «end» := 0#u64, offset := 0#usize }
   ok { regions := a, count := 0#usize, pages := 0#usize }
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::offsets]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 165:8-170:9 -/
-@[rust_loop_body]
-def page_supply.FrameLayout.offsets_loop.body
+/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::offsets]: loop 0:
+    Source: 'arch-abi/src/page_supply.rs', lines 167:8-172:9 -/
+@[rust_loop]
+def page_supply.FrameLayout.offsets_loop
   (iter : core.slice.iter.IterMut page_supply.FrameRegion)
   (back : core.slice.iter.IterMut page_supply.FrameRegion →
   core.slice.iter.IterMut page_supply.FrameRegion) (offset : Std.Usize) :
-  Result (ControlFlow ((core.slice.iter.IterMut page_supply.FrameRegion) ×
-    (core.slice.iter.IterMut page_supply.FrameRegion →
-    core.slice.iter.IterMut page_supply.FrameRegion) × Std.Usize) (Std.Usize
-    × (core.slice.iter.IterMut page_supply.FrameRegion)))
+  Result (Std.Usize × (core.slice.iter.IterMut page_supply.FrameRegion))
   := do
   let (o, iter1, next_back) ← core.slice.iter.IteratorIterMut.next iter
   match o with
-  | none => ok (done (offset, let im := next_back iter1 none
-                              back im))
+  | none => ok (offset, let im := next_back iter1 none
+                        back im)
   | some region =>
     let i ← region.end - region.first
     let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from i
@@ -3886,26 +3655,14 @@ def page_supply.FrameLayout.offsets_loop.body
     let o1 ← lift (Usize.checked_add offset length)
     let offset1 ←
       core.option.Option.expect o1 (toStr "RAM metadata size overflow")
-    ok (cont (iter1,
-      fun im => let im1 := next_back im (some { region with offset })
-                back im1, offset1))
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::offsets]: loop 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 165:8-170:9 -/
-@[rust_loop]
-def page_supply.FrameLayout.offsets_loop
-  (iter : core.slice.iter.IterMut page_supply.FrameRegion)
-  (back : core.slice.iter.IterMut page_supply.FrameRegion →
-  core.slice.iter.IterMut page_supply.FrameRegion) (offset : Std.Usize) :
-  Result (Std.Usize × (core.slice.iter.IterMut page_supply.FrameRegion))
-  := do
-  loop
-    (fun (iter1, back1, offset1) => page_supply.FrameLayout.offsets_loop.body
-      iter1 back1 offset1)
-    (iter, back, offset)
+    page_supply.FrameLayout.offsets_loop iter1
+      (fun im =>
+        let im1 := next_back im (some { region with offset })
+        back im1) offset1
+partial_fixpoint
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::offsets]:
-    Source: 'arch-abi/src/page_supply.rs', lines 163:4-172:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 165:4-174:5 -/
 def page_supply.FrameLayout.offsets
   (self : page_supply.FrameLayout) : Result page_supply.FrameLayout := do
   let (s, index_mut_back) ←
@@ -3921,7 +3678,7 @@ def page_supply.FrameLayout.offsets
   ok { self with regions := a, pages := offset }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::remove]:
-    Source: 'arch-abi/src/page_supply.rs', lines 120:4-123:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 122:4-125:5 -/
 def page_supply.FrameLayout.remove
   (self : page_supply.FrameLayout) («at» : Std.Usize) :
   Result page_supply.FrameLayout
@@ -3938,7 +3695,7 @@ def page_supply.FrameLayout.remove
   ok { self with regions := a, count := i1 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::insert]:
-    Source: 'arch-abi/src/page_supply.rs', lines 113:4-118:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 115:4-120:5 -/
 def page_supply.FrameLayout.insert
   (self : page_supply.FrameLayout) («at» : Std.Usize)
   (region : page_supply.FrameRegion) :
@@ -3957,33 +3714,34 @@ def page_supply.FrameLayout.insert
   let i1 ← self.count + 1#usize
   ok { self with regions := a1, count := i1 }
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::exclude]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 143:8-159:9
+/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::exclude]: loop 0:
+    Source: 'arch-abi/src/page_supply.rs', lines 145:8-161:9
     Visibility: public -/
-@[rust_loop_body]
-def page_supply.FrameLayout.exclude_loop.body
-  (first : Std.U64) («end» : Std.U64) (self : page_supply.FrameLayout)
+@[rust_loop]
+def page_supply.FrameLayout.exclude_loop
+  (self : page_supply.FrameLayout) (first : Std.U64) («end» : Std.U64)
   (i : Std.Usize) :
-  Result (ControlFlow (page_supply.FrameLayout × Std.Usize) ((Array
-    page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize))
+  Result ((Array page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize)
   := do
   if i < self.count
   then
     let region ← Array.index_usize self.regions i
     if first >= region.end
-    then let i1 ← i + 1#usize
-         ok (cont (self, i1))
+    then
+      let i1 ← i + 1#usize
+      page_supply.FrameLayout.exclude_loop self first «end» i1
     else
       if «end» <= region.first
-      then let i1 ← i + 1#usize
-           ok (cont (self, i1))
+      then
+        let i1 ← i + 1#usize
+        page_supply.FrameLayout.exclude_loop self first «end» i1
       else
         if first <= region.first
         then
           if «end» >= region.end
           then
             let self1 ← page_supply.FrameLayout.remove self i
-            ok (cont (self1, i))
+            page_supply.FrameLayout.exclude_loop self1 first «end» i
           else
             if first > region.first
             then
@@ -3997,7 +3755,7 @@ def page_supply.FrameLayout.exclude_loop.body
                   page_supply.FrameLayout.insert { self with regions := a } i1
                     { region with first := «end» }
                 let i2 ← i + 2#usize
-                ok (cont (self1, i2))
+                page_supply.FrameLayout.exclude_loop self1 first «end» i2
               else
                 let i1 ←
                   lift (core.cmp.impls.OrdU64.max region.first «end»)
@@ -4015,7 +3773,8 @@ def page_supply.FrameLayout.exclude_loop.body
                     ok (index_mut_back2 { fr2 with «end» := first })
                   else ok (index_mut_back { fr with first := i1 })
                 let i2 ← i + 1#usize
-                ok (cont ({ self with regions := a }, i2))
+                page_supply.FrameLayout.exclude_loop { self with regions := a }
+                  first «end» i2
             else
               let i1 ← lift (core.cmp.impls.OrdU64.max region.first «end»)
               let (fr, index_mut_back) ← Array.index_mut_usize self.regions i
@@ -4030,7 +3789,8 @@ def page_supply.FrameLayout.exclude_loop.body
                   ok (index_mut_back2 { fr2 with «end» := first })
                 else ok (index_mut_back { fr with first := i1 })
               let i2 ← i + 1#usize
-              ok (cont ({ self with regions := a }, i2))
+              page_supply.FrameLayout.exclude_loop { self with regions := a }
+                first «end» i2
         else
           if first > region.first
           then
@@ -4043,7 +3803,7 @@ def page_supply.FrameLayout.exclude_loop.body
                 page_supply.FrameLayout.insert { self with regions := a } i1
                   { region with first := «end» }
               let i2 ← i + 2#usize
-              ok (cont (self1, i2))
+              page_supply.FrameLayout.exclude_loop self1 first «end» i2
             else
               let i1 ← lift (core.cmp.impls.OrdU64.max region.first «end»)
               let (fr, index_mut_back) ← Array.index_mut_usize self.regions i
@@ -4058,7 +3818,8 @@ def page_supply.FrameLayout.exclude_loop.body
                   ok (index_mut_back2 { fr2 with «end» := first })
                 else ok (index_mut_back { fr with first := i1 })
               let i2 ← i + 1#usize
-              ok (cont ({ self with regions := a }, i2))
+              page_supply.FrameLayout.exclude_loop { self with regions := a }
+                first «end» i2
           else
             let i1 ← lift (core.cmp.impls.OrdU64.max region.first «end»)
             let (fr, index_mut_back) ← Array.index_mut_usize self.regions i
@@ -4073,25 +3834,13 @@ def page_supply.FrameLayout.exclude_loop.body
                 ok (index_mut_back2 { fr2 with «end» := first })
               else ok (index_mut_back { fr with first := i1 })
             let i2 ← i + 1#usize
-            ok (cont ({ self with regions := a }, i2))
-  else ok (done (self.regions, self.count, self.pages))
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::exclude]: loop 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 143:8-159:9
-    Visibility: public -/
-@[rust_loop]
-def page_supply.FrameLayout.exclude_loop
-  (self : page_supply.FrameLayout) (first : Std.U64) («end» : Std.U64)
-  (i : Std.Usize) :
-  Result ((Array page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize)
-  := do
-  loop
-    (fun (self1, i1) => page_supply.FrameLayout.exclude_loop.body first «end»
-      self1 i1)
-    (self, i)
+            page_supply.FrameLayout.exclude_loop { self with regions := a }
+              first «end» i2
+  else ok (self.regions, self.count, self.pages)
+partial_fixpoint
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::exclude]:
-    Source: 'arch-abi/src/page_supply.rs', lines 140:4-161:5
+    Source: 'arch-abi/src/page_supply.rs', lines 142:4-163:5
     Visibility: public -/
 def page_supply.FrameLayout.exclude
   (self : page_supply.FrameLayout) (first : Std.U64) («end» : Std.U64) :
@@ -4105,12 +3854,12 @@ def page_supply.FrameLayout.exclude
     page_supply.FrameLayout.offsets { regions := a, count := i, pages := i1 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 127:60-127:79 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 129:60-129:79 -/
 @[reducible]
 def page_supply.FrameLayout.include.closure := Std.U64
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{impl core::ops::function::FnMut<(&'_2 arch_abi::page_supply::FrameRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 127:60-127:79 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 129:60-129:79 -/
 def
   page_supply.FrameLayout.include.closure.Insts.CoreOpsFunctionFnMutTupleShared2FrameRegionBool.call_mut
   (c : page_supply.FrameLayout.include.closure)
@@ -4120,7 +3869,7 @@ def
   ok (tupled_args.first < c, c)
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{impl core::ops::function::FnOnce<(&'_2 arch_abi::page_supply::FrameRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{closure}<'_0, '_1>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 127:60-127:79 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 129:60-129:79 -/
 def
   page_supply.FrameLayout.include.closure.Insts.CoreOpsFunctionFnOnceTupleShared2FrameRegionBool.call_once
   (c : page_supply.FrameLayout.include.closure) (fr : page_supply.FrameRegion)
@@ -4133,7 +3882,7 @@ def
   ok b
 
 /-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{impl core::ops::function::FnOnce<(&'_2 arch_abi::page_supply::FrameRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 127:60-127:79 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 129:60-129:79 -/
 @[reducible]
 def
   page_supply.FrameLayout.include.closure.Insts.CoreOpsFunctionFnOnceTupleShared2FrameRegionBool
@@ -4144,7 +3893,7 @@ def
 }
 
 /-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{impl core::ops::function::FnMut<(&'_2 arch_abi::page_supply::FrameRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 127:60-127:79 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 129:60-129:79 -/
 @[reducible]
 def
   page_supply.FrameLayout.include.closure.Insts.CoreOpsFunctionFnMutTupleShared2FrameRegionBool
@@ -4156,13 +3905,12 @@ def
     page_supply.FrameLayout.include.closure.Insts.CoreOpsFunctionFnMutTupleShared2FrameRegionBool.call_mut
 }
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 130:8-135:9 -/
-@[rust_loop_body]
-def page_supply.FrameLayout.include_loop.body
+/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include]: loop 0:
+    Source: 'arch-abi/src/page_supply.rs', lines 132:8-137:9 -/
+@[rust_loop]
+def page_supply.FrameLayout.include_loop
   (self : page_supply.FrameLayout) (i : Std.Usize) :
-  Result (ControlFlow (page_supply.FrameLayout × Std.Usize) ((Array
-    page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize))
+  Result ((Array page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize)
   := do
   let i1 ← i + 1#usize
   if i1 < self.count
@@ -4177,23 +3925,13 @@ def page_supply.FrameLayout.include_loop.body
       let a := index_mut_back { fr3 with «end» := i2 }
       let self1 ←
         page_supply.FrameLayout.remove { self with regions := a } i1
-      ok (cont (self1, i))
-    else ok (cont (self, i1))
-  else ok (done (self.regions, self.count, self.pages))
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include]: loop 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 130:8-135:9 -/
-@[rust_loop]
-def page_supply.FrameLayout.include_loop
-  (self : page_supply.FrameLayout) (i : Std.Usize) :
-  Result ((Array page_supply.FrameRegion 256#usize) × Std.Usize × Std.Usize)
-  := do
-  loop
-    (fun (self1, i1) => page_supply.FrameLayout.include_loop.body self1 i1)
-    (self, i)
+      page_supply.FrameLayout.include_loop self1 i
+    else page_supply.FrameLayout.include_loop self i1
+  else ok (self.regions, self.count, self.pages)
+partial_fixpoint
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::include]:
-    Source: 'arch-abi/src/page_supply.rs', lines 125:4-137:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 127:4-139:5 -/
 def page_supply.FrameLayout.include
   (self : page_supply.FrameLayout) (first : Std.U64) («end» : Std.U64) :
   Result page_supply.FrameLayout
@@ -4215,242 +3953,70 @@ def page_supply.FrameLayout.include
     let (a, i, i1) ← page_supply.FrameLayout.include_loop self1 0#usize
     page_supply.FrameLayout.offsets { regions := a, count := i, pages := i1 }
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure#1}]
-    Source: 'arch-abi/src/page_supply.rs', lines 97:36-97:57 -/
-@[reducible]
-def page_supply.FrameLayout.from_memory_map.closure_1 (T0 : Type _) := Unit
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnMut<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure#1}<T0>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 97:36-97:57 -/
-def
-  page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (c : page_supply.FrameLayout.from_memory_map.closure_1 T0)
-  (tupled_args : page_supply.MemoryRegion) :
-  Result (Bool × (page_supply.FrameLayout.from_memory_map.closure_1 T0))
-  := do
-  ok (¬ tupled_args.usable, c)
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnOnce<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure#1}<T0>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 97:36-97:57 -/
-def
-  page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool.call_once
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (c : page_supply.FrameLayout.from_memory_map.closure_1 T0)
-  (mr : page_supply.MemoryRegion) :
-  Result Bool
-  := do
-  let (b, _) ←
-    page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst c mr
-  ok b
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnOnce<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure#1}<T0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 97:36-97:57 -/
-@[reducible]
-def
-  page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) : core.ops.function.FnOnce
-  (page_supply.FrameLayout.from_memory_map.closure_1 T0)
-  page_supply.MemoryRegion Bool := {
-  call_once :=
-    page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool.call_once
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnMut<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure#1}<T0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 97:36-97:57 -/
-@[reducible]
-def
-  page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) : core.ops.function.FnMut
-  (page_supply.FrameLayout.from_memory_map.closure_1 T0)
-  page_supply.MemoryRegion Bool := {
-  FnOnceInst :=
-    page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-  call_mut :=
-    page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-}
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 92:44-92:64 -/
-@[reducible]
-def page_supply.FrameLayout.from_memory_map.closure (T0 : Type _) := Unit
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnMut<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure}<T0>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 92:44-92:64 -/
-def
-  page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (c : page_supply.FrameLayout.from_memory_map.closure T0)
-  (tupled_args : page_supply.MemoryRegion) :
-  Result (Bool × (page_supply.FrameLayout.from_memory_map.closure T0))
-  := do
-  ok (tupled_args.usable, c)
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnOnce<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure}<T0>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 92:44-92:64 -/
-def
-  page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool.call_once
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (c : page_supply.FrameLayout.from_memory_map.closure T0)
-  (mr : page_supply.MemoryRegion) :
-  Result Bool
-  := do
-  let (b, _) ←
-    page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst c mr
-  ok b
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnOnce<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure}<T0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 92:44-92:64 -/
-@[reducible]
-def
-  page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) : core.ops.function.FnOnce
-  (page_supply.FrameLayout.from_memory_map.closure T0) page_supply.MemoryRegion
-  Bool := {
-  call_once :=
-    page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool.call_once
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{impl core::ops::function::FnMut<(&'_0 arch_abi::page_supply::MemoryRegion,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map::{closure}<T0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 92:44-92:64 -/
-@[reducible]
-def
-  page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) : core.ops.function.FnMut
-  (page_supply.FrameLayout.from_memory_map.closure T0) page_supply.MemoryRegion
-  Bool := {
-  FnOnceInst :=
-    page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MemoryRegionBool
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-  call_mut :=
-    page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool.call_mut
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst
-}
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map]: loop body 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 92:8-96:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_supply.FrameLayout.from_memory_map_loop0.body
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) (limit : Std.U64) (size : Std.U64)
-  (iter : core.iter.adapters.filter.Filter T0
-  (page_supply.FrameLayout.from_memory_map.closure T0))
-  (layout : page_supply.FrameLayout) :
-  Result (ControlFlow ((core.iter.adapters.filter.Filter T0
-    (page_supply.FrameLayout.from_memory_map.closure T0)) ×
-    page_supply.FrameLayout) page_supply.FrameLayout)
-  := do
-  let (o, iter1) ←
-    core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next
-      coreitertraitsiteratorIteratorT0MemoryRegionInst
-      (page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst) iter
-  match o with
-  | none => ok (done layout)
-  | some entry =>
-    let i ← core.num.U64.div_ceil entry.base size
-    let first ← lift (core.cmp.impls.OrdU64.min i limit)
-    let i1 ← lift (core.num.U64.saturating_add entry.base entry.length)
-    let i2 ← i1 / size
-    let «end» ← lift (core.cmp.impls.OrdU64.min i2 limit)
-    let layout1 ← page_supply.FrameLayout.include layout first «end»
-    ok (cont (iter1, layout1))
-
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map]: loop 0:
-    Source: 'arch-abi/src/page_supply.rs', lines 92:8-96:9
+    Source: 'arch-abi/src/page_supply.rs', lines 92:8-97:9
     Visibility: public -/
 @[rust_loop]
 def page_supply.FrameLayout.from_memory_map_loop0
   {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (iter : core.iter.adapters.filter.Filter T0
-  (page_supply.FrameLayout.from_memory_map.closure T0)) (limit : Std.U64)
-  (layout : page_supply.FrameLayout) (size : Std.U64) :
+  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion) (iter : T0)
+  (limit : Std.U64) (layout : page_supply.FrameLayout) (size : Std.U64) :
   Result page_supply.FrameLayout
   := do
-  loop
-    (fun (iter1, layout1) => page_supply.FrameLayout.from_memory_map_loop0.body
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst limit
-      size iter1 layout1)
-    (iter, layout)
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map]: loop body 1:
-    Source: 'arch-abi/src/page_supply.rs', lines 97:8-101:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_supply.FrameLayout.from_memory_map_loop1.body
-  {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0) (limit : Std.U64) (size : Std.U64)
-  (iter : core.iter.adapters.filter.Filter T0
-  (page_supply.FrameLayout.from_memory_map.closure_1 T0))
-  (layout : page_supply.FrameLayout) :
-  Result (ControlFlow ((core.iter.adapters.filter.Filter T0
-    (page_supply.FrameLayout.from_memory_map.closure_1 T0)) ×
-    page_supply.FrameLayout) page_supply.FrameLayout)
-  := do
-  let (o, iter1) ←
-    core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next
-      coreitertraitsiteratorIteratorT0MemoryRegionInst
-      (page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst) iter
+  let (o, iter1) ← coreitertraitsiteratorIteratorT0MemoryRegionInst.next iter
   match o with
-  | none => ok (done layout)
+  | none => ok layout
   | some entry =>
-    let i ← entry.base / size
-    let first ← lift (core.cmp.impls.OrdU64.min i limit)
-    let i1 ← lift (core.num.U64.saturating_add entry.base entry.length)
-    let i2 ← core.num.U64.div_ceil i1 size
-    let «end» ← lift (core.cmp.impls.OrdU64.min i2 limit)
-    let layout1 ← page_supply.FrameLayout.exclude layout first «end»
-    ok (cont (iter1, layout1))
+    if entry.usable
+    then
+      let i ← core.num.U64.div_ceil entry.base size
+      let first ← lift (core.cmp.impls.OrdU64.min i limit)
+      let i1 ← lift (core.num.U64.saturating_add entry.base entry.length)
+      let i2 ← i1 / size
+      let «end» ← lift (core.cmp.impls.OrdU64.min i2 limit)
+      let layout1 ← page_supply.FrameLayout.include layout first «end»
+      page_supply.FrameLayout.from_memory_map_loop0
+        coreitertraitsiteratorIteratorT0MemoryRegionInst iter1 limit layout1
+        size
+    else
+      page_supply.FrameLayout.from_memory_map_loop0
+        coreitertraitsiteratorIteratorT0MemoryRegionInst iter1 limit layout
+        size
+partial_fixpoint
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map]: loop 1:
-    Source: 'arch-abi/src/page_supply.rs', lines 97:8-101:9
+    Source: 'arch-abi/src/page_supply.rs', lines 98:8-103:9
     Visibility: public -/
 @[rust_loop]
 def page_supply.FrameLayout.from_memory_map_loop1
   {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
-  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion)
-  (corecloneCloneInst : core.clone.Clone T0)
-  (iter : core.iter.adapters.filter.Filter T0
-  (page_supply.FrameLayout.from_memory_map.closure_1 T0)) (limit : Std.U64)
-  (layout : page_supply.FrameLayout) (size : Std.U64) :
+  core.iter.traits.iterator.Iterator T0 page_supply.MemoryRegion) (iter : T0)
+  (limit : Std.U64) (layout : page_supply.FrameLayout) (size : Std.U64) :
   Result page_supply.FrameLayout
   := do
-  loop
-    (fun (iter1, layout1) => page_supply.FrameLayout.from_memory_map_loop1.body
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst limit
-      size iter1 layout1)
-    (iter, layout)
+  let (o, iter1) ← coreitertraitsiteratorIteratorT0MemoryRegionInst.next iter
+  match o with
+  | none => ok layout
+  | some entry =>
+    if entry.usable
+    then
+      page_supply.FrameLayout.from_memory_map_loop1
+        coreitertraitsiteratorIteratorT0MemoryRegionInst iter1 limit layout
+        size
+    else
+      let i ← entry.base / size
+      let first ← lift (core.cmp.impls.OrdU64.min i limit)
+      let i1 ← lift (core.num.U64.saturating_add entry.base entry.length)
+      let i2 ← core.num.U64.div_ceil i1 size
+      let «end» ← lift (core.cmp.impls.OrdU64.min i2 limit)
+      let layout1 ← page_supply.FrameLayout.exclude layout first «end»
+      page_supply.FrameLayout.from_memory_map_loop1
+        coreitertraitsiteratorIteratorT0MemoryRegionInst iter1 limit layout1
+        size
+partial_fixpoint
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::from_memory_map]:
-    Source: 'arch-abi/src/page_supply.rs', lines 89:4-103:5
+    Source: 'arch-abi/src/page_supply.rs', lines 89:4-105:5
     Visibility: public -/
 def page_supply.FrameLayout.from_memory_map
   {T0 : Type _} (coreitertraitsiteratorIteratorT0MemoryRegionInst :
@@ -4460,26 +4026,15 @@ def page_supply.FrameLayout.from_memory_map
   := do
   let layout ← page_supply.FrameLayout.empty
   let size ← lift (UScalar.cast .U64 PAGE_SIZE)
-  let t ← corecloneCloneInst.clone entries
-  let iter ←
-    coreitertraitsiteratorIteratorT0MemoryRegionInst.filter
-      (page_supply.FrameLayout.from_memory_map.closure.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst) t ()
+  let iter ← corecloneCloneInst.clone entries
   let layout1 ←
     page_supply.FrameLayout.from_memory_map_loop0
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst iter
-      limit layout size
-  let iter1 ←
-    coreitertraitsiteratorIteratorT0MemoryRegionInst.filter
-      (page_supply.FrameLayout.from_memory_map.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0MemoryRegionBool
-      coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst)
-      entries ()
+      coreitertraitsiteratorIteratorT0MemoryRegionInst iter limit layout size
   page_supply.FrameLayout.from_memory_map_loop1
-    coreitertraitsiteratorIteratorT0MemoryRegionInst corecloneCloneInst iter1
-    limit layout1 size
+    coreitertraitsiteratorIteratorT0MemoryRegionInst entries limit layout1 size
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::regions]:
-    Source: 'arch-abi/src/page_supply.rs', lines 105:4-107:5
+    Source: 'arch-abi/src/page_supply.rs', lines 107:4-109:5
     Visibility: public -/
 def page_supply.FrameLayout.impl.regions
   (self : page_supply.FrameLayout) :
@@ -4490,14 +4045,14 @@ def page_supply.FrameLayout.impl.regions
     self.regions { «end» := self.count }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::frame_count]:
-    Source: 'arch-abi/src/page_supply.rs', lines 109:4-111:5
+    Source: 'arch-abi/src/page_supply.rs', lines 111:4-113:5
     Visibility: public -/
 def page_supply.FrameLayout.frame_count
   (self : page_supply.FrameLayout) : Result Std.Usize := do
   ok self.pages
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::index]:
-    Source: 'arch-abi/src/page_supply.rs', lines 174:4-176:5
+    Source: 'arch-abi/src/page_supply.rs', lines 176:4-178:5
     Visibility: public -/
 def page_supply.FrameLayout.index
   (self : page_supply.FrameLayout) (page : Std.U64) :
@@ -4507,7 +4062,7 @@ def page_supply.FrameLayout.index
   page_supply.region_index s page
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameLayout}::frame]:
-    Source: 'arch-abi/src/page_supply.rs', lines 178:4-181:5
+    Source: 'arch-abi/src/page_supply.rs', lines 180:4-183:5
     Visibility: public -/
 def page_supply.FrameLayout.frame
   (self : page_supply.FrameLayout) (index : Std.Usize) : Result Std.U64 := do
@@ -4516,7 +4071,7 @@ def page_supply.FrameLayout.frame
   core.option.Option.expect o (toStr "frame index out of bounds")
 
 /-- [arch_abi::page_supply::FrameOwnership]
-    Source: 'arch-abi/src/page_supply.rs', lines 192:0-196:1
+    Source: 'arch-abi/src/page_supply.rs', lines 194:0-198:1
     Visibility: public -/
 structure page_supply.FrameOwnership where
   regions : Slice page_supply.FrameRegion
@@ -4525,14 +4080,14 @@ structure page_supply.FrameOwnership where
   zero_page : Std.U64
 
 /-- [arch_abi::page_supply::{impl core::clone::Clone for arch_abi::page_supply::FrameOwnership}::clone]:
-    Source: 'arch-abi/src/page_supply.rs', lines 191:9-191:14
+    Source: 'arch-abi/src/page_supply.rs', lines 193:9-193:14
     Visibility: public -/
 def page_supply.FrameOwnership.Insts.CoreCloneClone.clone
   (self : page_supply.FrameOwnership) : Result page_supply.FrameOwnership := do
   ok self
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::clone::Clone for arch_abi::page_supply::FrameOwnership}]
-    Source: 'arch-abi/src/page_supply.rs', lines 191:9-191:14 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 193:9-193:14 -/
 @[reducible]
 def page_supply.FrameOwnership.Insts.CoreCloneClone : core.clone.Clone
   page_supply.FrameOwnership := {
@@ -4540,7 +4095,7 @@ def page_supply.FrameOwnership.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::marker::Copy for arch_abi::page_supply::FrameOwnership}]
-    Source: 'arch-abi/src/page_supply.rs', lines 191:16-191:20 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 193:16-193:20 -/
 @[reducible]
 def page_supply.FrameOwnership.Insts.CoreMarkerCopy : core.marker.Copy
   page_supply.FrameOwnership := {
@@ -4548,7 +4103,7 @@ def page_supply.FrameOwnership.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::from_slices]:
-    Source: 'arch-abi/src/page_supply.rs', lines 200:4-206:5
+    Source: 'arch-abi/src/page_supply.rs', lines 202:4-208:5
     Visibility: public -/
 def page_supply.FrameOwnership.from_slices
   (regions : Slice page_supply.FrameRegion)
@@ -4559,7 +4114,7 @@ def page_supply.FrameOwnership.from_slices
   ok { regions, counts, zero_page }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::regions]:
-    Source: 'arch-abi/src/page_supply.rs', lines 208:4-208:74
+    Source: 'arch-abi/src/page_supply.rs', lines 210:4-210:74
     Visibility: public -/
 def page_supply.FrameOwnership.impl.regions
   (self : page_supply.FrameOwnership) :
@@ -4568,7 +4123,7 @@ def page_supply.FrameOwnership.impl.regions
   ok self.regions
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::counts]:
-    Source: 'arch-abi/src/page_supply.rs', lines 209:4-209:75
+    Source: 'arch-abi/src/page_supply.rs', lines 211:4-211:75
     Visibility: public -/
 def page_supply.FrameOwnership.impl.counts
   (self : page_supply.FrameOwnership) :
@@ -4578,7 +4133,7 @@ def page_supply.FrameOwnership.impl.counts
   ok self.counts
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::storage_layout]:
-    Source: 'arch-abi/src/page_supply.rs', lines 212:4-220:5
+    Source: 'arch-abi/src/page_supply.rs', lines 214:4-222:5
     Visibility: public -/
 def page_supply.FrameOwnership.storage_layout
   (frames : Std.Usize) : Result core.alloc.layout.Layout := do
@@ -4595,7 +4150,7 @@ def page_supply.FrameOwnership.storage_layout
   core.result.Result.unwrap core.alloc.layout.LayoutError.Insts.CoreFmtDebug r
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::EMPTY]
-    Source: 'arch-abi/src/page_supply.rs', lines 222:4-222:84
+    Source: 'arch-abi/src/page_supply.rs', lines 224:4-224:84
     Visibility: public -/
 @[global_simps, irreducible]
 def page_supply.FrameOwnership.EMPTY : page_supply.FrameOwnership :=
@@ -4610,7 +4165,7 @@ def page_supply.FrameOwnership.EMPTY : page_supply.FrameOwnership :=
   { regions := s, counts := s1, zero_page := core.num.U64.MAX }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::index]:
-    Source: 'arch-abi/src/page_supply.rs', lines 224:4-228:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 226:4-230:5 -/
 def page_supply.FrameOwnership.index
   (self : page_supply.FrameOwnership) (page : Std.U64) :
   Result (Option Std.Usize)
@@ -4630,7 +4185,7 @@ def page_supply.FrameOwnership.index
         Std.Usize residual
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count]:
-    Source: 'arch-abi/src/page_supply.rs', lines 230:4-232:5 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 232:4-234:5 -/
 def page_supply.FrameOwnership.count
   (self : page_supply.FrameOwnership) (index : Std.Usize) :
   Result (Option (core.sync.atomic.Atomic Std.U32
@@ -4641,12 +4196,12 @@ def page_supply.FrameOwnership.count
     Std.U32))) self.counts index
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 237:36-237:65 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 239:36-239:65 -/
 @[reducible]
 def page_supply.FrameOwnership.references.closure := Unit
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references::{impl core::ops::function::FnOnce<(&'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), u32> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references::{closure}<'_0, '_1>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 237:36-237:65 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 239:36-239:65 -/
 def
   page_supply.FrameOwnership.references.closure.Insts.CoreOpsFunctionFnOnceTupleShared1AtomicU32Align4U32U32.call_once
   (c : page_supply.FrameOwnership.references.closure)
@@ -4658,7 +4213,7 @@ def
     core.sync.atomic.Ordering.Acquire
 
 /-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references::{impl core::ops::function::FnOnce<(&'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), u32> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 237:36-237:65 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 239:36-239:65 -/
 @[reducible]
 def
   page_supply.FrameOwnership.references.closure.Insts.CoreOpsFunctionFnOnceTupleShared1AtomicU32Align4U32U32
@@ -4670,7 +4225,7 @@ def
 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references]:
-    Source: 'arch-abi/src/page_supply.rs', lines 234:4-238:5
+    Source: 'arch-abi/src/page_supply.rs', lines 236:4-240:5
     Visibility: public -/
 def page_supply.FrameOwnership.references
   (self : page_supply.FrameOwnership) (page : Std.U64) : Result Std.U32 := do
@@ -4687,7 +4242,7 @@ def page_supply.FrameOwnership.references
         o1 0#u32 ()
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::acquire]:
-    Source: 'arch-abi/src/page_supply.rs', lines 241:4-247:5
+    Source: 'arch-abi/src/page_supply.rs', lines 243:4-249:5
     Visibility: public -/
 def page_supply.FrameOwnership.acquire
   (self : page_supply.FrameOwnership) (page : Std.U64) : Result Unit := do
@@ -4724,180 +4279,20 @@ def page_supply.FrameOwnership.acquire
                 ]) (Array.make 1#usize [ a ])
           fail panic
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 254:72-257:9 -/
-@[reducible]
-def page_supply.FrameOwnership.retain.closure := Unit
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{closure}<'_0>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 254:72-257:9 -/
-def
-  page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-  (c : page_supply.FrameOwnership.retain.closure) (tupled_args : Std.U32) :
-  Result ((Option Std.U32) × page_supply.FrameOwnership.retain.closure)
-  := do
-  massert (tupled_args != 0#u32)
-  let b ←
-    if tupled_args != page_supply.PERMANENT_SHARED
-    then ok (tupled_args != 0#u32)
-    else ok false
-  let i ← tupled_args + 1#u32
-  let o ← core.bool.Bool.then_some b i
-  ok (o, ())
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{closure}<'_0>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 254:72-257:9 -/
-def
-  page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-  (c : page_supply.FrameOwnership.retain.closure) (i : Std.U32) :
-  Result (Option Std.U32)
-  := do
-  let (o, _) ←
-    page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-      () i
-  ok o
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{closure}<'_0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 254:72-257:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  : core.ops.function.FnOnce page_supply.FrameOwnership.retain.closure Std.U32
-  (Option Std.U32) := {
-  call_once :=
-    page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain::{closure}<'_0>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 254:72-257:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-  : core.ops.function.FnMut page_supply.FrameOwnership.retain.closure Std.U32
-  (Option Std.U32) := {
-  FnOnceInst :=
-    page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  call_mut :=
-    page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-}
-
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain]:
-    Source: 'arch-abi/src/page_supply.rs', lines 250:4-259:5
+    Source: 'arch-abi/src/page_supply.rs', lines 252:4-265:5
     Visibility: public -/
-def page_supply.FrameOwnership.retain
-  (self : page_supply.FrameOwnership) (page : Std.U64) : Result Bool := do
-  if page = self.zero_page
-  then ok true
-  else
-    let o ← page_supply.FrameOwnership.index self page
-    match o with
-    | none => ok false
-    | some index =>
-      let o1 ← page_supply.FrameOwnership.count self index
-      match o1 with
-      | none => ok false
-      | some count =>
-        let _ ←
-          core.sync.atomic.AtomicU32Align4U32.fetch_update
-            page_supply.FrameOwnership.retain.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-            count core.sync.atomic.Ordering.AcqRel
-            core.sync.atomic.Ordering.Acquire ()
-        ok true
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 270:72-282:9 -/
-@[reducible]
-def page_supply.FrameOwnership.release_shared.closure := Bool
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 270:72-282:9 -/
-def
-  page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-  (c : page_supply.FrameOwnership.release_shared.closure)
-  (tupled_args : Std.U32) :
-  Result ((Option Std.U32) × page_supply.FrameOwnership.release_shared.closure
-    × (page_supply.FrameOwnership.release_shared.closure →
-    page_supply.FrameOwnership.release_shared.closure))
-  := do
-  massert (tupled_args != 0#u32)
-  if tupled_args = page_supply.PERMANENT_SHARED
-  then let back := fun c1 => c1
-       ok (none, false, back)
-  else
-    if tupled_args = 0#u32
-    then let back := fun c1 => c1
-         ok (none, false, back)
-    else
-      if tupled_args = 1#u32
-      then let back := fun c1 => c1
-           ok (some 0#u32, true, back)
-      else
-        let i ← tupled_args - 1#u32
-        let back := fun c1 => c1
-        ok (some i, false, back)
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{closure}<'_0, '_1>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 270:72-282:9 -/
-def
-  page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-  (c : page_supply.FrameOwnership.release_shared.closure) (i : Std.U32) :
-  Result ((Option Std.U32) ×
-    page_supply.FrameOwnership.release_shared.closure)
-  := do
-  let (o, c1, call_mut_back) ←
-    page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-      c i
-  ok (o, call_mut_back c1)
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 270:72-282:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  : core.ops.function.FnOnce page_supply.FrameOwnership.release_shared.closure
-  Std.U32 (Option Std.U32) := {
-  call_once :=
-    page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 270:72-282:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-  : core.ops.function.FnMut page_supply.FrameOwnership.release_shared.closure
-  Std.U32 (Option Std.U32) := {
-  FnOnceInst :=
-    page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  call_mut :=
-    page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-}
+axiom page_supply.FrameOwnership.retain
+  : page_supply.FrameOwnership → Std.U64 → Result Bool
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_shared]:
-    Source: 'arch-abi/src/page_supply.rs', lines 265:4-284:5
+    Source: 'arch-abi/src/page_supply.rs', lines 269:4-283:5
     Visibility: public -/
-def page_supply.FrameOwnership.release_shared
-  (self : page_supply.FrameOwnership) (page : Std.U64) : Result Bool := do
-  if page = self.zero_page
-  then ok false
-  else
-    let o ← page_supply.FrameOwnership.index self page
-    match o with
-    | none => ok false
-    | some index =>
-      let o1 ← page_supply.FrameOwnership.count self index
-      match o1 with
-      | none => ok true
-      | some count =>
-        let (_, c) ←
-          core.sync.atomic.AtomicU32Align4U32.fetch_update
-            page_supply.FrameOwnership.release_shared.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-            count core.sync.atomic.Ordering.AcqRel
-            core.sync.atomic.Ordering.Acquire false
-        ok c
+axiom page_supply.FrameOwnership.release_shared
+  : page_supply.FrameOwnership → Std.U64 → Result Bool
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::pin_occupied]:
-    Source: 'arch-abi/src/page_supply.rs', lines 288:4-292:5
+    Source: 'arch-abi/src/page_supply.rs', lines 287:4-291:5
     Visibility: public -/
 def page_supply.FrameOwnership.pin_occupied
   (self : page_supply.FrameOwnership) (page : Std.U64) : Result Unit := do
@@ -4913,7 +4308,7 @@ def page_supply.FrameOwnership.pin_occupied
         page_supply.PERMANENT_SHARED core.sync.atomic.Ordering.Release
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::try_claim]:
-    Source: 'arch-abi/src/page_supply.rs', lines 295:4-298:5
+    Source: 'arch-abi/src/page_supply.rs', lines 294:4-297:5
     Visibility: public -/
 def page_supply.FrameOwnership.try_claim
   (self : page_supply.FrameOwnership) (index : Std.Usize) : Result Bool := do
@@ -4926,194 +4321,28 @@ def page_supply.FrameOwnership.try_claim
         core.sync.atomic.Ordering.AcqRel core.sync.atomic.Ordering.Acquire
     core.result.Result.is_ok r
 
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 302:34-302:68 -/
-@[reducible]
-def page_supply.FrameOwnership.count_free.closure := Unit
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{impl core::ops::function::FnMut<(&'_2 &'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 302:34-302:68 -/
-def
-  page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool.call_mut
-  (c : page_supply.FrameOwnership.count_free.closure)
-  (tupled_args : core.sync.atomic.Atomic Std.U32
-  (core.sync.atomic.private.Align4 Std.U32)) :
-  Result (Bool × page_supply.FrameOwnership.count_free.closure)
-  := do
-  let i ←
-    core.sync.atomic.AtomicU32Align4U32.load tupled_args
-      core.sync.atomic.Ordering.Acquire
-  ok (i = 0#u32, ())
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{impl core::ops::function::FnOnce<(&'_2 &'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{closure}<'_0, '_1>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 302:34-302:68 -/
-def
-  page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared1AtomicU32Align4U32Bool.call_once
-  (c : page_supply.FrameOwnership.count_free.closure)
-  (a : core.sync.atomic.Atomic Std.U32 (core.sync.atomic.private.Align4
-  Std.U32)) :
-  Result Bool
-  := do
-  let (b, _) ←
-    page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool.call_mut
-      () a
-  ok b
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{impl core::ops::function::FnOnce<(&'_2 &'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 302:34-302:68 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared1AtomicU32Align4U32Bool
-  : core.ops.function.FnOnce page_supply.FrameOwnership.count_free.closure
-  (core.sync.atomic.Atomic Std.U32 (core.sync.atomic.private.Align4 Std.U32))
-  Bool := {
-  call_once :=
-    page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared1AtomicU32Align4U32Bool.call_once
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{impl core::ops::function::FnMut<(&'_2 &'_1 core::sync::atomic::Atomic<u32, core::sync::atomic::private::Align4<u32>>,), bool> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 302:34-302:68 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool
-  : core.ops.function.FnMut page_supply.FrameOwnership.count_free.closure
-  (core.sync.atomic.Atomic Std.U32 (core.sync.atomic.private.Align4 Std.U32))
-  Bool := {
-  FnOnceInst :=
-    page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared1AtomicU32Align4U32Bool
-  call_mut :=
-    page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool.call_mut
-}
-
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::count_free]:
-    Source: 'arch-abi/src/page_supply.rs', lines 301:4-303:5
+    Source: 'arch-abi/src/page_supply.rs', lines 300:4-306:5
     Visibility: public -/
-def page_supply.FrameOwnership.count_free
-  (self : page_supply.FrameOwnership) : Result Std.Usize := do
-  let i ← core.slice.Slice.iter self.counts
-  let f ←
-    core.iter.traits.iterator.Iterator.filter.default
-      (core.iter.traits.iterator.IteratorSliceIter (core.sync.atomic.Atomic
-      Std.U32 (core.sync.atomic.private.Align4 Std.U32)))
-      page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool
-      i ()
-  core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.count
-    (core.iter.traits.iterator.IteratorSliceIter (core.sync.atomic.Atomic
-    Std.U32 (core.sync.atomic.private.Align4 Std.U32)))
-    page_supply.FrameOwnership.count_free.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared1AtomicU32Align4U32Bool
-    f
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{closure}]
-    Source: 'arch-abi/src/page_supply.rs', lines 314:72-326:9 -/
-@[reducible]
-def page_supply.FrameOwnership.release_unless_unique.closure := Bool
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'arch-abi/src/page_supply.rs', lines 314:72-326:9 -/
-def
-  page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-  (c : page_supply.FrameOwnership.release_unless_unique.closure)
-  (tupled_args : Std.U32) :
-  Result ((Option Std.U32) ×
-    page_supply.FrameOwnership.release_unless_unique.closure ×
-    (page_supply.FrameOwnership.release_unless_unique.closure →
-    page_supply.FrameOwnership.release_unless_unique.closure))
-  := do
-  massert (tupled_args != 0#u32)
-  if tupled_args = page_supply.PERMANENT_SHARED
-  then let back := fun c1 => c1
-       ok (none, false, back)
-  else
-    if tupled_args = 0#u32
-    then let back := fun c1 => c1
-         ok (none, false, back)
-    else
-      if tupled_args = 1#u32
-      then let back := fun c1 => c1
-           ok (none, true, back)
-      else
-        let i ← tupled_args - 1#u32
-        let back := fun c1 => c1
-        ok (some i, false, back)
-
-/-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{closure}<'_0, '_1>}::call_once]:
-    Source: 'arch-abi/src/page_supply.rs', lines 314:72-326:9 -/
-def
-  page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-  (c : page_supply.FrameOwnership.release_unless_unique.closure) (i : Std.U32)
-  :
-  Result ((Option Std.U32) ×
-    page_supply.FrameOwnership.release_unless_unique.closure)
-  := do
-  let (o, c1, call_mut_back) ←
-    page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-      c i
-  ok (o, call_mut_back c1)
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{impl core::ops::function::FnOnce<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 314:72-326:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  : core.ops.function.FnOnce
-  page_supply.FrameOwnership.release_unless_unique.closure Std.U32 (Option
-  Std.U32) := {
-  call_once :=
-    page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32.call_once
-}
-
-/-- Trait implementation: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{impl core::ops::function::FnMut<(u32,), core::option::Option<u32>> for arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique::{closure}<'_0, '_1>}]
-    Source: 'arch-abi/src/page_supply.rs', lines 314:72-326:9 -/
-@[reducible]
-def
-  page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-  : core.ops.function.FnMut
-  page_supply.FrameOwnership.release_unless_unique.closure Std.U32 (Option
-  Std.U32) := {
-  FnOnceInst :=
-    page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnOnceTupleU32OptionU32
-  call_mut :=
-    page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32.call_mut
-}
+axiom page_supply.FrameOwnership.count_free
+  : page_supply.FrameOwnership → Result Std.Usize
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique]:
-    Source: 'arch-abi/src/page_supply.rs', lines 309:4-328:5
+    Source: 'arch-abi/src/page_supply.rs', lines 312:4-326:5
     Visibility: public -/
-def page_supply.FrameOwnership.release_unless_unique
-  (self : page_supply.FrameOwnership) (page : Std.U64) : Result Bool := do
-  if page = self.zero_page
-  then ok false
-  else
-    let o ← page_supply.FrameOwnership.index self page
-    match o with
-    | none => ok false
-    | some index =>
-      let o1 ← page_supply.FrameOwnership.count self index
-      match o1 with
-      | none => ok true
-      | some count =>
-        let (_, c) ←
-          core.sync.atomic.AtomicU32Align4U32.fetch_update
-            page_supply.FrameOwnership.release_unless_unique.closure.Insts.CoreOpsFunctionFnMutTupleU32OptionU32
-            count core.sync.atomic.Ordering.AcqRel
-            core.sync.atomic.Ordering.Acquire false
-        ok c
+axiom page_supply.FrameOwnership.release_unless_unique
+  : page_supply.FrameOwnership → Std.U64 → Result Bool
 
 /-- [arch_abi::page_supply::{impl core::fmt::Debug for arch_abi::page_supply::OwnedPage}::fmt]:
-    Source: 'arch-abi/src/page_supply.rs', lines 335:9-335:14
+    Source: 'arch-abi/src/page_supply.rs', lines 333:9-333:14
     Visibility: public -/
-def page_supply.OwnedPage.Insts.CoreFmtDebug.fmt
-  (self : page_supply.OwnedPage) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  let dyn :=
-    Dyn.mk _ (core.fmt.DebugShared (core.num.nonzero.NonZero.Insts.CoreFmtDebug
-      U64.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroU64Inner
-      core.fmt.DebugU64)) self
-  core.fmt.Formatter.debug_struct_field1_finish f (toStr "OwnedPage") dyn
+axiom page_supply.OwnedPage.Insts.CoreFmtDebug.fmt
+  :
+  page_supply.OwnedPage → core.fmt.Formatter → Result ((core.result.Result
+    Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::fmt::Debug for arch_abi::page_supply::OwnedPage}]
-    Source: 'arch-abi/src/page_supply.rs', lines 335:9-335:14 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 333:9-333:14 -/
 @[reducible]
 def page_supply.OwnedPage.Insts.CoreFmtDebug : core.fmt.Debug
   page_supply.OwnedPage := {
@@ -5121,14 +4350,12 @@ def page_supply.OwnedPage.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]:
-    Source: 'arch-abi/src/page_supply.rs', lines 357:4-357:81
+    Source: 'arch-abi/src/page_supply.rs', lines 355:4-355:81
     Visibility: public -/
-def page_supply.PageInput.new : Result page_supply.PageInput := do
-  let a := Array.repeat 64#usize 0#u64
-  ok { pages := a, count := 0#usize }
+axiom page_supply.PageInput.new : Result page_supply.PageInput
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push]:
-    Source: 'arch-abi/src/page_supply.rs', lines 358:4-362:5
+    Source: 'arch-abi/src/page_supply.rs', lines 356:4-360:5
     Visibility: public -/
 def page_supply.PageInput.push
   (self : page_supply.PageInput) (page : page_supply.OwnedPage) :
@@ -5141,7 +4368,7 @@ def page_supply.PageInput.push
   ok { pages := a, count := i1 }
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take]:
-    Source: 'arch-abi/src/page_supply.rs', lines 363:4-367:5
+    Source: 'arch-abi/src/page_supply.rs', lines 361:4-365:5
     Visibility: public -/
 def page_supply.PageInput.take
   (self : page_supply.PageInput) :
@@ -5156,21 +4383,21 @@ def page_supply.PageInput.take
     ok (some op, { self with count := i })
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len]:
-    Source: 'arch-abi/src/page_supply.rs', lines 368:4-368:51
+    Source: 'arch-abi/src/page_supply.rs', lines 366:4-366:51
     Visibility: public -/
 def page_supply.PageInput.len
   (self : page_supply.PageInput) : Result Std.Usize := do
   ok self.count
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty]:
-    Source: 'arch-abi/src/page_supply.rs', lines 369:4-369:60
+    Source: 'arch-abi/src/page_supply.rs', lines 367:4-367:60
     Visibility: public -/
 def page_supply.PageInput.is_empty
   (self : page_supply.PageInput) : Result Bool := do
   ok (self.count = 0#usize)
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::into_raw_parts]:
-    Source: 'arch-abi/src/page_supply.rs', lines 375:4-377:5
+    Source: 'arch-abi/src/page_supply.rs', lines 373:4-375:5
     Visibility: public -/
 def page_supply.PageInput.into_raw_parts
   (self : page_supply.PageInput) :
@@ -5179,14 +4406,14 @@ def page_supply.PageInput.into_raw_parts
   ok (self.pages, self.count)
 
 /-- [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}::default]:
-    Source: 'arch-abi/src/page_supply.rs', lines 379:29-379:65
+    Source: 'arch-abi/src/page_supply.rs', lines 377:29-377:65
     Visibility: public -/
 def page_supply.PageInput.Insts.CoreDefaultDefault.default
   : Result page_supply.PageInput := do
   page_supply.PageInput.new
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}]
-    Source: 'arch-abi/src/page_supply.rs', lines 379:0-379:67 -/
+    Source: 'arch-abi/src/page_supply.rs', lines 377:0-377:67 -/
 @[reducible]
 def page_supply.PageInput.Insts.CoreDefaultDefault : core.default.Default
   page_supply.PageInput := {

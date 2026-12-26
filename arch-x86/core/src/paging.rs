@@ -792,9 +792,9 @@ pub(crate) fn swap_user_root_core<E: Entry>(saved: &mut [E], hw: &mut impl crate
     let levels = if E::is_pae() { 3 } else { 2 };
     let root = root_base_for_mode(levels, E::epp());
     let user_count = (recursive_idx_for_mode(levels, E::epp()) - root).min(saved.len());
-    for (i, slot) in saved[..user_count].iter_mut().enumerate() {
+    for i in 0..user_count {
         if root + i >= NUM_ENTRIES { break; }
-        *slot = crate::live_paging::swap_entry(hw, root + i, *slot);
+        saved[i] = crate::live_paging::swap_entry(hw, root + i, saved[i]);
     }
 }
 

@@ -22,11 +22,11 @@ fn supported(cpu: &paging::CpuPaging) -> bool {
 pub(crate) fn swap<H: Hardware>(ctx: &mut Core<H>, high: &mut [Entry64]) {
     let _paging = ctx.hw.lock();
     if !ctx.state.paging.is_pae() { return; }
-    for (offset, slot) in high.iter_mut().enumerate() {
+    for offset in 0..high.len() {
         let index = offset + 1;
         let old = paging::pml4_entry(&ctx.hw, index);
-        paging::set_pml4_entry(&mut ctx.hw, index, *slot);
-        *slot = old;
+        paging::set_pml4_entry(&mut ctx.hw, index, high[offset]);
+        high[offset] = old;
     }
 }
 
@@ -50,13 +50,13 @@ pub(crate) fn resolve<H: Hardware<Slot = E>, E: Entry>(
     write_access: bool,
     execute: bool,
 ) -> Option<u64> {
-    crate::pf::resolve_high_pf_core(address, write_access, execute, ctx)
+    crate::page_fault::resolve_high_pf_core(address, write_access, execute, ctx)
 }
 
 pub(crate) fn fault<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>, address: u64, error: u64) -> bool {
     let _paging = ctx.hw.lock();
     if !supported(&ctx.state.paging) || error & 8 != 0 { return false; }
-    crate::pf::handle_high_pf_guarded(address, error & 2 != 0, error & 16 != 0, ctx)
+    crate::page_fault::handle_high_pf_guarded(address, error & 2 != 0, error & 16 != 0, ctx)
 }
 
 fn decode_uniform(zero: PhysicalFrame, entry: Entry64) -> Result<PageEntry, MappingError> {
@@ -98,7 +98,8 @@ pub(crate) fn read_run<H: Hardware<Slot = E>, E: Entry>(
     let address = page.address();
     let mut entry = paging::pml4_entry(&ctx.hw, (address >> 39) as usize);
     let mut inherited_cow = false;
-    for level in (0u32..=3).rev() {
+    let mut level: u32 = 3;
+    loop {
         if !entry.present() {
             let span = 1u64 << (12 + 9 * level);
             let remaining = ((span - (address & (span - 1))) / 4096).min(maximum as u64) as usize;
@@ -117,8 +118,8 @@ pub(crate) fn read_run<H: Hardware<Slot = E>, E: Entry>(
         inherited_cow |= !entry.hw_writable();
         let index = ((address >> (12 + 9 * (level - 1))) & 511) as usize;
         entry = paging::read_slot_in(&mut ctx.hw, entry.page(), index);
+        level -= 1;
     }
-    unreachable!()
 }
 
 struct Run {

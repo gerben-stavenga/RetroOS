@@ -1,0 +1,16 @@
+name = "retroos_arch"
+packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
+defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core"]
+
+[[require]]
+name = "aeneas"
+path = "/home/priv-gerben/.aeneas/backends/lean"
+
+[[lean_lib]]
+name = "ArchAbi"
+
+[[lean_lib]]
+name = "ArchRing0"
+
+[[lean_lib]]
+name = "ArchX86Core"

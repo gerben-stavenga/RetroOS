@@ -227,7 +227,7 @@ pub fn handle_low_pf<H: Hardware<Slot = E>, E: Entry>(
 ) -> bool {
     let index = address / PAGE_SIZE;
     let zero_page = physical_page_in(&mut ctx.hw, H::zero_page());
-    crate::pf::handle_low_pf_guarded(ctx, index, error, legacy, zero_page)
+    crate::page_fault::handle_low_pf_guarded(ctx, index, error, legacy, zero_page)
 }
 
 pub fn free_user_pages<H: Hardware<Slot = E>, E: Entry>(

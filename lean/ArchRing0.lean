@@ -23,34 +23,6 @@ noncomputable section
 
 namespace arch_ring0
 
-/-- [core::array::iter::IntoIter]
-    Source: '/rustc/library/core/src/array/iter.rs', lines 20:0-20:38
-    Name pattern: [core::array::iter::IntoIter]
-    Visibility: public -/
-@[rust_type "core::array::iter::IntoIter"]
-axiom core.array.iter.IntoIter (T : Type _) (N : Std.Usize) : Type
-
-/-- [core::array::iter::{impl core::iter::traits::collect::IntoIterator<T, core::array::iter::IntoIter<T, N>> for [T; N]}::into_iter]:
-    Source: '/rustc/library/core/src/array/iter.rs', lines 59:4-59:40
-    Name pattern: [core::array::iter::{core::iter::traits::collect::IntoIterator<[@T; @N], @T, core::array::iter::IntoIter<@T, @N>>}::into_iter]
-    Visibility: public -/
-@[rust_fun
-  "core::array::iter::{core::iter::traits::collect::IntoIterator<[@T; @N], @T, core::array::iter::IntoIter<@T, @N>>}::into_iter"]
-axiom Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-  {T : Type _} {N : Std.Usize} :
-  Array T N → Result (core.array.iter.IntoIter T N)
-
-/-- [core::array::iter::{impl core::iter::traits::iterator::Iterator<T> for core::array::iter::IntoIter<T, N>}::next]:
-    Source: '/rustc/library/core/src/array/iter.rs', lines 245:4-245:44
-    Name pattern: [core::array::iter::{core::iter::traits::iterator::Iterator<core::array::iter::IntoIter<@T, @N>, @T>}::next]
-    Visibility: public -/
-@[rust_fun
-  "core::array::iter::{core::iter::traits::iterator::Iterator<core::array::iter::IntoIter<@T, @N>, @T>}::next"]
-axiom core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
-  {T : Type _} {N : Std.Usize} :
-  core.array.iter.IntoIter T N → Result ((Option T) ×
-    (core.array.iter.IntoIter T N))
-
 /-- [core::cmp::impls::{impl core::cmp::PartialEq<bool> for bool}::ne]:
     Source: '/rustc/library/core/src/cmp.rs', lines 2166:16-2166:50; this code is generated from a macro invocation at: '/rustc/library/core/src/cmp.rs', lines 2171:4-2173:5
     Name pattern: [core::cmp::impls::{core::cmp::PartialEq<bool, bool>}::ne]
@@ -72,29 +44,6 @@ axiom core.mem.size_of (T : Type _) : Result Std.Usize
 @[rust_fun "core::mem::align_of"]
 axiom core.mem.align_of (T : Type _) : Result Std.Usize
 
-/-- [core::ops::range::{core::ops::range::Range<Idx>}::contains]:
-    Source: '/rustc/library/core/src/ops/range.rs', lines 126:4-129:44
-    Name pattern: [core::ops::range::{core::ops::range::Range<@Idx>}::contains]
-    Visibility: public -/
-@[rust_fun "core::ops::range::{core::ops::range::Range<@Idx>}::contains"]
-axiom core.ops.range.Range.contains
-  {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx)
-  (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 :
-  core.cmp.PartialOrd U Idx) :
-  core.ops.range.Range Idx → U → Result Bool
-
-/-- [core::ops::range::{core::ops::range::RangeInclusive<Idx>}::contains]:
-    Source: '/rustc/library/core/src/ops/range.rs', lines 538:4-541:44
-    Name pattern: [core::ops::range::{core::ops::range::RangeInclusive<@Idx>}::contains]
-    Visibility: public -/
-@[rust_fun
-  "core::ops::range::{core::ops::range::RangeInclusive<@Idx>}::contains"]
-axiom core.ops.range.RangeInclusive.contains
-  {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx)
-  (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 :
-  core.cmp.PartialOrd U Idx) :
-  core.ops.range.RangeInclusive Idx → U → Result Bool
-
 /-- [core::option::{impl core::ops::try_trait::Try for core::option::Option<T>}::branch]:
     Source: '/rustc/library/core/src/option.rs', lines 2875:4-2875:64
     Name pattern: [core::option::{core::ops::try_trait::Try<core::option::Option<@T>>}::branch]
@@ -115,15 +64,8 @@ axiom
   core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
   (T : Type _) : Option Never → Result (Option T)
 
-/-- [core::panicking::panic_const::panic_const_shl_overflow]:
-    Source: '/rustc/library/core/src/panicking.rs', lines 173:12-173:37; this code is generated from a macro invocation at: '/rustc/library/core/src/panicking.rs', lines 188:4-207:5
-    Name pattern: [core::panicking::panic_const::panic_const_shl_overflow]
-    Visibility: public -/
-@[rust_fun "core::panicking::panic_const::panic_const_shl_overflow"]
-axiom core.panicking.panic_const.panic_const_shl_overflow : Result Never
-
 /-- [arch_abi::page_supply::OwnedPage]
-    Source: 'arch-abi/src/page_supply.rs', lines 336:0-336:20
+    Source: 'arch-abi/src/page_supply.rs', lines 334:0-334:20
     Name pattern: [arch_abi::page_supply::OwnedPage]
     Visibility: public -/
 @[rust_type "arch_abi::page_supply::OwnedPage"]
@@ -152,28 +94,6 @@ axiom arch_abi.raw.owned_frame
 @[rust_fun "arch_abi::raw::page_number"]
 axiom arch_abi.raw.page_number
   : arch_abi.page_supply.OwnedPage → Result Std.U64
-
-/-- [arch_abi::raw::{impl core::ops::function::FnOnce<(arch_abi::page_supply::OwnedPage,), u64> for arch_abi::raw::page_number}::call_once]:
-    Source: 'arch-abi/src/lib.rs', lines 724:4-724:46
-    Name pattern: [arch_abi::raw::{core::ops::function::FnOnce<@, (arch_abi::page_supply::OwnedPage), u64>}::call_once]
-    Visibility: public -/
-@[rust_fun
-  "arch_abi::raw::{core::ops::function::FnOnce<@, (arch_abi::page_supply::OwnedPage), u64>}::call_once"]
-axiom P.Insts.CoreOpsFunctionFnOnceTupleOwnedPageU64.call_once
-  :
-  arch_abi.page_supply.OwnedPage → Result Std.U64 →
-    arch_abi.page_supply.OwnedPage → Result Std.U64
-
-/-- Trait implementation: [arch_abi::raw::{impl core::ops::function::FnOnce<(arch_abi::page_supply::OwnedPage,), u64> for arch_abi::raw::page_number}]
-    Source: 'arch-abi/src/lib.rs', lines 724:4-724:46
-    Name pattern: [core::ops::function::FnOnce<@, (arch_abi::page_supply::OwnedPage), u64>] -/
-@[reducible, rust_trait_impl
-  "core::ops::function::FnOnce<@, (arch_abi::page_supply::OwnedPage), u64>"]
-def P.Insts.CoreOpsFunctionFnOnceTupleOwnedPageU64 : core.ops.function.FnOnce
-  (arch_abi.page_supply.OwnedPage → Result Std.U64)
-  arch_abi.page_supply.OwnedPage Std.U64 := {
-  call_once := P.Insts.CoreOpsFunctionFnOnceTupleOwnedPageU64.call_once
-}
 
 /-- [arch_abi::mapping::PhysicalFrame]
     Source: 'arch-abi/src/mapping.rs', lines 7:0-7:24
@@ -543,14 +463,14 @@ structure arch_abi.page_supply.SupplyStatus where
   returned : Std.Usize
 
 /-- [arch_abi::page_supply::FrameOwnership]
-    Source: 'arch-abi/src/page_supply.rs', lines 192:0-192:25
+    Source: 'arch-abi/src/page_supply.rs', lines 194:0-194:25
     Name pattern: [arch_abi::page_supply::FrameOwnership]
     Visibility: public -/
 @[rust_type "arch_abi::page_supply::FrameOwnership"]
 axiom arch_abi.page_supply.FrameOwnership : Type
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references]:
-    Source: 'arch-abi/src/page_supply.rs', lines 234:4-234:51
+    Source: 'arch-abi/src/page_supply.rs', lines 236:4-236:51
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::references]
     Visibility: public -/
 @[rust_fun
@@ -559,7 +479,7 @@ axiom arch_abi.page_supply.FrameOwnership.references
   : arch_abi.page_supply.FrameOwnership → Std.U64 → Result Std.U32
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain]:
-    Source: 'arch-abi/src/page_supply.rs', lines 250:4-250:43
+    Source: 'arch-abi/src/page_supply.rs', lines 252:4-252:43
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::retain]
     Visibility: public -/
 @[rust_fun
@@ -568,7 +488,7 @@ axiom arch_abi.page_supply.FrameOwnership.retain
   : arch_abi.page_supply.FrameOwnership → Std.U64 → Result Bool
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique]:
-    Source: 'arch-abi/src/page_supply.rs', lines 309:4-309:58
+    Source: 'arch-abi/src/page_supply.rs', lines 312:4-312:58
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::FrameOwnership}::release_unless_unique]
     Visibility: public -/
 @[rust_fun
@@ -577,14 +497,14 @@ axiom arch_abi.page_supply.FrameOwnership.release_unless_unique
   : arch_abi.page_supply.FrameOwnership → Std.U64 → Result Bool
 
 /-- [arch_abi::page_supply::PageInput]
-    Source: 'arch-abi/src/page_supply.rs', lines 352:0-352:20
+    Source: 'arch-abi/src/page_supply.rs', lines 350:0-350:20
     Name pattern: [arch_abi::page_supply::PageInput]
     Visibility: public -/
 @[rust_type "arch_abi::page_supply::PageInput"]
 axiom arch_abi.page_supply.PageInput : Type
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]:
-    Source: 'arch-abi/src/page_supply.rs', lines 357:4-357:30
+    Source: 'arch-abi/src/page_supply.rs', lines 355:4-355:30
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]
     Visibility: public -/
 @[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new"]
@@ -592,7 +512,7 @@ axiom arch_abi.page_supply.PageInput.new
   : Result arch_abi.page_supply.PageInput
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push]:
-    Source: 'arch-abi/src/page_supply.rs', lines 358:4-358:43
+    Source: 'arch-abi/src/page_supply.rs', lines 356:4-356:43
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push]
     Visibility: public -/
 @[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push"]
@@ -602,7 +522,7 @@ axiom arch_abi.page_supply.PageInput.push
     arch_abi.page_supply.PageInput
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take]:
-    Source: 'arch-abi/src/page_supply.rs', lines 363:4-363:47
+    Source: 'arch-abi/src/page_supply.rs', lines 361:4-361:47
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take]
     Visibility: public -/
 @[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take"]
@@ -612,7 +532,7 @@ axiom arch_abi.page_supply.PageInput.take
     arch_abi.page_supply.OwnedPage) × arch_abi.page_supply.PageInput)
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len]:
-    Source: 'arch-abi/src/page_supply.rs', lines 368:4-368:36
+    Source: 'arch-abi/src/page_supply.rs', lines 366:4-366:36
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len]
     Visibility: public -/
 @[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len"]
@@ -620,44 +540,13 @@ axiom arch_abi.page_supply.PageInput.len
   : arch_abi.page_supply.PageInput → Result Std.Usize
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty]:
-    Source: 'arch-abi/src/page_supply.rs', lines 369:4-369:40
+    Source: 'arch-abi/src/page_supply.rs', lines 367:4-367:40
     Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty]
     Visibility: public -/
 @[rust_fun
   "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty"]
 axiom arch_abi.page_supply.PageInput.is_empty
   : arch_abi.page_supply.PageInput → Result Bool
-
-/-- [arch_ring0::with_budget]: loop body 0:
-    Source: 'arch-abi/ring0/lib.rs', lines 25:4-29:5
-    Visibility: public -/
-@[rust_loop_body]
-def with_budget_loop0.body
-  (iter : core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage))
-  (back : core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage) →
-  core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage))
-  (input : arch_abi.page_supply.PageInput) :
-  Result (ControlFlow ((core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage)) × (core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage) → core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage)) × arch_abi.page_supply.PageInput)
-    (arch_abi.page_supply.PageInput × (core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage))))
-  := do
-  let (o, iter1, next_back) ← core.slice.iter.IteratorIterMut.next iter
-  match o with
-  | none => ok (done (input, let im := next_back iter1 none
-                             back im))
-  | some slot =>
-    let (o1, slot1) := core.option.Option.take slot
-    match o1 with
-    | none =>
-      ok (cont (iter1, fun im => let im1 := next_back im (some slot1)
-                                 back im1, input))
-    | some page =>
-      let input1 ← arch_abi.page_supply.PageInput.push input page
-      ok (cont (iter1, fun im => let im1 := next_back im (some slot1)
-                                 back im1, input1))
 
 /-- [arch_ring0::with_budget]: loop 0:
     Source: 'arch-abi/ring0/lib.rs', lines 25:4-29:5
@@ -671,37 +560,23 @@ def with_budget_loop0
   Result (arch_abi.page_supply.PageInput × (core.slice.iter.IterMut (Option
     arch_abi.page_supply.OwnedPage)))
   := do
-  loop
-    (fun (iter1, back1, input1) => with_budget_loop0.body iter1 back1 input1)
-    (iter, back, input)
-
-/-- [arch_ring0::with_budget]: loop body 1:
-    Source: 'arch-abi/ring0/lib.rs', lines 31:4-33:5
-    Visibility: public -/
-@[rust_loop_body]
-def with_budget_loop1.body
-  (iter : core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage))
-  (back : core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage) →
-  core.slice.iter.IterMut (Option arch_abi.page_supply.OwnedPage))
-  (unused : arch_abi.page_supply.PageInput) :
-  Result (ControlFlow ((core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage)) × (core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage) → core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage)) × arch_abi.page_supply.PageInput)
-    (arch_abi.page_supply.PageInput × (core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage)) × (core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage) → core.slice.iter.IterMut (Option
-    arch_abi.page_supply.OwnedPage))))
-  := do
   let (o, iter1, next_back) ← core.slice.iter.IteratorIterMut.next iter
   match o with
-  | none =>
-    ok (done (unused, iter1, fun im => let im1 := next_back im none
-                                       back im1))
-  | some _ =>
-    let (slot, unused1) ← arch_abi.page_supply.PageInput.take unused
-    ok (cont (iter1, fun im => let im1 := next_back im (some slot)
-                               back im1, unused1))
+  | none => ok (input, let im := next_back iter1 none
+                       back im)
+  | some slot =>
+    let (o1, slot1) := core.option.Option.take slot
+    match o1 with
+    | none =>
+      with_budget_loop0 iter1
+        (fun im => let im1 := next_back im (some slot1)
+                   back im1) input
+    | some page =>
+      let input1 ← arch_abi.page_supply.PageInput.push input page
+      with_budget_loop0 iter1
+        (fun im => let im1 := next_back im (some slot1)
+                   back im1) input1
+partial_fixpoint
 
 /-- [arch_ring0::with_budget]: loop 1:
     Source: 'arch-abi/ring0/lib.rs', lines 31:4-33:5
@@ -717,9 +592,16 @@ def with_budget_loop1
     arch_abi.page_supply.OwnedPage) → core.slice.iter.IterMut (Option
     arch_abi.page_supply.OwnedPage)))
   := do
-  loop
-    (fun (iter1, back1, unused1) => with_budget_loop1.body iter1 back1 unused1)
-    (iter, back, unused)
+  let (o, iter1, next_back) ← core.slice.iter.IteratorIterMut.next iter
+  match o with
+  | none => ok (unused, iter1, fun im => let im1 := next_back im none
+                                         back im1)
+  | some _ =>
+    let (slot, unused1) ← arch_abi.page_supply.PageInput.take unused
+    with_budget_loop1 iter1
+      (fun im => let im1 := next_back im (some slot)
+                 back im1) unused1
+partial_fixpoint
 
 /-- [arch_ring0::with_budget]:
     Source: 'arch-abi/ring0/lib.rs', lines 20:0-36:1
@@ -1066,28 +948,6 @@ def PageSupply.page_available
   else let b ← arch_abi.page_supply.PageInput.is_empty input
        ok (¬ b)
 
-/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop body 0:
-    Source: 'arch-abi/ring0/lib.rs', lines 1:0-162:9
-    Visibility: public -/
-@[rust_loop_body]
-def PageSupply.supply_loop0.body
-  (rc : ReserveCore) (pages : arch_abi.page_supply.PageInput) :
-  Result (ControlFlow (ReserveCore × arch_abi.page_supply.PageInput)
-    (ReserveCore × arch_abi.page_supply.PageInput))
-  := do
-  let i ← ReserveCore.len rc
-  let i1 ← arch_abi.page_supply.SUPPLY_CAPACITY
-  if i < i1
-  then
-    let (o, pages1) ← arch_abi.page_supply.PageInput.take pages
-    match o with
-    | none => ok (done (rc, pages1))
-    | some page =>
-      let i2 ← arch_abi.raw.page_number page
-      let rc1 ← ReserveCore.push rc i2
-      ok (cont (rc1, pages1))
-  else ok (done (rc, pages))
-
 /-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop 0:
     Source: 'arch-abi/ring0/lib.rs', lines 1:0-162:9
     Visibility: public -/
@@ -1096,19 +956,28 @@ def PageSupply.supply_loop0
   (rc : ReserveCore) (pages : arch_abi.page_supply.PageInput) :
   Result (ReserveCore × arch_abi.page_supply.PageInput)
   := do
-  loop
-    (fun (rc1, pages1) => PageSupply.supply_loop0.body rc1 pages1)
-    (rc, pages)
+  let i ← ReserveCore.len rc
+  let i1 ← arch_abi.page_supply.SUPPLY_CAPACITY
+  if i < i1
+  then
+    let (o, pages1) ← arch_abi.page_supply.PageInput.take pages
+    match o with
+    | none => ok (rc, pages1)
+    | some page =>
+      let i2 ← arch_abi.raw.page_number page
+      let rc1 ← ReserveCore.push rc i2
+      PageSupply.supply_loop0 rc1 pages1
+  else ok (rc, pages)
+partial_fixpoint
 
-/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop body 1:
+/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop 1:
     Source: 'arch-abi/ring0/lib.rs', lines 1:0-168:9
     Visibility: public -/
-@[rust_loop_body]
-def PageSupply.supply_loop1.body
+@[rust_loop]
+def PageSupply.supply_loop1
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (page : Std.U64)
   (i : Std.Usize) (pages : arch_abi.page_supply.PageInput) (ops : O) :
-  Result (ControlFlow (Std.U64 × Std.Usize × arch_abi.page_supply.PageInput
-    × O) (Std.U64 × Std.Usize × arch_abi.page_supply.PageInput × O))
+  Result (Std.U64 × Std.Usize × arch_abi.page_supply.PageInput × O)
   := do
   let i1 ← arch_abi.page_supply.PageInput.len pages
   let i2 ← arch_abi.page_supply.SUPPLY_CAPACITY
@@ -1120,23 +989,10 @@ def PageSupply.supply_loop1.body
       let i4 ← i - 1#usize
       let op ← arch_abi.raw.owned_page page
       let pages1 ← arch_abi.page_supply.PageInput.push pages op
-      ok (cont (i3, i4, pages1, ops1))
-    else ok (done (page, i, pages, ops))
-  else ok (done (page, i, pages, ops))
-
-/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop 1:
-    Source: 'arch-abi/ring0/lib.rs', lines 1:0-168:9
-    Visibility: public -/
-@[rust_loop]
-def PageSupply.supply_loop1
-  {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (page : Std.U64)
-  (i : Std.Usize) (pages : arch_abi.page_supply.PageInput) (ops : O) :
-  Result (Std.U64 × Std.Usize × arch_abi.page_supply.PageInput × O)
-  := do
-  loop
-    (fun (page1, i1, pages1, ops1) => PageSupply.supply_loop1.body
-      SupplyMemOpsInst page1 i1 pages1 ops1)
-    (page, i, pages, ops)
+      PageSupply.supply_loop1 SupplyMemOpsInst i3 i4 pages1 ops1
+    else ok (page, i, pages, ops)
+  else ok (page, i, pages, ops)
+partial_fixpoint
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::supply]:
     Source: 'arch-abi/ring0/lib.rs', lines 155:4-170:5
@@ -1165,7 +1021,7 @@ def PageSupply.supply
     }, pages2, ops1)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::take_page]:
-    Source: 'arch-abi/ring0/lib.rs', lines 171:4-180:5
+    Source: 'arch-abi/ring0/lib.rs', lines 171:4-183:5
     Visibility: public -/
 def PageSupply.take_page
   (self : PageSupply) (input : arch_abi.page_supply.PageInput) :
@@ -1195,13 +1051,13 @@ def PageSupply.take_page
       ok (o1, { core := { self.core with reserve := rc } }, input)
   else
     let (o, input1) ← arch_abi.page_supply.PageInput.take input
-    let o1 ←
-      core.option.Option.map P.Insts.CoreOpsFunctionFnOnceTupleOwnedPageU64 o
-        (arch_abi.raw.page_number)
-    ok (o1, self, input1)
+    match o with
+    | none => ok (none, self, input1)
+    | some p => let i ← arch_abi.raw.page_number p
+                ok (some i, self, input1)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::release_page]:
-    Source: 'arch-abi/ring0/lib.rs', lines 181:4-190:5
+    Source: 'arch-abi/ring0/lib.rs', lines 184:4-193:5
     Visibility: public -/
 def PageSupply.release_page
   {O : Type _} (SupplyMemOpsInst : SupplyMemOps O) (self : PageSupply)
@@ -1227,7 +1083,7 @@ def PageSupply.release_page
   else ok (self, ops)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::retire]:
-    Source: 'arch-abi/ring0/lib.rs', lines 191:4-196:5
+    Source: 'arch-abi/ring0/lib.rs', lines 194:4-199:5
     Visibility: public -/
 def PageSupply.retire
   (self : PageSupply) (page : Std.U64) : Result (Std.U64 × PageSupply) := do
@@ -1236,20 +1092,20 @@ def PageSupply.retire
     { core := { self.core with returned_head := page, returned_count := i } })
 
 /-- [arch_ring0::{impl core::default::Default for arch_ring0::PageSupply}::default]:
-    Source: 'arch-abi/ring0/lib.rs', lines 198:30-198:66
+    Source: 'arch-abi/ring0/lib.rs', lines 201:30-201:66
     Visibility: public -/
 def PageSupply.Insts.CoreDefaultDefault.default : Result PageSupply := do
   PageSupply.new
 
 /-- Trait implementation: [arch_ring0::{impl core::default::Default for arch_ring0::PageSupply}]
-    Source: 'arch-abi/ring0/lib.rs', lines 198:0-198:68 -/
+    Source: 'arch-abi/ring0/lib.rs', lines 201:0-201:68 -/
 @[reducible]
 def PageSupply.Insts.CoreDefaultDefault : core.default.Default PageSupply := {
   default := PageSupply.Insts.CoreDefaultDefault.default
 }
 
 /-- Trait declaration: [arch_ring0::FrameRefs]
-    Source: 'arch-abi/ring0/lib.rs', lines 200:0-204:1
+    Source: 'arch-abi/ring0/lib.rs', lines 203:0-207:1
     Visibility: public -/
 structure FrameRefs (Self : Type _) where
   references : Self → Std.U64 → Result Std.U32
@@ -1257,7 +1113,7 @@ structure FrameRefs (Self : Type _) where
   release_unless_unique : Self → Std.U64 → Result (Bool × Self)
 
 /-- [arch_ring0::{impl arch_ring0::FrameRefs for arch_abi::page_supply::FrameOwnership}::release_unless_unique]:
-    Source: 'arch-abi/ring0/lib.rs', lines 209:14-209:124
+    Source: 'arch-abi/ring0/lib.rs', lines 212:14-212:124
     Visibility: public -/
 def
   arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs.release_unless_unique
@@ -1269,7 +1125,7 @@ def
   ok (b, self)
 
 /-- [arch_ring0::{impl arch_ring0::FrameRefs for arch_abi::page_supply::FrameOwnership}::retain]:
-    Source: 'arch-abi/ring0/lib.rs', lines 208:14-208:94
+    Source: 'arch-abi/ring0/lib.rs', lines 211:14-211:94
     Visibility: public -/
 def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs.retain
   (self : arch_abi.page_supply.FrameOwnership) (frame : Std.U64) :
@@ -1279,7 +1135,7 @@ def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs.retain
   ok (b, self)
 
 /-- [arch_ring0::{impl arch_ring0::FrameRefs for arch_abi::page_supply::FrameOwnership}::references]:
-    Source: 'arch-abi/ring0/lib.rs', lines 207:14-207:97
+    Source: 'arch-abi/ring0/lib.rs', lines 210:14-210:97
     Visibility: public -/
 def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs.references
   (self : arch_abi.page_supply.FrameOwnership) (frame : Std.U64) :
@@ -1288,7 +1144,7 @@ def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs.references
   arch_abi.page_supply.FrameOwnership.references self frame
 
 /-- Trait implementation: [arch_ring0::{impl arch_ring0::FrameRefs for arch_abi::page_supply::FrameOwnership}]
-    Source: 'arch-abi/ring0/lib.rs', lines 206:0-210:1 -/
+    Source: 'arch-abi/ring0/lib.rs', lines 209:0-213:1 -/
 @[reducible]
 def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs : FrameRefs
   arch_abi.page_supply.FrameOwnership := {
@@ -1301,14 +1157,14 @@ def arch_abi.page_supply.FrameOwnership.Insts.Arch_ring0FrameRefs : FrameRefs
 }
 
 /-- [arch_ring0::PageBootstrap]
-    Source: 'arch-abi/ring0/lib.rs', lines 212:0-215:1
+    Source: 'arch-abi/ring0/lib.rs', lines 215:0-218:1
     Visibility: public -/
 structure PageBootstrap where
   ownership : arch_abi.page_supply.FrameOwnership
   pages : Option (Array arch_abi.page_supply.OwnedPage 6#usize)
 
 /-- [arch_ring0::{arch_ring0::PageBootstrap}::new]:
-    Source: 'arch-abi/ring0/lib.rs', lines 217:4-219:5
+    Source: 'arch-abi/ring0/lib.rs', lines 220:4-222:5
     Visibility: public -/
 def PageBootstrap.new
   (ownership : arch_abi.page_supply.FrameOwnership)
@@ -1318,7 +1174,7 @@ def PageBootstrap.new
   ok { ownership, pages := (some pages) }
 
 /-- [arch_ring0::{arch_ring0::PageBootstrap}::take_pages]:
-    Source: 'arch-abi/ring0/lib.rs', lines 220:4-222:5
+    Source: 'arch-abi/ring0/lib.rs', lines 223:4-225:5
     Visibility: public -/
 def PageBootstrap.take_pages
   (self : PageBootstrap) :
@@ -1463,16 +1319,15 @@ def page_entry.Backing.frame
   | page_entry.Backing.Owned frame => ok frame
   | page_entry.Backing.Borrowed frame => ok frame
 
-/-- [arch_ring0::mapping::edit_loop]: loop body 0:
+/-- [arch_ring0::mapping::edit_loop]: loop 0:
     Source: 'arch-abi/ring0/mapping.rs', lines 35:4-104:1 -/
-@[rust_loop_body]
-def mapping.edit_loop_loop.body
-  {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0)
+@[rust_loop]
+def mapping.edit_loop_loop
+  {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
   (start : arch_abi.mapping.UserPage) (count : Std.Usize)
   (operation : arch_abi.mapping.Edit) (zero : arch_abi.mapping.PhysicalFrame)
-  (ops : T0) (completed : Std.Usize) :
-  Result (ControlFlow (T0 × Std.Usize) ((core.result.Result Unit
-    mapping.MappingFailure) × T0))
+  (completed : Std.Usize) :
+  Result ((core.result.Result Unit mapping.MappingFailure) × T0)
   := do
   if completed < count
   then
@@ -1488,7 +1343,8 @@ def mapping.edit_loop_loop.body
         match o with
         | none =>
           let completed1 ← completed + run
-          ok (cont (ops1, completed1))
+          mapping.edit_loop_loop EditMappingsInst ops1 start count operation
+            zero completed1
         | some page_map =>
           let (ops2, b, a, copy, next) ←
             match operation with
@@ -1639,13 +1495,14 @@ def mapping.edit_loop_loop.body
               match result with
               | core.result.Result.Ok _ =>
                 let completed1 ← completed + 1#usize
-                ok (cont (ops5, completed1))
+                mapping.edit_loop_loop EditMappingsInst ops5 start count
+                  operation zero completed1
               | core.result.Result.Err failure =>
                 let i1 ← completed + failure.completed
-                ok (done (core.result.Result.Err
-                  { failure with completed := i1 }, ops5))
+                ok (core.result.Result.Err { failure with completed := i1 },
+                  ops5)
             | core.result.Result.Err error =>
-              ok (done (core.result.Result.Err { completed, error }, ops3))
+              ok (core.result.Result.Err { completed, error }, ops3)
           else
             let next_entry ←
               match next with
@@ -1665,31 +1522,18 @@ def mapping.edit_loop_loop.body
             match result with
             | core.result.Result.Ok _ =>
               let completed1 ← completed + run
-              ok (cont (ops3, completed1))
+              mapping.edit_loop_loop EditMappingsInst ops3 start count
+                operation zero completed1
             | core.result.Result.Err failure =>
               let i1 ← completed + failure.completed
-              ok (done (core.result.Result.Err
-                { failure with completed := i1 }, ops3))
+              ok (core.result.Result.Err { failure with completed := i1 },
+                ops3)
       | core.result.Result.Err error =>
-        ok (done (core.result.Result.Err { completed, error }, ops1))
+        ok (core.result.Result.Err { completed, error }, ops1)
     | core.result.Result.Err error =>
-      ok (done (core.result.Result.Err { completed, error }, ops))
-  else ok (done (core.result.Result.Ok (), ops))
-
-/-- [arch_ring0::mapping::edit_loop]: loop 0:
-    Source: 'arch-abi/ring0/mapping.rs', lines 35:4-104:1 -/
-@[rust_loop]
-def mapping.edit_loop_loop
-  {T0 : Type _} (EditMappingsInst : mapping.EditMappings T0) (ops : T0)
-  (start : arch_abi.mapping.UserPage) (count : Std.Usize)
-  (operation : arch_abi.mapping.Edit) (zero : arch_abi.mapping.PhysicalFrame)
-  (completed : Std.Usize) :
-  Result ((core.result.Result Unit mapping.MappingFailure) × T0)
-  := do
-  loop
-    (fun (ops1, completed1) => mapping.edit_loop_loop.body EditMappingsInst
-      start count operation zero ops1 completed1)
-    (ops, completed)
+      ok (core.result.Result.Err { completed, error }, ops)
+  else ok (core.result.Result.Ok (), ops)
+partial_fixpoint
 
 /-- [arch_ring0::mapping::edit_loop]:
     Source: 'arch-abi/ring0/mapping.rs', lines 27:0-104:1 -/
@@ -2322,17 +2166,18 @@ def page_entry.X86PteFormat.layout
   | page_entry.X86PteFormat.Legacy32 =>
     ok (core.result.Result.Ok (4294963200#u64, false))
   | page_entry.X86PteFormat.Wide physical_address_bits nx =>
-    let ri ← core.ops.range.RangeInclusive.new 32#u8 52#u8
-    let b ←
-      core.ops.range.RangeInclusive.contains core.cmp.PartialOrdU8
-        core.cmp.PartialOrdU8 core.cmp.PartialOrdU8 ri physical_address_bits
-    if b
+    if physical_address_bits >= 32#u8
     then
-      let i ← 1#u64 <<< physical_address_bits
-      let i1 ← i - 1#u64
-      let i2 ← lift (~~~ 4095#u64)
-      let i3 ← lift (i1 &&& i2)
-      ok (core.result.Result.Ok (i3, nx))
+      if physical_address_bits <= 52#u8
+      then
+        let i ← 1#u64 <<< physical_address_bits
+        let i1 ← i - 1#u64
+        let i2 ← lift (~~~ 4095#u64)
+        let i3 ← lift (i1 &&& i2)
+        ok (core.result.Result.Ok (i3, nx))
+      else
+        ok (core.result.Result.Err
+          arch_abi.mapping.EncodingError.InvalidPhysicalWidth)
     else
       ok (core.result.Result.Err
         arch_abi.mapping.EncodingError.InvalidPhysicalWidth)
@@ -2361,21 +2206,18 @@ def page_entry.user_bit
         match format with
         | page_entry.X86PteFormat.Legacy32 => ok false
         | page_entry.X86PteFormat.Wide _ _ => ok true
-      let i2 ← lift (IScalar.hcast .U32 39#i32)
-      massert ((¬ b) || (i2 < 64#u32))
       if b
       then
-        let i3 ← lift (IScalar.hcast .U32 47#i32)
-        massert (i3 < 64#u32)
-        let i4 ← lift (Std.U64.wrapping_shl 1#u64 39#i32)
-        let i5 ← lift (Std.U64.wrapping_shl 1#u64 47#i32)
-        let b1 ←
-          core.ops.range.Range.contains core.cmp.PartialOrdU64
-            core.cmp.PartialOrdU64 core.cmp.PartialOrdU64
-            { start := i4, «end» := i5 } address
-        if b1
-        then let i6 ← page_entry.US
-             ok (core.result.Result.Ok i6)
+        let i2 ← 1#u64 <<< 39#u32
+        if address >= i2
+        then
+          let i3 ← 1#u64 <<< 47#u32
+          if address < i3
+          then let i4 ← page_entry.US
+               ok (core.result.Result.Ok i4)
+          else
+            ok (core.result.Result.Err
+              arch_abi.mapping.EncodingError.InvalidVirtualAddress)
         else
           ok (core.result.Result.Err
             arch_abi.mapping.EncodingError.InvalidVirtualAddress)
@@ -2384,7 +2226,7 @@ def page_entry.user_bit
           arch_abi.mapping.EncodingError.InvalidVirtualAddress)
 
 /-- [arch_ring0::page_entry::flag]:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 157:0-157:81 -/
+    Source: 'arch-abi/ring0/page_entry.rs', lines 156:0-156:81 -/
 def page_entry.flag (enabled : Bool) (bits : Std.U64) : Result Std.U64 := do
   if enabled
   then ok bits
@@ -2600,242 +2442,8 @@ def page_entry.PageEntry.encode
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       Std.U64 (core.convert.FromSame arch_abi.mapping.EncodingError) residual
 
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 0:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop0.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 0:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop0
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop0.body iter1
-      attributes1)
-    (iter, attributes)
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 1:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop1.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 1:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop1
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop1.body iter1
-      attributes1)
-    (iter, attributes)
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 2:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop2.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 2:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop2
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop2.body iter1
-      attributes1)
-    (iter, attributes)
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 3:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop3.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 3:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop3
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop3.body iter1
-      attributes1)
-    (iter, attributes)
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 4:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop4.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 4:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop4
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop4.body iter1
-      attributes1)
-    (iter, attributes)
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop body 5:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop_body]
-def page_entry.PageEntry.decode_loop5.body
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result (ControlFlow ((core.array.iter.IntoIter (Bool ×
-    arch_abi.mapping.Attributes) 4#usize) × arch_abi.mapping.Attributes)
-    arch_abi.mapping.Attributes)
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => ok (done attributes)
-  | some p =>
-    let (enabled, value) := p
-    if enabled
-    then
-      let attributes1 ←
-        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-          attributes value
-      ok (cont (iter1, attributes1))
-    else ok (cont (iter1, attributes))
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]: loop 5:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 145:8-149:9
-    Visibility: public -/
-@[rust_loop]
-def page_entry.PageEntry.decode_loop5
-  (iter : core.array.iter.IntoIter (Bool × arch_abi.mapping.Attributes)
-  4#usize) (attributes : arch_abi.mapping.Attributes) :
-  Result arch_abi.mapping.Attributes
-  := do
-  loop
-    (fun (iter1, attributes1) => page_entry.PageEntry.decode_loop5.body iter1
-      attributes1)
-    (iter, attributes)
-
 /-- [arch_ring0::page_entry::{arch_ring0::page_entry::PageEntry}::decode]:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 128:4-155:5
+    Source: 'arch-abi/ring0/page_entry.rs', lines 128:4-154:5
     Visibility: public -/
 def page_entry.PageEntry.decode
   (raw : Std.U64) (format : page_entry.X86PteFormat) (address : Std.U64) :
@@ -2931,44 +2539,64 @@ def page_entry.PageEntry.decode
                         arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                       let i34 ← page_entry.NX
                       let i35 ← lift (raw &&& i34)
-                      let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                      let i36 ← lift (raw &&& i6)
-                      let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                      let i37 ← lift (raw &&& i8)
-                      let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                      let i38 ← lift (raw &&& i14)
-                      let a3 ← arch_abi.mapping.Attributes.PAT
-                      let iter ←
-                        Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                          (Array.make 4#usize [
-                            (i35 = 0#u64, a), (i36 != 0#u64, a1), (i37 !=
-                            0#u64, a2), (i38 != 0#u64, a3)
-                            ])
                       let attributes1 ←
-                        page_entry.PageEntry.decode_loop0 iter attributes
+                        if i35 = 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes a
+                        else ok attributes
+                      let i36 ← lift (raw &&& i6)
+                      let attributes2 ←
+                        if i36 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes1 a
+                        else ok attributes1
+                      let i37 ← lift (raw &&& i8)
+                      let attributes3 ←
+                        if i37 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes2 a
+                        else ok attributes2
+                      let i38 ← lift (raw &&& i14)
+                      let attributes4 ←
+                        if i38 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.PAT
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes3 a
+                        else ok attributes3
                       if state = i18
                       then
                         ok (core.result.Result.Ok
                           (page_entry.PageEntry.NoAccess
-                          { backing, attributes := attributes1 }))
+                          { backing, attributes := attributes4 }))
                       else
                         let i39 ← lift (state &&& i16)
                         if i39 != 0#u64
                         then
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.CopyOnWrite
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                         else
                           let i40 ← lift (state &&& i2)
                           if i40 != 0#u64
                           then
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.Writable
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                           else
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.ReadOnly
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                     | core.ops.control_flow.ControlFlow.Break residual =>
                       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                         page_entry.PageEntry (core.convert.FromSame
@@ -2989,43 +2617,63 @@ def page_entry.PageEntry.decode
                       arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                     let i32 ← page_entry.NX
                     let i33 ← lift (raw &&& i32)
-                    let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                    let i34 ← lift (raw &&& i6)
-                    let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                    let i35 ← lift (raw &&& i8)
-                    let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                    let i36 ← lift (raw &&& i14)
-                    let a3 ← arch_abi.mapping.Attributes.PAT
-                    let iter ←
-                      Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                        (Array.make 4#usize [
-                          (i33 = 0#u64, a), (i34 != 0#u64, a1), (i35 != 0#u64,
-                          a2), (i36 != 0#u64, a3)
-                          ])
                     let attributes1 ←
-                      page_entry.PageEntry.decode_loop1 iter attributes
+                      if i33 = 0#u64
+                      then
+                        do
+                        let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                          attributes a
+                      else ok attributes
+                    let i34 ← lift (raw &&& i6)
+                    let attributes2 ←
+                      if i34 != 0#u64
+                      then
+                        do
+                        let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+                        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                          attributes1 a
+                      else ok attributes1
+                    let i35 ← lift (raw &&& i8)
+                    let attributes3 ←
+                      if i35 != 0#u64
+                      then
+                        do
+                        let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+                        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                          attributes2 a
+                      else ok attributes2
+                    let i36 ← lift (raw &&& i14)
+                    let attributes4 ←
+                      if i36 != 0#u64
+                      then
+                        do
+                        let a ← arch_abi.mapping.Attributes.PAT
+                        arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                          attributes3 a
+                      else ok attributes3
                     if state = i18
                     then
                       ok (core.result.Result.Ok (page_entry.PageEntry.NoAccess
-                        { backing, attributes := attributes1 }))
+                        { backing, attributes := attributes4 }))
                     else
                       let i37 ← lift (state &&& i16)
                       if i37 != 0#u64
                       then
                         ok (core.result.Result.Ok
                           (page_entry.PageEntry.CopyOnWrite
-                          { backing, attributes := attributes1 }))
+                          { backing, attributes := attributes4 }))
                       else
                         let i38 ← lift (state &&& i2)
                         if i38 != 0#u64
                         then
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.Writable
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                         else
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.ReadOnly
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                   | core.ops.control_flow.ControlFlow.Break residual =>
                     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                       page_entry.PageEntry (core.convert.FromSame
@@ -3065,44 +2713,66 @@ def page_entry.PageEntry.decode
                             arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                           let i36 ← page_entry.NX
                           let i37 ← lift (raw &&& i36)
-                          let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                          let i38 ← lift (raw &&& i6)
-                          let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                          let i39 ← lift (raw &&& i8)
-                          let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                          let i40 ← lift (raw &&& i14)
-                          let a3 ← arch_abi.mapping.Attributes.PAT
-                          let iter ←
-                            Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                              (Array.make 4#usize [
-                                (i37 = 0#u64, a), (i38 != 0#u64, a1), (i39 !=
-                                0#u64, a2), (i40 != 0#u64, a3)
-                                ])
                           let attributes1 ←
-                            page_entry.PageEntry.decode_loop2 iter attributes
+                            if i37 = 0#u64
+                            then
+                              do
+                              let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                                attributes a
+                            else ok attributes
+                          let i38 ← lift (raw &&& i6)
+                          let attributes2 ←
+                            if i38 != 0#u64
+                            then
+                              do
+                              let a ←
+                                arch_abi.mapping.Attributes.WRITE_THROUGH
+                              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                                attributes1 a
+                            else ok attributes1
+                          let i39 ← lift (raw &&& i8)
+                          let attributes3 ←
+                            if i39 != 0#u64
+                            then
+                              do
+                              let a ←
+                                arch_abi.mapping.Attributes.CACHE_DISABLE
+                              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                                attributes2 a
+                            else ok attributes2
+                          let i40 ← lift (raw &&& i14)
+                          let attributes4 ←
+                            if i40 != 0#u64
+                            then
+                              do
+                              let a ← arch_abi.mapping.Attributes.PAT
+                              arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                                attributes3 a
+                            else ok attributes3
                           if state = i18
                           then
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.NoAccess
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                           else
                             let i41 ← lift (state &&& i16)
                             if i41 != 0#u64
                             then
                               ok (core.result.Result.Ok
                                 (page_entry.PageEntry.CopyOnWrite
-                                { backing, attributes := attributes1 }))
+                                { backing, attributes := attributes4 }))
                             else
                               let i42 ← lift (state &&& i2)
                               if i42 != 0#u64
                               then
                                 ok (core.result.Result.Ok
                                   (page_entry.PageEntry.Writable
-                                  { backing, attributes := attributes1 }))
+                                  { backing, attributes := attributes4 }))
                               else
                                 ok (core.result.Result.Ok
                                   (page_entry.PageEntry.ReadOnly
-                                  { backing, attributes := attributes1 }))
+                                  { backing, attributes := attributes4 }))
                         | core.ops.control_flow.ControlFlow.Break residual =>
                           core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                             page_entry.PageEntry (core.convert.FromSame
@@ -3123,44 +2793,64 @@ def page_entry.PageEntry.decode
                           arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                         let i34 ← page_entry.NX
                         let i35 ← lift (raw &&& i34)
-                        let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                        let i36 ← lift (raw &&& i6)
-                        let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                        let i37 ← lift (raw &&& i8)
-                        let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                        let i38 ← lift (raw &&& i14)
-                        let a3 ← arch_abi.mapping.Attributes.PAT
-                        let iter ←
-                          Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                            (Array.make 4#usize [
-                              (i35 = 0#u64, a), (i36 != 0#u64, a1), (i37 !=
-                              0#u64, a2), (i38 != 0#u64, a3)
-                              ])
                         let attributes1 ←
-                          page_entry.PageEntry.decode_loop3 iter attributes
+                          if i35 = 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes a
+                          else ok attributes
+                        let i36 ← lift (raw &&& i6)
+                        let attributes2 ←
+                          if i36 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes1 a
+                          else ok attributes1
+                        let i37 ← lift (raw &&& i8)
+                        let attributes3 ←
+                          if i37 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes2 a
+                          else ok attributes2
+                        let i38 ← lift (raw &&& i14)
+                        let attributes4 ←
+                          if i38 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.PAT
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes3 a
+                          else ok attributes3
                         if state = i18
                         then
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.NoAccess
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                         else
                           let i39 ← lift (state &&& i16)
                           if i39 != 0#u64
                           then
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.CopyOnWrite
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                           else
                             let i40 ← lift (state &&& i2)
                             if i40 != 0#u64
                             then
                               ok (core.result.Result.Ok
                                 (page_entry.PageEntry.Writable
-                                { backing, attributes := attributes1 }))
+                                { backing, attributes := attributes4 }))
                             else
                               ok (core.result.Result.Ok
                                 (page_entry.PageEntry.ReadOnly
-                                { backing, attributes := attributes1 }))
+                                { backing, attributes := attributes4 }))
                       | core.ops.control_flow.ControlFlow.Break residual =>
                         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                           page_entry.PageEntry (core.convert.FromSame
@@ -3190,44 +2880,64 @@ def page_entry.PageEntry.decode
                           arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                         let i35 ← page_entry.NX
                         let i36 ← lift (raw &&& i35)
-                        let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                        let i37 ← lift (raw &&& i6)
-                        let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                        let i38 ← lift (raw &&& i8)
-                        let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                        let i39 ← lift (raw &&& i14)
-                        let a3 ← arch_abi.mapping.Attributes.PAT
-                        let iter ←
-                          Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                            (Array.make 4#usize [
-                              (i36 = 0#u64, a), (i37 != 0#u64, a1), (i38 !=
-                              0#u64, a2), (i39 != 0#u64, a3)
-                              ])
                         let attributes1 ←
-                          page_entry.PageEntry.decode_loop4 iter attributes
+                          if i36 = 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes a
+                          else ok attributes
+                        let i37 ← lift (raw &&& i6)
+                        let attributes2 ←
+                          if i37 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes1 a
+                          else ok attributes1
+                        let i38 ← lift (raw &&& i8)
+                        let attributes3 ←
+                          if i38 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes2 a
+                          else ok attributes2
+                        let i39 ← lift (raw &&& i14)
+                        let attributes4 ←
+                          if i39 != 0#u64
+                          then
+                            do
+                            let a ← arch_abi.mapping.Attributes.PAT
+                            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                              attributes3 a
+                          else ok attributes3
                         if state = i18
                         then
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.NoAccess
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                         else
                           let i40 ← lift (state &&& i16)
                           if i40 != 0#u64
                           then
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.CopyOnWrite
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                           else
                             let i41 ← lift (state &&& i2)
                             if i41 != 0#u64
                             then
                               ok (core.result.Result.Ok
                                 (page_entry.PageEntry.Writable
-                                { backing, attributes := attributes1 }))
+                                { backing, attributes := attributes4 }))
                             else
                               ok (core.result.Result.Ok
                                 (page_entry.PageEntry.ReadOnly
-                                { backing, attributes := attributes1 }))
+                                { backing, attributes := attributes4 }))
                       | core.ops.control_flow.ControlFlow.Break residual =>
                         core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                           page_entry.PageEntry (core.convert.FromSame
@@ -3248,44 +2958,64 @@ def page_entry.PageEntry.decode
                         arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
                       let i33 ← page_entry.NX
                       let i34 ← lift (raw &&& i33)
-                      let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                      let i35 ← lift (raw &&& i6)
-                      let a1 ← arch_abi.mapping.Attributes.WRITE_THROUGH
-                      let i36 ← lift (raw &&& i8)
-                      let a2 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-                      let i37 ← lift (raw &&& i14)
-                      let a3 ← arch_abi.mapping.Attributes.PAT
-                      let iter ←
-                        Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                          (Array.make 4#usize [
-                            (i34 = 0#u64, a), (i35 != 0#u64, a1), (i36 !=
-                            0#u64, a2), (i37 != 0#u64, a3)
-                            ])
                       let attributes1 ←
-                        page_entry.PageEntry.decode_loop5 iter attributes
+                        if i34 = 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.EXECUTABLE
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes a
+                        else ok attributes
+                      let i35 ← lift (raw &&& i6)
+                      let attributes2 ←
+                        if i35 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes1 a
+                        else ok attributes1
+                      let i36 ← lift (raw &&& i8)
+                      let attributes3 ←
+                        if i36 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes2 a
+                        else ok attributes2
+                      let i37 ← lift (raw &&& i14)
+                      let attributes4 ←
+                        if i37 != 0#u64
+                        then
+                          do
+                          let a ← arch_abi.mapping.Attributes.PAT
+                          arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+                            attributes3 a
+                        else ok attributes3
                       if state = i18
                       then
                         ok (core.result.Result.Ok
                           (page_entry.PageEntry.NoAccess
-                          { backing, attributes := attributes1 }))
+                          { backing, attributes := attributes4 }))
                       else
                         let i38 ← lift (state &&& i16)
                         if i38 != 0#u64
                         then
                           ok (core.result.Result.Ok
                             (page_entry.PageEntry.CopyOnWrite
-                            { backing, attributes := attributes1 }))
+                            { backing, attributes := attributes4 }))
                         else
                           let i39 ← lift (state &&& i2)
                           if i39 != 0#u64
                           then
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.Writable
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                           else
                             ok (core.result.Result.Ok
                               (page_entry.PageEntry.ReadOnly
-                              { backing, attributes := attributes1 }))
+                              { backing, attributes := attributes4 }))
                     | core.ops.control_flow.ControlFlow.Break residual =>
                       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
                         page_entry.PageEntry (core.convert.FromSame
