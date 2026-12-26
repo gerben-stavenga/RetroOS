@@ -66,7 +66,8 @@ rustup run "$toolchain" rustc --sysroot "$miri_dir" --crate-type=rlib --crate-na
   --extern "arch_abi=$tmp/libarch_abi.rlib" -L "dependency=$tmp" \
   arch-abi/ring0/lib.rs -o "$tmp/libarch_ring0.rlib"
 
-# 3. arch_x86_core (with arch_abi and arch_ring0 included transparently — zero cross-crate axioms)
+# 3. arch_x86_core (with arch_abi and arch_ring0 included transparently — zero cross-crate axioms,
+#    and -split-files so external Rust core::* primitives are provided in ArchX86Core/*External.lean)
 charon rustc --preset=aeneas \
   --include 'arch_abi' \
   --include 'arch_ring0' \
@@ -80,6 +81,9 @@ charon rustc --preset=aeneas \
   --extern "arch_abi=$tmp/libarch_abi.rlib" \
   --extern "arch_ring0=$tmp/libarch_ring0.rlib" -L "dependency=$tmp" \
   arch-x86/core/src/lib.rs
-aeneas -backend lean -loops-to-rec -filter-trait-methods -dest "$dest" "$tmp/arch_x86_core.llbc"
+mkdir -p "$dest/ArchX86Core"
+aeneas -backend lean -loops-to-rec -filter-trait-methods -split-files \
+  -dest "$dest/ArchX86Core" "$tmp/arch_x86_core.llbc"
+rm -f "$dest/ArchX86Core/TypesExternal_Template.lean" "$dest/ArchX86Core/FunsExternal_Template.lean"
 
-wc -l "$dest"/ArchAbi.lean "$dest"/ArchRing0.lean "$dest"/ArchX86Core.lean
+wc -l "$dest"/ArchAbi.lean "$dest"/ArchRing0.lean "$dest"/ArchX86Core/Types.lean "$dest"/ArchX86Core/Funs.lean
