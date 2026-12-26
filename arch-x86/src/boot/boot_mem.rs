@@ -133,17 +133,6 @@ impl BootMemory {
         }
     }
 
-    /// Preview a sequence including alignment, without consuming any storage.
-    pub fn can_allocate(&self, layouts: &[Layout]) -> bool {
-        let mut next = self.next;
-        for &layout in layouts {
-            let Ok((_, end)) = allocation(next, boot_limit(), layout) else {
-                return false;
-            };
-            next = end;
-        }
-        true
-    }
     /// Close early reservations. Remaining pool space can now
     /// supply DMA buffers and other permanent, contiguous low-memory storage.
     pub fn finish(self) {

@@ -68,14 +68,16 @@ pub(crate) fn resolve_high_pf_core<H: Hardware>(
     if e3.0 == 0 { return None; }
     let mut table = high_table_core(ctx, &mut e3).expect("user access has no supplied table page");
     live_paging::set_pml4_entry(&mut ctx.hw, i3, e3);
+    let mut found = true;
     for shift in [30u32, 21] {
         let idx = ((address >> shift) & 511) as usize;
         let mut entry = high_read_table(&mut ctx.hw, table, idx);
-        if entry.0 == 0 { return None; }
+        if entry.0 == 0 { found = false; break; }
         let next = high_table_core(ctx, &mut entry).expect("user access has no supplied table page");
         high_write_table(&mut ctx.hw, table, idx, entry);
         table = next;
     }
+    if !found { return None; }
     let i0 = ((address >> 12) & 511) as usize;
     let mut e0 = high_read_table(&mut ctx.hw, table, i0);
     if e0.0 == 0 { return None; }

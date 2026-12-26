@@ -36,8 +36,6 @@ pub mod cr0 {
     pub const ET: u32 = 1 << 4;  // Extension Type
     pub const NE: u32 = 1 << 5;  // Numeric Error
     pub const WP: u32 = 1 << 16; // Write Protect
-    pub const AM: u32 = 1 << 18; // Alignment Mask
-    pub const NW: u32 = 1 << 29; // Not Write-through
     pub const CD: u32 = 1 << 30; // Cache Disable
     pub const PG: u32 = 1 << 31; // Paging
 }

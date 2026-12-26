@@ -160,9 +160,9 @@ pub(crate) fn replace_mappings<H: Hardware<Slot = E>, E: Entry>(
     let _paging = ctx.hw.lock();
     arch_ring0::assert_user_range(base_page, incoming.len());
     let mut result = Ok(());
-    for (completed, &entry) in incoming.iter().enumerate() {
+    for completed in 0..incoming.len() {
         let page = base_page.offset(completed).unwrap();
-        if let Err(error) = replace_user_page(ctx, page, entry) {
+        if let Err(error) = replace_user_page(ctx, page, incoming[completed]) {
             result = Err(MappingFailure { completed, error });
             break;
         }

@@ -142,22 +142,6 @@ pub trait Entry: Copy + Default {
         if user { raw |= flags::USER; }
         Self::from_raw(raw)
     }
-    #[inline]
-    fn from_ne_bytes(bytes: &[u8]) -> Self {
-        if Self::is_pae() {
-            Self::from_raw(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
-        } else {
-            Self::from_raw(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64)
-        }
-    }
-    #[inline]
-    fn write_ne_bytes(self, bytes: &mut [u8]) {
-        if Self::is_pae() {
-            bytes[..8].copy_from_slice(&self.raw().to_le_bytes());
-        } else {
-            bytes[..4].copy_from_slice(&(self.raw() as u32).to_le_bytes());
-        }
-    }
 }
 
 impl Entry for Entry32 {
@@ -1019,13 +1003,15 @@ pub(crate) fn map_supervisor<E: Entry, H: Hardware<Slot = E>>(
         return Some(consumed);
     }
     let nx_bit = if !unmap && nx && E::is_pae() && ctx.state.paging.nx_enabled { flags::NO_EXECUTE } else { 0 };
+    let mut ok = true;
     for i in 0..count {
         let vp = vpage + i;
-        ensure_pt(ctx, vp, &mut consumed)?;
+        if ensure_pt(ctx, vp, &mut consumed).is_none() { ok = false; break; }
         let raw = build_kernel_entry::<E>(ppage + i as u64, mode).raw() | nx_bit;
-        let lw = kernel_leaf::<E>(vp, raw)?;
+        let Some(lw) = kernel_leaf::<E>(vp, raw) else { ok = false; break; };
         replace_kernel(ctx, lw);
     }
+    if !ok { return None; }
     flush_tlb_for(ctx);
     Some(consumed)
 }
