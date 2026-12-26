@@ -523,14 +523,32 @@ theorem build_idt64_entry_lo_core_safe
     change vector_base_32.bv + i1.bv = vector_base_32.bv + BitVec.ofNat 32 ((vec.val % 256) * 8)
     rw [hi1_eq]
 
-/-- Concrete x86 EFLAGS constants from `arch-abi/src/lib.rs`. -/
+/-- Concrete x86 EFLAGS constants from `arch-abi/src/lib.rs` (transparently extracted
+    into `ArchX86Core.lean` and proved in `eflagsDefs_holds`). -/
 structure EflagsDefs : Prop where
   if_flag    : arch_x86_core.arch_abi.eflags.IF_FLAG    = ok 0x0000_0200#u32
-  iopl_shift : arch_x86_core.arch_abi.eflags.IOPL_SHIFT = ok 12#u32
+  iopl_shift : arch_x86_core.arch_abi.eflags.IOPL_SHIFT = 12#u32
   iopl_mask  : arch_x86_core.arch_abi.eflags.IOPL_MASK  = ok 0x0000_3000#u32
   vm_flag    : arch_x86_core.arch_abi.eflags.VM_FLAG    = ok 0x0002_0000#u32
   vif_flag   : arch_x86_core.arch_abi.eflags.VIF_FLAG   = ok 0x0008_0000#u32
   vip_flag   : arch_x86_core.arch_abi.eflags.VIP_FLAG   = ok 0x0010_0000#u32
+
+private theorem eq_ok_of_spec_ef {α : Type _} {m : Result α} {v : α}
+    (h : m ⦃ x => x = v ⦄) : m = ok v := by
+  cases m with
+  | ret a => simp [WP.spec_ok] at h; rw [h]
+  | vis _ _ => simp [WP.spec_vis] at h
+  | div => simp [WP.spec_div] at h
+
+theorem eflagsDefs_holds : EflagsDefs where
+  if_flag    := eq_ok_of_spec_ef <| by unfold arch_x86_core.arch_abi.eflags.IF_FLAG; step*
+  iopl_shift := by unfold arch_x86_core.arch_abi.eflags.IOPL_SHIFT; rfl
+  iopl_mask  := eq_ok_of_spec_ef <| by
+    unfold arch_x86_core.arch_abi.eflags.IOPL_MASK arch_x86_core.arch_abi.eflags.IOPL_SHIFT
+    step*
+  vm_flag    := eq_ok_of_spec_ef <| by unfold arch_x86_core.arch_abi.eflags.VM_FLAG; step*
+  vif_flag   := eq_ok_of_spec_ef <| by unfold arch_x86_core.arch_abi.eflags.VIF_FLAG; step*
+  vip_flag   := eq_ok_of_spec_ef <| by unfold arch_x86_core.arch_abi.eflags.VIP_FLAG; step*
 
 /-- **Real Rust `sanitize_ring3_rflags_core` always pins `IOPL = 1 (< 3)` and `IF = 1`.** -/
 theorem sanitize_ring3_rflags_core_spec (hef : EflagsDefs) (rflags : Std.U64) (hardware_vif : Bool) :

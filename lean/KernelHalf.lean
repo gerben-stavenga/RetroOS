@@ -38,16 +38,38 @@ open Aeneas Aeneas.Std Result arch_x86_core arch_x86_core.paging
 
 namespace X86.KernelHalf
 
-/-- Concrete `arch_abi` address-layout constants from `arch-abi/src/lib.rs`. -/
+/-- Concrete `arch_abi` address-layout constants from `arch-abi/src/lib.rs` (all now
+    transparently extracted into `ArchX86Core.lean` and proved in `archAbiLayout_holds`). -/
 structure ArchAbiLayout : Prop where
-  page_size          : arch_abi.PAGE_SIZE          = ok 0x1000#usize
-  low_mem_base       : arch_abi.LOW_MEM_BASE       = ok 0xC0A0_0000#usize
+  page_size          : arch_abi.PAGE_SIZE          = 0x1000#usize
+  low_mem_base       : arch_abi.LOW_MEM_BASE       = 0xC0A0_0000#usize
   device_window_base : arch_abi.DEVICE_WINDOW_BASE = ok 0xF7FF_0000#usize
   device_window_end  : arch_abi.DEVICE_WINDOW_END  = ok 0xFBFF_0000#usize
-  fb_window_base     : arch_abi.FB_WINDOW_BASE     = ok 0xFC00_0000#usize
-  fb_window_end      : arch_abi.FB_WINDOW_END      = ok 0xFFE0_0000#usize
-  usb_window_base    : arch_abi.USB_WINDOW_BASE    = ok 0xFFF1_0000#usize
-  usb_window_end     : arch_abi.USB_WINDOW_END     = ok 0xFFFF_0000#usize
+  fb_window_base     : arch_abi.FB_WINDOW_BASE     = 0xFC00_0000#usize
+  fb_window_end      : arch_abi.FB_WINDOW_END      = 0xFFE0_0000#usize
+  usb_window_base    : arch_abi.USB_WINDOW_BASE    = 0xFFF1_0000#usize
+  usb_window_end     : arch_abi.USB_WINDOW_END     = 0xFFFF_0000#usize
+
+private theorem eq_ok_of_spec {α : Type _} {m : Result α} {v : α}
+    (h : m ⦃ x => x = v ⦄) : m = ok v := by
+  cases m with
+  | ret a => simp [WP.spec_ok] at h; rw [h]
+  | vis _ _ => simp [WP.spec_vis] at h
+  | div => simp [WP.spec_div] at h
+
+theorem archAbiLayout_holds : ArchAbiLayout where
+  page_size          := by unfold arch_abi.PAGE_SIZE; rfl
+  low_mem_base       := by unfold arch_abi.LOW_MEM_BASE; rfl
+  device_window_base := eq_ok_of_spec <| by
+    unfold arch_abi.DEVICE_WINDOW_BASE arch_abi.DEVICE_WINDOW_END arch_abi.FB_WINDOW_BASE
+    step*
+  device_window_end  := eq_ok_of_spec <| by
+    unfold arch_abi.DEVICE_WINDOW_END arch_abi.FB_WINDOW_BASE
+    step*
+  fb_window_base     := by unfold arch_abi.FB_WINDOW_BASE; rfl
+  fb_window_end      := by unfold arch_abi.FB_WINDOW_END; rfl
+  usb_window_base    := by unfold arch_abi.USB_WINDOW_BASE; rfl
+  usb_window_end     := by unfold arch_abi.USB_WINDOW_END; rfl
 
 -- ============================================================================
 -- 1. The user tree is the parent-closed set of indices at or below `R`
@@ -84,7 +106,7 @@ theorem user_tree_closed_e64 (i : Std.Usize) (h : i.val ≤ 0xC0603) :
 theorem is_kernel_leaf_spec (hl : ArchAbiLayout) (vpage : Std.Usize) :
     is_kernel_leaf vpage ⦃ b => b = (0xC0A00 ≤ vpage.val ∧ vpage.val < 0x100000) ⦄ := by
   unfold is_kernel_leaf KERNEL_LEAF_FIRST NUM_ENTRIES
-  simp only [hl.low_mem_base, hl.page_size, Std.bind_ok]
+  simp only [hl.low_mem_base, hl.page_size]
   step*
 
 /-- A leaf write is the requested kernel page, and the entry is `raw` with

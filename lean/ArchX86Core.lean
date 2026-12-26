@@ -58,6 +58,24 @@ axiom core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
 @[rust_fun "core::cmp::impls::{core::cmp::PartialEq<bool, bool>}::ne"]
 axiom Bool.Insts.CoreCmpPartialEqBool.ne : Bool → Bool → Result Bool
 
+/-- [core::fmt::num::{impl core::fmt::LowerHex for u32}::fmt]:
+    Source: '/rustc/library/core/src/fmt/num.rs', lines 14:12-14:68; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/num.rs', lines 75:0-75:28
+    Name pattern: [core::fmt::num::{core::fmt::LowerHex<u32>}::fmt]
+    Visibility: public -/
+@[rust_fun "core::fmt::num::{core::fmt::LowerHex<u32>}::fmt"]
+axiom U32.Insts.CoreFmtLowerHex.fmt
+  :
+  Std.U32 → core.fmt.Formatter → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- Trait implementation: [core::fmt::num::{impl core::fmt::LowerHex for u32}]
+    Source: '/rustc/library/core/src/fmt/num.rs', lines 12:8-12:38; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/num.rs', lines 75:0-75:28
+    Name pattern: [core::fmt::LowerHex<u32>] -/
+@[reducible, rust_trait_impl "core::fmt::LowerHex<u32>"]
+def U32.Insts.CoreFmtLowerHex : core.fmt.LowerHex Std.U32 := {
+  fmt := U32.Insts.CoreFmtLowerHex.fmt
+}
+
 /-- [core::fmt::num::{impl core::fmt::LowerHex for u64}::fmt]:
     Source: '/rustc/library/core/src/fmt/num.rs', lines 14:12-14:68; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/num.rs', lines 76:0-76:28
     Name pattern: [core::fmt::num::{core::fmt::LowerHex<u64>}::fmt]
@@ -91,6 +109,21 @@ axiom core.mem.size_of (T : Type _) : Result Std.Usize
 axiom core.mem.take
   {T : Type _} (defaultDefaultInst : core.default.Default T) :
   T → Result (T × T)
+
+/-- [core::num::niche_types::NonZeroU64Inner]
+    Source: '/rustc/library/core/src/num/niche_types.rs', lines 21:8-21:55; this code is generated from a macro invocation at: '/rustc/library/core/src/num/niche_types.rs', lines 117:0-142:1
+    Name pattern: [core::num::niche_types::NonZeroU64Inner]
+    Visibility: public -/
+@[rust_type "core::num::niche_types::NonZeroU64Inner"]
+axiom core.num.niche_types.NonZeroU64Inner : Type
+
+/-- [core::num::nonzero::NonZero]
+    Source: '/rustc/library/core/src/num/nonzero.rs', lines 112:0-112:40
+    Name pattern: [core::num::nonzero::NonZero]
+    Visibility: public -/
+@[rust_type "core::num::nonzero::NonZero"]
+axiom core.num.nonzero.NonZero (T : Type _) (Clause0_NonZeroInner : Type _) :
+  Type
 
 /-- [core::ops::function::impls::{impl core::ops::function::FnOnce<A, Clause0_Clause0_Clause0_Output> for &'_0 F}::call_once]:
     Source: '/rustc/library/core/src/ops/function.rs', lines 286:8-286:67
@@ -216,114 +249,140 @@ axiom
   core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
   (T : Type _) : Option Never → Result (Option T)
 
+/-- [arch_abi::IO_POLICY_PORTS]
+    Source: 'arch-abi/src/lib.rs', lines 18:0-18:28
+    Name pattern: [arch_abi::IO_POLICY_PORTS] -/
+@[global_simps, irreducible, rust_const "arch_abi::IO_POLICY_PORTS"]
+def arch_abi.IO_POLICY_PORTS : Std.Usize := 992#usize
+
+/-- [arch_abi::IO_POLICY_BYTES_INNER]
+    Source: 'arch-abi/src/lib.rs', lines 19:0-19:34
+    Name pattern: [arch_abi::IO_POLICY_BYTES_INNER] -/
+@[global_simps, irreducible, rust_const "arch_abi::IO_POLICY_BYTES_INNER"]
+def arch_abi.IO_POLICY_BYTES_INNER : Result Std.Usize :=
+  arch_abi.IO_POLICY_PORTS / 8#usize
+
 /-- [arch_abi::IoPolicy]
     Source: 'arch-abi/src/lib.rs', lines 24:0-24:19
     Name pattern: [arch_abi::IoPolicy]
     Visibility: public -/
 @[rust_type "arch_abi::IoPolicy"]
-axiom arch_abi.IoPolicy : Type
+structure arch_abi.IoPolicy where
+  denied : Array Std.U8 124#usize
+
+/-- [arch_abi::{arch_abi::IoPolicy}::denied_bytes]:
+    Source: 'arch-abi/src/lib.rs', lines 40:4-40:69
+    Name pattern: [arch_abi::{arch_abi::IoPolicy}::denied_bytes] -/
+@[rust_fun "arch_abi::{arch_abi::IoPolicy}::denied_bytes"]
+def arch_abi.IoPolicy.denied_bytes
+  (self : arch_abi.IoPolicy) : Result (Array Std.U8 124#usize) := do
+  ok self.denied
 
 /-- [arch_abi::USER_CS]
     Source: 'arch-abi/src/lib.rs', lines 59:0-59:22
     Name pattern: [arch_abi::USER_CS]
     Visibility: public -/
-@[rust_const "arch_abi::USER_CS"] axiom arch_abi.USER_CS : Result Std.U16
+@[global_simps, irreducible, rust_const "arch_abi::USER_CS"]
+def arch_abi.USER_CS : Std.U16 := 32#u16 ||| 3#u16
 
 /-- [arch_abi::USER_DS]
     Source: 'arch-abi/src/lib.rs', lines 60:0-60:22
     Name pattern: [arch_abi::USER_DS]
     Visibility: public -/
-@[rust_const "arch_abi::USER_DS"] axiom arch_abi.USER_DS : Result Std.U16
+@[global_simps, irreducible, rust_const "arch_abi::USER_DS"]
+def arch_abi.USER_DS : Std.U16 := 40#u16 ||| 3#u16
 
 /-- [arch_abi::USER_CS64]
     Source: 'arch-abi/src/lib.rs', lines 61:0-61:24
     Name pattern: [arch_abi::USER_CS64]
     Visibility: public -/
-@[rust_const "arch_abi::USER_CS64"] axiom arch_abi.USER_CS64 : Result Std.U16
+@[global_simps, irreducible, rust_const "arch_abi::USER_CS64"]
+def arch_abi.USER_CS64 : Std.U16 := 48#u16 ||| 3#u16
 
 /-- [arch_abi::eflags::FIXED_ONE]
     Source: 'arch-abi/src/lib.rs', lines 72:4-72:28
     Name pattern: [arch_abi::eflags::FIXED_ONE]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::FIXED_ONE"]
-axiom arch_abi.eflags.FIXED_ONE : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::FIXED_ONE"]
+def arch_abi.eflags.FIXED_ONE : Result Std.U32 := 1#u32 <<< 1#i32
 
 /-- [arch_abi::eflags::TF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 77:4-77:26
     Name pattern: [arch_abi::eflags::TF_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::TF_FLAG"]
-axiom arch_abi.eflags.TF_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::TF_FLAG"]
+def arch_abi.eflags.TF_FLAG : Result Std.U32 := 1#u32 <<< 8#i32
 
 /-- [arch_abi::eflags::IF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 78:4-78:26
     Name pattern: [arch_abi::eflags::IF_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::IF_FLAG"]
-axiom arch_abi.eflags.IF_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::IF_FLAG"]
+def arch_abi.eflags.IF_FLAG : Result Std.U32 := 1#u32 <<< 9#i32
 
 /-- [arch_abi::eflags::DF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 79:4-79:26
     Name pattern: [arch_abi::eflags::DF_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::DF_FLAG"]
-axiom arch_abi.eflags.DF_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::DF_FLAG"]
+def arch_abi.eflags.DF_FLAG : Result Std.U32 := 1#u32 <<< 10#i32
 
 /-- [arch_abi::eflags::IOPL_SHIFT]
     Source: 'arch-abi/src/lib.rs', lines 81:4-81:29
     Name pattern: [arch_abi::eflags::IOPL_SHIFT]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::IOPL_SHIFT"]
-axiom arch_abi.eflags.IOPL_SHIFT : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::IOPL_SHIFT"]
+def arch_abi.eflags.IOPL_SHIFT : Std.U32 := 12#u32
 
 /-- [arch_abi::eflags::IOPL_MASK]
     Source: 'arch-abi/src/lib.rs', lines 82:4-82:28
     Name pattern: [arch_abi::eflags::IOPL_MASK]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::IOPL_MASK"]
-axiom arch_abi.eflags.IOPL_MASK : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::IOPL_MASK"]
+def arch_abi.eflags.IOPL_MASK : Result Std.U32 :=
+  3#u32 <<< arch_abi.eflags.IOPL_SHIFT
 
 /-- [arch_abi::eflags::NT_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 83:4-83:26
     Name pattern: [arch_abi::eflags::NT_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::NT_FLAG"]
-axiom arch_abi.eflags.NT_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::NT_FLAG"]
+def arch_abi.eflags.NT_FLAG : Result Std.U32 := 1#u32 <<< 14#i32
 
 /-- [arch_abi::eflags::RF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 84:4-84:26
     Name pattern: [arch_abi::eflags::RF_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::RF_FLAG"]
-axiom arch_abi.eflags.RF_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::RF_FLAG"]
+def arch_abi.eflags.RF_FLAG : Result Std.U32 := 1#u32 <<< 16#i32
 
 /-- [arch_abi::eflags::VM_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 85:4-85:26
     Name pattern: [arch_abi::eflags::VM_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::VM_FLAG"]
-axiom arch_abi.eflags.VM_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::VM_FLAG"]
+def arch_abi.eflags.VM_FLAG : Result Std.U32 := 1#u32 <<< 17#i32
 
 /-- [arch_abi::eflags::AC_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 86:4-86:26
     Name pattern: [arch_abi::eflags::AC_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::AC_FLAG"]
-axiom arch_abi.eflags.AC_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::AC_FLAG"]
+def arch_abi.eflags.AC_FLAG : Result Std.U32 := 1#u32 <<< 18#i32
 
 /-- [arch_abi::eflags::VIF_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 87:4-87:27
     Name pattern: [arch_abi::eflags::VIF_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::VIF_FLAG"]
-axiom arch_abi.eflags.VIF_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::VIF_FLAG"]
+def arch_abi.eflags.VIF_FLAG : Result Std.U32 := 1#u32 <<< 19#i32
 
 /-- [arch_abi::eflags::VIP_FLAG]
     Source: 'arch-abi/src/lib.rs', lines 88:4-88:27
     Name pattern: [arch_abi::eflags::VIP_FLAG]
     Visibility: public -/
-@[rust_const "arch_abi::eflags::VIP_FLAG"]
-axiom arch_abi.eflags.VIP_FLAG : Result Std.U32
+@[global_simps, irreducible, rust_const "arch_abi::eflags::VIP_FLAG"]
+def arch_abi.eflags.VIP_FLAG : Result Std.U32 := 1#u32 <<< 20#i32
 
 /-- [arch_abi::KernelMapMode]
     Source: 'arch-abi/src/lib.rs', lines 110:0-110:22
@@ -341,63 +400,76 @@ inductive arch_abi.KernelMapMode where
     Name pattern: [arch_abi::{arch_abi::KernelMapMode}::from_u32]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::KernelMapMode}::from_u32"]
-axiom arch_abi.KernelMapMode.from_u32
-  : Std.U32 → Result (Option arch_abi.KernelMapMode)
+def arch_abi.KernelMapMode.from_u32
+  (v : Std.U32) : Result (Option arch_abi.KernelMapMode) := do
+  match v with
+  | 0#uscalar => ok (some arch_abi.KernelMapMode.Cacheable)
+  | 1#uscalar => ok (some arch_abi.KernelMapMode.Uncached)
+  | 2#uscalar => ok (some arch_abi.KernelMapMode.WriteCombine)
+  | 3#uscalar => ok (some arch_abi.KernelMapMode.Unmap)
+  | _ => ok none
 
 /-- [arch_abi::PAGE_SIZE]
     Source: 'arch-abi/src/lib.rs', lines 147:0-147:26
     Name pattern: [arch_abi::PAGE_SIZE]
     Visibility: public -/
-@[rust_const "arch_abi::PAGE_SIZE"] axiom arch_abi.PAGE_SIZE : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::PAGE_SIZE"]
+def arch_abi.PAGE_SIZE : Std.Usize := 4096#usize
 
 /-- [arch_abi::FB_WINDOW_BASE]
     Source: 'arch-abi/src/lib.rs', lines 150:0-150:31
     Name pattern: [arch_abi::FB_WINDOW_BASE]
     Visibility: public -/
-@[rust_const "arch_abi::FB_WINDOW_BASE"]
-axiom arch_abi.FB_WINDOW_BASE : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::FB_WINDOW_BASE"]
+def arch_abi.FB_WINDOW_BASE : Std.Usize := 4227858432#usize
 
 /-- [arch_abi::FB_WINDOW_END]
     Source: 'arch-abi/src/lib.rs', lines 151:0-151:30
     Name pattern: [arch_abi::FB_WINDOW_END]
     Visibility: public -/
-@[rust_const "arch_abi::FB_WINDOW_END"]
-axiom arch_abi.FB_WINDOW_END : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::FB_WINDOW_END"]
+def arch_abi.FB_WINDOW_END : Std.Usize := 4292870144#usize
 
 /-- [arch_abi::DEVICE_WINDOW_END]
     Source: 'arch-abi/src/lib.rs', lines 155:0-155:34
     Name pattern: [arch_abi::DEVICE_WINDOW_END]
     Visibility: public -/
-@[rust_const "arch_abi::DEVICE_WINDOW_END"]
-axiom arch_abi.DEVICE_WINDOW_END : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::DEVICE_WINDOW_END"]
+def arch_abi.DEVICE_WINDOW_END : Result Std.Usize := do
+  let i ← 64#usize * 1024#usize
+  arch_abi.FB_WINDOW_BASE - i
 
 /-- [arch_abi::DEVICE_WINDOW_BASE]
     Source: 'arch-abi/src/lib.rs', lines 159:0-159:35
     Name pattern: [arch_abi::DEVICE_WINDOW_BASE]
     Visibility: public -/
-@[rust_const "arch_abi::DEVICE_WINDOW_BASE"]
-axiom arch_abi.DEVICE_WINDOW_BASE : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::DEVICE_WINDOW_BASE"]
+def arch_abi.DEVICE_WINDOW_BASE : Result Std.Usize := do
+  let i ← 64#usize * 1024#usize
+  let i1 ← i * 1024#usize
+  let i2 ← arch_abi.DEVICE_WINDOW_END
+  i2 - i1
 
 /-- [arch_abi::USB_WINDOW_BASE]
     Source: 'arch-abi/src/lib.rs', lines 164:0-164:32
     Name pattern: [arch_abi::USB_WINDOW_BASE]
     Visibility: public -/
-@[rust_const "arch_abi::USB_WINDOW_BASE"]
-axiom arch_abi.USB_WINDOW_BASE : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::USB_WINDOW_BASE"]
+def arch_abi.USB_WINDOW_BASE : Std.Usize := 4293984256#usize
 
 /-- [arch_abi::USB_WINDOW_END]
     Source: 'arch-abi/src/lib.rs', lines 165:0-165:31
     Name pattern: [arch_abi::USB_WINDOW_END]
     Visibility: public -/
-@[rust_const "arch_abi::USB_WINDOW_END"]
-axiom arch_abi.USB_WINDOW_END : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::USB_WINDOW_END"]
+def arch_abi.USB_WINDOW_END : Std.Usize := 4294901760#usize
 
 /-- [arch_abi::LOW_MEM_BASE]
     Source: 'arch-abi/src/lib.rs', lines 169:0-169:29
     Name pattern: [arch_abi::LOW_MEM_BASE]
     Visibility: public -/
-@[rust_const "arch_abi::LOW_MEM_BASE"]
-axiom arch_abi.LOW_MEM_BASE : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::LOW_MEM_BASE"]
+def arch_abi.LOW_MEM_BASE : Std.Usize := 3231711232#usize
 
 /-- [arch_abi::Frame64]
     Source: 'arch-abi/src/lib.rs', lines 209:0-209:18
@@ -427,8 +499,11 @@ inductive arch_abi.UserMode where
     Visibility: public -/
 @[rust_fun
   "arch_abi::{core::cmp::PartialEq<arch_abi::UserMode, arch_abi::UserMode>}::eq"]
-axiom arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-  : arch_abi.UserMode → arch_abi.UserMode → Result Bool
+def arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+  (self : arch_abi.UserMode) (other : arch_abi.UserMode) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
 
 /-- [arch_abi::Regs]
     Source: 'arch-abi/src/lib.rs', lines 237:0-237:15
@@ -465,8 +540,9 @@ structure arch_abi.Regs where
     Name pattern: [arch_abi::{core::clone::Clone<arch_abi::Regs>}::clone]
     Visibility: public -/
 @[rust_fun "arch_abi::{core::clone::Clone<arch_abi::Regs>}::clone"]
-axiom arch_abi.Regs.Insts.CoreCloneClone.clone
-  : arch_abi.Regs → Result arch_abi.Regs
+def arch_abi.Regs.Insts.CoreCloneClone.clone
+  (self : arch_abi.Regs) : Result arch_abi.Regs := do
+  ok self
 
 /-- Trait implementation: [arch_abi::{impl core::clone::Clone for arch_abi::Regs}]
     Source: 'arch-abi/src/lib.rs', lines 236:9-236:14
@@ -489,21 +565,61 @@ def arch_abi.Regs.Insts.CoreMarkerCopy : core.marker.Copy arch_abi.Regs := {
     Name pattern: [arch_abi::{arch_abi::Regs}::empty]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::Regs}::empty"]
-axiom arch_abi.Regs.empty : Result arch_abi.Regs
+def arch_abi.Regs.empty : Result arch_abi.Regs := do
+  ok
+    {
+      gs := 0#u64,
+      fs := 0#u64,
+      es := 0#u64,
+      ds := 0#u64,
+      r15 := 0#u64,
+      r14 := 0#u64,
+      r13 := 0#u64,
+      r12 := 0#u64,
+      r11 := 0#u64,
+      r10 := 0#u64,
+      r9 := 0#u64,
+      r8 := 0#u64,
+      rdi := 0#u64,
+      rsi := 0#u64,
+      rbp := 0#u64,
+      cr2 := 0#u64,
+      rbx := 0#u64,
+      rdx := 0#u64,
+      rcx := 0#u64,
+      rax := 0#u64,
+      int_num := 0#u64,
+      err_code := 0#u64,
+      frame :=
+        { rip := 0#u64, cs := 0#u64, rflags := 0#u64, rsp := 0#u64, ss := 0#u64
+        }
+    }
 
 /-- [arch_abi::{arch_abi::Regs}::mode]:
     Source: 'arch-abi/src/lib.rs', lines 358:4-358:34
     Name pattern: [arch_abi::{arch_abi::Regs}::mode]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::Regs}::mode"]
-axiom arch_abi.Regs.mode : arch_abi.Regs → Result arch_abi.UserMode
+def arch_abi.Regs.mode (self : arch_abi.Regs) : Result arch_abi.UserMode := do
+  let i ← arch_abi.eflags.VM_FLAG
+  let i1 ← lift (core.convert.num.FromU64U32.from i)
+  let i2 ← lift (self.frame.rflags &&& i1)
+  if i2 != 0#u64
+  then ok arch_abi.UserMode.VM86
+  else
+    let i3 ← lift (UScalar.cast .U64 arch_abi.USER_CS64)
+    if self.frame.cs = i3
+    then ok arch_abi.UserMode.Mode64
+    else ok arch_abi.UserMode.Mode32
 
 /-- [arch_abi::{arch_abi::Regs}::is_vm86]:
     Source: 'arch-abi/src/lib.rs', lines 369:4-369:33
     Name pattern: [arch_abi::{arch_abi::Regs}::is_vm86]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::Regs}::is_vm86"]
-axiom arch_abi.Regs.is_vm86 : arch_abi.Regs → Result Bool
+def arch_abi.Regs.is_vm86 (self : arch_abi.Regs) : Result Bool := do
+  let um ← arch_abi.Regs.mode self
+  arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um arch_abi.UserMode.VM86
 
 /-- [arch_abi::KernelEvent]
     Source: 'arch-abi/src/lib.rs', lines 573:0-573:20
@@ -515,13 +631,42 @@ inductive arch_abi.KernelEvent where
 | Syscall : arch_abi.KernelEvent
 | Exception : Std.U8 → arch_abi.KernelEvent
 
+/-- [arch_abi::{arch_abi::KernelEvent}::IRQ]
+    Source: 'arch-abi/src/lib.rs', lines 580:4-580:24
+    Name pattern: [arch_abi::{arch_abi::KernelEvent}::IRQ] -/
+@[global_simps, irreducible, rust_const
+  "arch_abi::{arch_abi::KernelEvent}::IRQ"]
+def arch_abi.KernelEvent.IRQ : Std.U32 := 1#u32
+
+/-- [arch_abi::{arch_abi::KernelEvent}::SYSCALL]
+    Source: 'arch-abi/src/lib.rs', lines 581:4-581:24
+    Name pattern: [arch_abi::{arch_abi::KernelEvent}::SYSCALL] -/
+@[global_simps, irreducible, rust_const
+  "arch_abi::{arch_abi::KernelEvent}::SYSCALL"]
+def arch_abi.KernelEvent.SYSCALL : Std.U32 := 2#u32
+
+/-- [arch_abi::{arch_abi::KernelEvent}::EXCEPTION]
+    Source: 'arch-abi/src/lib.rs', lines 582:4-582:24
+    Name pattern: [arch_abi::{arch_abi::KernelEvent}::EXCEPTION] -/
+@[global_simps, irreducible, rust_const
+  "arch_abi::{arch_abi::KernelEvent}::EXCEPTION"]
+def arch_abi.KernelEvent.EXCEPTION : Std.U32 := 3#u32
+
 /-- [arch_abi::{arch_abi::KernelEvent}::encode]:
     Source: 'arch-abi/src/lib.rs', lines 585:4-585:37
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::encode]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::KernelEvent}::encode"]
-axiom arch_abi.KernelEvent.encode
-  : arch_abi.KernelEvent → Result (Std.U32 × Std.U64)
+def arch_abi.KernelEvent.encode
+  (self : arch_abi.KernelEvent) : Result (Std.U32 × Std.U64) := do
+  match self with
+  | arch_abi.KernelEvent.Irq => ok (arch_abi.KernelEvent.IRQ, 0#u64)
+  | arch_abi.KernelEvent.Syscall => ok (arch_abi.KernelEvent.SYSCALL, 0#u64)
+  | arch_abi.KernelEvent.Exception v =>
+    let i ← lift (UScalar.cast .U32 v)
+    let i1 ← i <<< 8#i32
+    let i2 ← lift (arch_abi.KernelEvent.EXCEPTION ||| i1)
+    ok (i2, 0#u64)
 
 /-- [arch_abi::trap_config::UserTrapConfig]
     Source: 'arch-abi/src/lib.rs', lines 616:4-616:29
@@ -538,22 +683,80 @@ structure arch_abi.trap_config.UserTrapConfig where
     Visibility: public -/
 @[rust_fun
   "arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed"]
-axiom arch_abi.trap_config.UserTrapConfig.assert_well_formed
-  : arch_abi.trap_config.UserTrapConfig → Result Unit
+def arch_abi.trap_config.UserTrapConfig.assert_well_formed
+  (self : arch_abi.trap_config.UserTrapConfig) : Result Unit := do
+  let _ ←
+    match self.handler32 with
+    | none => ok none
+    | some p =>
+      do
+      let (_, page) := p
+      let i ← lift (core.convert.num.FromU64U32.from page)
+      let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+      let i2 ← i % i1
+      if i2 = 0#u64
+      then ok self.handler32
+      else
+        let a ←
+          core.fmt.rt.Argument.new_lower_hex U32.Insts.CoreFmtLowerHex page
+        let _ ←
+          core.fmt.Arguments.new
+            (Array.make 46#usize [
+              21#u8, 104#u8, 97#u8, 110#u8, 100#u8, 108#u8, 101#u8, 114#u8,
+              51#u8, 50#u8, 32#u8, 115#u8, 116#u8, 97#u8, 99#u8, 107#u8, 32#u8,
+              112#u8, 97#u8, 103#u8, 101#u8, 32#u8, 193#u8, 32#u8, 0#u8,
+              128#u8, 96#u8, 17#u8, 32#u8, 110#u8, 111#u8, 116#u8, 32#u8,
+              112#u8, 97#u8, 103#u8, 101#u8, 45#u8, 97#u8, 108#u8, 105#u8,
+              103#u8, 110#u8, 101#u8, 100#u8, 0#u8
+              ]) (Array.make 1#usize [ a ])
+        fail panic
+  match self.handler64 with
+  | none => ok ()
+  | some p =>
+    let (_, page) := p
+    let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let i1 ← page % i
+    if i1 = 0#u64
+    then ok ()
+    else
+      let a ←
+        core.fmt.rt.Argument.new_lower_hex U64.Insts.CoreFmtLowerHex page
+      let _ ←
+        core.fmt.Arguments.new
+          (Array.make 46#usize [
+            21#u8, 104#u8, 97#u8, 110#u8, 100#u8, 108#u8, 101#u8, 114#u8,
+            54#u8, 52#u8, 32#u8, 115#u8, 116#u8, 97#u8, 99#u8, 107#u8, 32#u8,
+            112#u8, 97#u8, 103#u8, 101#u8, 32#u8, 193#u8, 32#u8, 0#u8, 128#u8,
+            96#u8, 17#u8, 32#u8, 110#u8, 111#u8, 116#u8, 32#u8, 112#u8, 97#u8,
+            103#u8, 101#u8, 45#u8, 97#u8, 108#u8, 105#u8, 103#u8, 110#u8,
+            101#u8, 100#u8, 0#u8
+            ]) (Array.make 1#usize [ a ])
+      fail panic
 
 /-- [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
     Source: 'arch-abi/src/lib.rs', lines 633:4-633:40
     Name pattern: [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
     Visibility: public -/
-@[rust_const "arch_abi::trap_config::REGS_FRAME_STACK_SIZE"]
-axiom arch_abi.trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64
+@[global_simps, irreducible, rust_const
+  "arch_abi::trap_config::REGS_FRAME_STACK_SIZE"]
+def arch_abi.trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64 := do
+  let i ← 216#u64 + 15#u64
+  let i1 ← lift (~~~ 15#u64)
+  ok (i &&& i1)
 
 /-- [arch_abi::trap_config::in_stack_page]:
     Source: 'arch-abi/src/lib.rs', lines 638:4-638:65
     Name pattern: [arch_abi::trap_config::in_stack_page]
     Visibility: public -/
 @[rust_fun "arch_abi::trap_config::in_stack_page"]
-axiom arch_abi.trap_config.in_stack_page : Std.U64 → Std.U64 → Result Bool
+def arch_abi.trap_config.in_stack_page
+  (rsp : Std.U64) (stack_page : Std.U64) : Result Bool := do
+  if rsp >= stack_page
+  then
+    let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let i1 ← lift (core.num.U64.saturating_add stack_page i)
+    ok (rsp <= i1)
+  else ok false
 
 /-- [arch_abi::ExecutionProfile]
     Source: 'arch-abi/src/lib.rs', lines 648:0-648:27
@@ -586,8 +789,29 @@ structure arch_abi.ExecutionProfile where
     Visibility: public -/
 @[rust_fun
   "arch_abi::{core::default::Default<arch_abi::ExecutionProfile>}::default"]
-axiom arch_abi.ExecutionProfile.Insts.CoreDefaultDefault.default
-  : Result arch_abi.ExecutionProfile
+def arch_abi.ExecutionProfile.Insts.CoreDefaultDefault.default
+  : Result arch_abi.ExecutionProfile := do
+  ok
+    {
+      calls := (core.default.DefaultU64.default),
+      ring1 := (core.default.DefaultU64.default),
+      policy_lookup := (core.default.DefaultU64.default),
+      policy_install := (core.default.DefaultU64.default),
+      bridge_in := (core.default.DefaultU64.default),
+      ring0_enter_frame_in := (core.default.DefaultU64.default),
+      ring0_enter_dispatch := (core.default.DefaultU64.default),
+      ring0_enter_frame_out := (core.default.DefaultU64.default),
+      guest := (core.default.DefaultU64.default),
+      ring0_exit_frame_in := (core.default.DefaultU64.default),
+      ring0_exit_dispatch := (core.default.DefaultU64.default),
+      ring0_exit_frame_out := (core.default.DefaultU64.default),
+      bridge_out := (core.default.DefaultU64.default),
+      decode := (core.default.DefaultU64.default),
+      user_fault_calls := (core.default.DefaultU64.default),
+      user_fault_cycles := (core.default.DefaultU64.default),
+      kernel_fault_calls := (core.default.DefaultU64.default),
+      kernel_fault_cycles := (core.default.DefaultU64.default)
+    }
 
 /-- [arch_abi::ExecutionProfileStage]
     Source: 'arch-abi/src/lib.rs', lines 688:0-688:30
@@ -613,23 +837,74 @@ inductive arch_abi.ExecutionProfileStage where
     Source: 'arch-abi/src/lib.rs', lines 717:4-717:36
     Name pattern: [arch_abi::raw::IO_POLICY_BYTES]
     Visibility: public -/
-@[rust_const "arch_abi::raw::IO_POLICY_BYTES"]
-axiom arch_abi.raw.IO_POLICY_BYTES : Result Std.Usize
+@[global_simps, irreducible, rust_const "arch_abi::raw::IO_POLICY_BYTES"]
+def arch_abi.raw.IO_POLICY_BYTES : Result Std.Usize :=
+  arch_abi.IO_POLICY_BYTES_INNER
 
 /-- [arch_abi::raw::io_policy_bitmap]:
     Source: 'arch-abi/src/lib.rs', lines 719:4-719:79
     Name pattern: [arch_abi::raw::io_policy_bitmap]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::io_policy_bitmap"]
-axiom arch_abi.raw.io_policy_bitmap
-  : arch_abi.IoPolicy → Result (Array Std.U8 124#usize)
+def arch_abi.raw.io_policy_bitmap
+  (policy : arch_abi.IoPolicy) : Result (Array Std.U8 124#usize) := do
+  arch_abi.IoPolicy.denied_bytes policy
+
+/-- [arch_abi::page_supply::OwnedPage]
+    Source: 'arch-abi/src/page_supply.rs', lines 334:0-334:20
+    Name pattern: [arch_abi::page_supply::OwnedPage]
+    Visibility: public -/
+@[reducible, rust_type "arch_abi::page_supply::OwnedPage"]
+def arch_abi.page_supply.OwnedPage :=
+  core.num.nonzero.NonZero Std.U64 core.num.niche_types.NonZeroU64Inner
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::new]:
+    Source: 'arch-abi/src/page_supply.rs', lines 339:4-339:42
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::new] -/
+@[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::new"]
+axiom arch_abi.page_supply.OwnedPage.new
+  : Std.U64 → Result arch_abi.page_supply.OwnedPage
+
+/-- [arch_abi::raw::owned_page]:
+    Source: 'arch-abi/src/lib.rs', lines 722:4-722:47
+    Name pattern: [arch_abi::raw::owned_page]
+    Visibility: public -/
+@[rust_fun "arch_abi::raw::owned_page"]
+def arch_abi.raw.owned_page
+  (number : Std.U64) : Result arch_abi.page_supply.OwnedPage := do
+  arch_abi.page_supply.OwnedPage.new number
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::number]:
+    Source: 'arch-abi/src/page_supply.rs', lines 343:4-343:44
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::number] -/
+@[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::number"]
+axiom arch_abi.page_supply.OwnedPage.number
+  : arch_abi.page_supply.OwnedPage → Result Std.U64
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::into_number]:
+    Source: 'arch-abi/src/page_supply.rs', lines 346:4-346:48
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::into_number] -/
+@[rust_fun
+  "arch_abi::page_supply::{arch_abi::page_supply::OwnedPage}::into_number"]
+def arch_abi.page_supply.OwnedPage.into_number
+  (self : arch_abi.page_supply.OwnedPage) : Result Std.U64 := do
+  arch_abi.page_supply.OwnedPage.number self
+
+/-- [arch_abi::raw::page_number]:
+    Source: 'arch-abi/src/lib.rs', lines 724:4-724:46
+    Name pattern: [arch_abi::raw::page_number]
+    Visibility: public -/
+@[rust_fun "arch_abi::raw::page_number"]
+def arch_abi.raw.page_number
+  (page : arch_abi.page_supply.OwnedPage) : Result Std.U64 := do
+  arch_abi.page_supply.OwnedPage.into_number page
 
 /-- [arch_abi::mapping::PhysicalFrame]
     Source: 'arch-abi/src/mapping.rs', lines 7:0-7:24
     Name pattern: [arch_abi::mapping::PhysicalFrame]
     Visibility: public -/
-@[rust_type "arch_abi::mapping::PhysicalFrame"]
-axiom arch_abi.mapping.PhysicalFrame : Type
+@[reducible, rust_type "arch_abi::mapping::PhysicalFrame"]
+def arch_abi.mapping.PhysicalFrame := Array Std.U8 5#usize
 
 /-- [arch_abi::mapping::{impl core::cmp::PartialEq<arch_abi::mapping::PhysicalFrame> for arch_abi::mapping::PhysicalFrame}::eq]:
     Source: 'arch-abi/src/mapping.rs', lines 6:29-6:38
@@ -637,10 +912,25 @@ axiom arch_abi.mapping.PhysicalFrame : Type
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::cmp::PartialEq<arch_abi::mapping::PhysicalFrame, arch_abi::mapping::PhysicalFrame>}::eq"]
-axiom arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
-  :
-  arch_abi.mapping.PhysicalFrame → arch_abi.mapping.PhysicalFrame → Result
-    Bool
+def arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+  (self : arch_abi.mapping.PhysicalFrame)
+  (other : arch_abi.mapping.PhysicalFrame) :
+  Result Bool
+  := do
+  core.array.equality.PartialEqArray.eq core.cmp.PartialEqU8 self other
+
+/-- Trait implementation: [arch_abi::mapping::{impl core::cmp::PartialEq<arch_abi::mapping::PhysicalFrame> for arch_abi::mapping::PhysicalFrame}]
+    Source: 'arch-abi/src/mapping.rs', lines 6:29-6:38
+    Name pattern: [core::cmp::PartialEq<arch_abi::mapping::PhysicalFrame, arch_abi::mapping::PhysicalFrame>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::PartialEq<arch_abi::mapping::PhysicalFrame, arch_abi::mapping::PhysicalFrame>"]
+impl_def arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame :
+  core.cmp.PartialEq arch_abi.mapping.PhysicalFrame
+  arch_abi.mapping.PhysicalFrame := {
+  eq := arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame
+}
 
 /-- [arch_abi::mapping::EncodingError]
     Source: 'arch-abi/src/mapping.rs', lines 40:0-40:22
@@ -658,25 +948,44 @@ inductive arch_abi.mapping.EncodingError where
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::PhysicalFrame}::new]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::PhysicalFrame}::new"]
-axiom arch_abi.mapping.PhysicalFrame.new
-  :
-  Std.U64 → Result (core.result.Result arch_abi.mapping.PhysicalFrame
+def arch_abi.mapping.PhysicalFrame.new
+  (page : Std.U64) :
+  Result (core.result.Result arch_abi.mapping.PhysicalFrame
     arch_abi.mapping.EncodingError)
+  := do
+  if page >= 1099511627776#u64
+  then
+    ok (core.result.Result.Err arch_abi.mapping.EncodingError.FrameOutOfRange)
+  else
+    let b ← lift (core.num.U64.to_le_bytes page)
+    let i ← Array.index_usize b 0#usize
+    let i1 ← Array.index_usize b 1#usize
+    let i2 ← Array.index_usize b 2#usize
+    let i3 ← Array.index_usize b 3#usize
+    let i4 ← Array.index_usize b 4#usize
+    ok (core.result.Result.Ok (Array.make 5#usize [ i, i1, i2, i3, i4 ]))
 
 /-- [arch_abi::mapping::{arch_abi::mapping::PhysicalFrame}::number]:
     Source: 'arch-abi/src/mapping.rs', lines 15:4-15:36
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::PhysicalFrame}::number]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::PhysicalFrame}::number"]
-axiom arch_abi.mapping.PhysicalFrame.number
-  : arch_abi.mapping.PhysicalFrame → Result Std.U64
+def arch_abi.mapping.PhysicalFrame.number
+  (self : arch_abi.mapping.PhysicalFrame) : Result Std.U64 := do
+  let i ← Array.index_usize self 0#usize
+  let i1 ← Array.index_usize self 1#usize
+  let i2 ← Array.index_usize self 2#usize
+  let i3 ← Array.index_usize self 3#usize
+  let i4 ← Array.index_usize self 4#usize
+  ok (core.num.U64.from_le_bytes
+    (Array.make 8#usize [ i, i1, i2, i3, i4, 0#u8, 0#u8, 0#u8 ]))
 
 /-- [arch_abi::mapping::Attributes]
     Source: 'arch-abi/src/mapping.rs', lines 25:0-25:21
     Name pattern: [arch_abi::mapping::Attributes]
     Visibility: public -/
-@[rust_type "arch_abi::mapping::Attributes"]
-axiom arch_abi.mapping.Attributes : Type
+@[reducible, rust_type "arch_abi::mapping::Attributes"]
+def arch_abi.mapping.Attributes := Std.U8
 
 /-- [arch_abi::mapping::{impl core::default::Default for arch_abi::mapping::Attributes}::default]:
     Source: 'arch-abi/src/mapping.rs', lines 24:29-24:36
@@ -684,49 +993,84 @@ axiom arch_abi.mapping.Attributes : Type
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::default::Default<arch_abi::mapping::Attributes>}::default"]
-axiom arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
-  : Result arch_abi.mapping.Attributes
+def arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
+  : Result arch_abi.mapping.Attributes := do
+  ok (core.default.DefaultU8.default)
+
+/-- [arch_abi::mapping::{impl core::cmp::PartialEq<arch_abi::mapping::Attributes> for arch_abi::mapping::Attributes}::eq]:
+    Source: 'arch-abi/src/mapping.rs', lines 24:38-24:47
+    Name pattern: [arch_abi::mapping::{core::cmp::PartialEq<arch_abi::mapping::Attributes, arch_abi::mapping::Attributes>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "arch_abi::mapping::{core::cmp::PartialEq<arch_abi::mapping::Attributes, arch_abi::mapping::Attributes>}::eq"]
+def arch_abi.mapping.Attributes.Insts.CoreCmpPartialEqAttributes.eq
+  (self : arch_abi.mapping.Attributes) (other : arch_abi.mapping.Attributes) :
+  Result Bool
+  := do
+  ok (self = other)
 
 /-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::EXECUTABLE]
     Source: 'arch-abi/src/mapping.rs', lines 27:4-27:30
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::EXECUTABLE]
     Visibility: public -/
-@[rust_const "arch_abi::mapping::{arch_abi::mapping::Attributes}::EXECUTABLE"]
-axiom arch_abi.mapping.Attributes.EXECUTABLE
-  : Result arch_abi.mapping.Attributes
+@[global_simps, irreducible, rust_const
+  "arch_abi::mapping::{arch_abi::mapping::Attributes}::EXECUTABLE"]
+def arch_abi.mapping.Attributes.EXECUTABLE : arch_abi.mapping.Attributes :=
+  1#u8
 
 /-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::WRITE_THROUGH]
     Source: 'arch-abi/src/mapping.rs', lines 28:4-28:33
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::WRITE_THROUGH]
     Visibility: public -/
-@[rust_const
+@[global_simps, irreducible, rust_const
   "arch_abi::mapping::{arch_abi::mapping::Attributes}::WRITE_THROUGH"]
-axiom arch_abi.mapping.Attributes.WRITE_THROUGH
-  : Result arch_abi.mapping.Attributes
+def arch_abi.mapping.Attributes.WRITE_THROUGH : arch_abi.mapping.Attributes :=
+  2#u8
 
 /-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::CACHE_DISABLE]
     Source: 'arch-abi/src/mapping.rs', lines 29:4-29:33
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::CACHE_DISABLE]
     Visibility: public -/
-@[rust_const
+@[global_simps, irreducible, rust_const
   "arch_abi::mapping::{arch_abi::mapping::Attributes}::CACHE_DISABLE"]
-axiom arch_abi.mapping.Attributes.CACHE_DISABLE
-  : Result arch_abi.mapping.Attributes
+def arch_abi.mapping.Attributes.CACHE_DISABLE : arch_abi.mapping.Attributes :=
+  4#u8
 
 /-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::PAT]
     Source: 'arch-abi/src/mapping.rs', lines 30:4-30:23
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::PAT]
     Visibility: public -/
-@[rust_const "arch_abi::mapping::{arch_abi::mapping::Attributes}::PAT"]
-axiom arch_abi.mapping.Attributes.PAT : Result arch_abi.mapping.Attributes
+@[global_simps, irreducible, rust_const
+  "arch_abi::mapping::{arch_abi::mapping::Attributes}::PAT"]
+def arch_abi.mapping.Attributes.PAT : arch_abi.mapping.Attributes := 8#u8
+
+/-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::with_executable]:
+    Source: 'arch-abi/src/mapping.rs', lines 31:4-31:64
+    Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::with_executable]
+    Visibility: public -/
+@[rust_fun
+  "arch_abi::mapping::{arch_abi::mapping::Attributes}::with_executable"]
+def arch_abi.mapping.Attributes.with_executable
+  (self : arch_abi.mapping.Attributes) (executable : Bool) :
+  Result arch_abi.mapping.Attributes
+  := do
+  let i ← lift (~~~ 1#u8)
+  let i1 ← lift (self &&& i)
+  let i2 ← lift (UScalar.cast_fromBool .U8 executable)
+  let i3 ← lift (i1 ||| i2)
+  ok i3
 
 /-- [arch_abi::mapping::{arch_abi::mapping::Attributes}::contains]:
     Source: 'arch-abi/src/mapping.rs', lines 32:4-32:51
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::Attributes}::contains]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::Attributes}::contains"]
-axiom arch_abi.mapping.Attributes.contains
-  : arch_abi.mapping.Attributes → arch_abi.mapping.Attributes → Result Bool
+def arch_abi.mapping.Attributes.contains
+  (self : arch_abi.mapping.Attributes) (flag : arch_abi.mapping.Attributes) :
+  Result Bool
+  := do
+  let i ← lift (self &&& flag)
+  ok (i = flag)
 
 /-- [arch_abi::mapping::{impl core::ops::bit::BitOr<arch_abi::mapping::Attributes, arch_abi::mapping::Attributes> for arch_abi::mapping::Attributes}::bitor]:
     Source: 'arch-abi/src/mapping.rs', lines 36:4-36:39
@@ -734,11 +1078,12 @@ axiom arch_abi.mapping.Attributes.contains
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::ops::bit::BitOr<arch_abi::mapping::Attributes, arch_abi::mapping::Attributes, arch_abi::mapping::Attributes>}::bitor"]
-axiom
-  arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-  :
-  arch_abi.mapping.Attributes → arch_abi.mapping.Attributes → Result
-    arch_abi.mapping.Attributes
+def arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
+  (self : arch_abi.mapping.Attributes) (other : arch_abi.mapping.Attributes) :
+  Result arch_abi.mapping.Attributes
+  := do
+  let i ← lift (self ||| other)
+  ok i
 
 /-- [arch_abi::mapping::{impl core::fmt::Debug for arch_abi::mapping::EncodingError}::fmt]:
     Source: 'arch-abi/src/mapping.rs', lines 39:22-39:27
@@ -746,10 +1091,19 @@ axiom
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::fmt::Debug<arch_abi::mapping::EncodingError>}::fmt"]
-axiom arch_abi.mapping.EncodingError.Insts.CoreFmtDebug.fmt
-  :
-  arch_abi.mapping.EncodingError → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+def arch_abi.mapping.EncodingError.Insts.CoreFmtDebug.fmt
+  (self : arch_abi.mapping.EncodingError) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | arch_abi.mapping.EncodingError.InvalidPhysicalWidth =>
+    core.fmt.Formatter.write_str f (toStr "InvalidPhysicalWidth")
+  | arch_abi.mapping.EncodingError.FrameOutOfRange =>
+    core.fmt.Formatter.write_str f (toStr "FrameOutOfRange")
+  | arch_abi.mapping.EncodingError.InvalidVirtualAddress =>
+    core.fmt.Formatter.write_str f (toStr "InvalidVirtualAddress")
+  | arch_abi.mapping.EncodingError.InvalidEncoding =>
+    core.fmt.Formatter.write_str f (toStr "InvalidEncoding")
 
 /-- Trait implementation: [arch_abi::mapping::{impl core::fmt::Debug for arch_abi::mapping::EncodingError}]
     Source: 'arch-abi/src/mapping.rs', lines 39:22-39:27
@@ -765,8 +1119,8 @@ def arch_abi.mapping.EncodingError.Insts.CoreFmtDebug : core.fmt.Debug
     Source: 'arch-abi/src/mapping.rs', lines 49:0-49:19
     Name pattern: [arch_abi::mapping::UserPage]
     Visibility: public -/
-@[rust_type "arch_abi::mapping::UserPage"]
-axiom arch_abi.mapping.UserPage : Type
+@[reducible, rust_type "arch_abi::mapping::UserPage"]
+def arch_abi.mapping.UserPage := Std.U64
 
 /-- [arch_abi::mapping::MappingError]
     Source: 'arch-abi/src/mapping.rs', lines 79:0-79:21
@@ -785,28 +1139,77 @@ inductive arch_abi.mapping.MappingError where
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::UserPage}::new]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::UserPage}::new"]
-axiom arch_abi.mapping.UserPage.new
-  :
-  Std.U64 → Result (core.result.Result arch_abi.mapping.UserPage
+def arch_abi.mapping.UserPage.new
+  (address : Std.U64) :
+  Result (core.result.Result arch_abi.mapping.UserPage
     arch_abi.mapping.MappingError)
+  := do
+  let i ← lift (address &&& 4095#u64)
+  if i != 0#u64
+  then ok (core.result.Result.Err arch_abi.mapping.MappingError.InvalidAddress)
+  else
+    if address < 3221225472#u64
+    then ok (core.result.Result.Ok address)
+    else
+      if address >= 549755813888#u64
+      then
+        if address < 140737488355328#u64
+        then ok (core.result.Result.Ok address)
+        else
+          ok (core.result.Result.Err
+            arch_abi.mapping.MappingError.InvalidAddress)
+      else
+        ok (core.result.Result.Err
+          arch_abi.mapping.MappingError.InvalidAddress)
 
 /-- [arch_abi::mapping::{arch_abi::mapping::UserPage}::address]:
     Source: 'arch-abi/src/mapping.rs', lines 62:4-62:37
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::UserPage}::address]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::UserPage}::address"]
-axiom arch_abi.mapping.UserPage.address
-  : arch_abi.mapping.UserPage → Result Std.U64
+def arch_abi.mapping.UserPage.address
+  (self : arch_abi.mapping.UserPage) : Result Std.U64 := do
+  ok self
 
 /-- [arch_abi::mapping::{arch_abi::mapping::UserPage}::offset]:
     Source: 'arch-abi/src/mapping.rs', lines 69:4-69:67
     Name pattern: [arch_abi::mapping::{arch_abi::mapping::UserPage}::offset]
     Visibility: public -/
 @[rust_fun "arch_abi::mapping::{arch_abi::mapping::UserPage}::offset"]
-axiom arch_abi.mapping.UserPage.offset
-  :
-  arch_abi.mapping.UserPage → Std.Usize → Result (core.result.Result
-    arch_abi.mapping.UserPage arch_abi.mapping.MappingError)
+def arch_abi.mapping.UserPage.offset
+  (self : arch_abi.mapping.UserPage) (pages : Std.Usize) :
+  Result (core.result.Result arch_abi.mapping.UserPage
+    arch_abi.mapping.MappingError)
+  := do
+  let i ← lift (UScalar.cast .U64 pages)
+  let o ← lift (U64.checked_mul i 4096#u64)
+  let r ←
+    core.option.Option.ok_or o arch_abi.mapping.MappingError.InvalidAddress
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let o1 ← lift (U64.checked_add self val)
+    let r1 ←
+      core.option.Option.ok_or o1 arch_abi.mapping.MappingError.InvalidAddress
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      if self < 3221225472#u64
+      then
+        if val1 >= 3221225472#u64
+        then
+          ok (core.result.Result.Err
+            arch_abi.mapping.MappingError.InvalidAddress)
+        else arch_abi.mapping.UserPage.new val1
+      else arch_abi.mapping.UserPage.new val1
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        arch_abi.mapping.UserPage (core.convert.FromSame
+        arch_abi.mapping.MappingError) residual
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      arch_abi.mapping.UserPage (core.convert.FromSame
+      arch_abi.mapping.MappingError) residual
 
 /-- [arch_abi::mapping::{impl core::fmt::Debug for arch_abi::mapping::MappingError}::fmt]:
     Source: 'arch-abi/src/mapping.rs', lines 78:22-78:27
@@ -814,10 +1217,25 @@ axiom arch_abi.mapping.UserPage.offset
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::fmt::Debug<arch_abi::mapping::MappingError>}::fmt"]
-axiom arch_abi.mapping.MappingError.Insts.CoreFmtDebug.fmt
-  :
-  arch_abi.mapping.MappingError → core.fmt.Formatter → Result
-    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+def arch_abi.mapping.MappingError.Insts.CoreFmtDebug.fmt
+  (self : arch_abi.mapping.MappingError) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | arch_abi.mapping.MappingError.InvalidAddress =>
+    core.fmt.Formatter.write_str f (toStr "InvalidAddress")
+  | arch_abi.mapping.MappingError.InvalidFrame =>
+    core.fmt.Formatter.write_str f (toStr "InvalidFrame")
+  | arch_abi.mapping.MappingError.Unsupported =>
+    core.fmt.Formatter.write_str f (toStr "Unsupported")
+  | arch_abi.mapping.MappingError.NeedPages =>
+    core.fmt.Formatter.write_str f (toStr "NeedPages")
+  | arch_abi.mapping.MappingError.Encoding __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared
+        arch_abi.mapping.EncodingError.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Encoding")
+      __self_01
 
 /-- Trait implementation: [arch_abi::mapping::{impl core::fmt::Debug for arch_abi::mapping::MappingError}]
     Source: 'arch-abi/src/mapping.rs', lines 78:22-78:27
@@ -835,8 +1253,11 @@ def arch_abi.mapping.MappingError.Insts.CoreFmtDebug : core.fmt.Debug
     Visibility: public -/
 @[rust_fun
   "arch_abi::mapping::{core::convert::From<arch_abi::mapping::MappingError, arch_abi::mapping::EncodingError>}::from"]
-axiom arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError.from
-  : arch_abi.mapping.EncodingError → Result arch_abi.mapping.MappingError
+def arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError.from
+  (error : arch_abi.mapping.EncodingError) :
+  Result arch_abi.mapping.MappingError
+  := do
+  ok (arch_abi.mapping.MappingError.Encoding error)
 
 /-- Trait implementation: [arch_abi::mapping::{impl core::convert::From<arch_abi::mapping::EncodingError> for arch_abi::mapping::MappingError}]
     Source: 'arch-abi/src/mapping.rs', lines 86:0-86:41
@@ -850,6 +1271,17 @@ def arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError :
     arch_abi.mapping.MappingError.Insts.CoreConvertFromEncodingError.from
 }
 
+/-- [arch_abi::mapping::Access]
+    Source: 'arch-abi/src/mapping.rs', lines 92:0-92:15
+    Name pattern: [arch_abi::mapping::Access]
+    Visibility: public -/
+@[discriminant isize, rust_type "arch_abi::mapping::Access"]
+inductive arch_abi.mapping.Access where
+| None : arch_abi.mapping.Access
+| ReadOnly : arch_abi.mapping.Access
+| ReadWrite : arch_abi.mapping.Access
+| CopyOnWrite : arch_abi.mapping.Access
+
 /-- [arch_abi::mapping::Protection]
     Source: 'arch-abi/src/mapping.rs', lines 124:0-124:19
     Name pattern: [arch_abi::mapping::Protection]
@@ -859,6 +1291,33 @@ inductive arch_abi.mapping.Protection where
 | None : arch_abi.mapping.Protection
 | ReadOnly : arch_abi.mapping.Protection
 | ReadWrite : arch_abi.mapping.Protection
+
+/-- [arch_abi::mapping::{impl core::cmp::PartialEq<arch_abi::mapping::Protection> for arch_abi::mapping::Protection}::eq]:
+    Source: 'arch-abi/src/mapping.rs', lines 123:29-123:38
+    Name pattern: [arch_abi::mapping::{core::cmp::PartialEq<arch_abi::mapping::Protection, arch_abi::mapping::Protection>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "arch_abi::mapping::{core::cmp::PartialEq<arch_abi::mapping::Protection, arch_abi::mapping::Protection>}::eq"]
+def arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
+  (self : arch_abi.mapping.Protection) (other : arch_abi.mapping.Protection) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [arch_abi::mapping::{impl core::cmp::PartialEq<arch_abi::mapping::Protection> for arch_abi::mapping::Protection}]
+    Source: 'arch-abi/src/mapping.rs', lines 123:29-123:38
+    Name pattern: [core::cmp::PartialEq<arch_abi::mapping::Protection, arch_abi::mapping::Protection>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::PartialEq<arch_abi::mapping::Protection, arch_abi::mapping::Protection>"]
+impl_def arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection :
+  core.cmp.PartialEq arch_abi.mapping.Protection arch_abi.mapping.Protection
+  := {
+  eq := arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection
+}
 
 /-- [arch_abi::mapping::Edit]
     Source: 'arch-abi/src/mapping.rs', lines 129:0-129:13
@@ -872,12 +1331,29 @@ inductive arch_abi.mapping.Edit where
 | Intercept : arch_abi.mapping.Edit
 | Unmap : arch_abi.mapping.Edit
 
+/-- [arch_abi::page_supply::FAULT_PAGES]
+    Source: 'arch-abi/src/page_supply.rs', lines 12:0-12:28
+    Name pattern: [arch_abi::page_supply::FAULT_PAGES]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const "arch_abi::page_supply::FAULT_PAGES"]
+def arch_abi.page_supply.FAULT_PAGES : Std.Usize := 6#usize
+
+/-- [arch_abi::page_supply::SUPPLY_CAPACITY]
+    Source: 'arch-abi/src/page_supply.rs', lines 13:0-13:32
+    Name pattern: [arch_abi::page_supply::SUPPLY_CAPACITY]
+    Visibility: public -/
+@[global_simps, irreducible, rust_const
+  "arch_abi::page_supply::SUPPLY_CAPACITY"]
+def arch_abi.page_supply.SUPPLY_CAPACITY : Std.Usize := 64#usize
+
 /-- [arch_abi::page_supply::PageInput]
     Source: 'arch-abi/src/page_supply.rs', lines 350:0-350:20
     Name pattern: [arch_abi::page_supply::PageInput]
     Visibility: public -/
 @[rust_type "arch_abi::page_supply::PageInput"]
-axiom arch_abi.page_supply.PageInput : Type
+structure arch_abi.page_supply.PageInput where
+  pages : Array Std.U64 64#usize
+  count : Std.Usize
 
 /-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::new]:
     Source: 'arch-abi/src/page_supply.rs', lines 355:4-355:30
@@ -887,14 +1363,68 @@ axiom arch_abi.page_supply.PageInput : Type
 axiom arch_abi.page_supply.PageInput.new
   : Result arch_abi.page_supply.PageInput
 
+/-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push]:
+    Source: 'arch-abi/src/page_supply.rs', lines 356:4-356:43
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push]
+    Visibility: public -/
+@[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::push"]
+def arch_abi.page_supply.PageInput.push
+  (self : arch_abi.page_supply.PageInput)
+  (page : arch_abi.page_supply.OwnedPage) :
+  Result arch_abi.page_supply.PageInput
+  := do
+  massert (self.count < arch_abi.page_supply.SUPPLY_CAPACITY)
+  let i ← arch_abi.page_supply.OwnedPage.into_number page
+  let a ← Array.update self.pages self.count i
+  let i1 ← self.count + 1#usize
+  ok { pages := a, count := i1 }
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take]:
+    Source: 'arch-abi/src/page_supply.rs', lines 361:4-361:47
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take]
+    Visibility: public -/
+@[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::take"]
+def arch_abi.page_supply.PageInput.take
+  (self : arch_abi.page_supply.PageInput) :
+  Result ((Option arch_abi.page_supply.OwnedPage) ×
+    arch_abi.page_supply.PageInput)
+  := do
+  if self.count = 0#usize
+  then ok (none, self)
+  else
+    let i ← self.count - 1#usize
+    let i1 ← Array.index_usize self.pages i
+    let op ← arch_abi.page_supply.OwnedPage.new i1
+    ok (some op, { self with count := i })
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len]:
+    Source: 'arch-abi/src/page_supply.rs', lines 366:4-366:36
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len]
+    Visibility: public -/
+@[rust_fun "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::len"]
+def arch_abi.page_supply.PageInput.len
+  (self : arch_abi.page_supply.PageInput) : Result Std.Usize := do
+  ok self.count
+
+/-- [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty]:
+    Source: 'arch-abi/src/page_supply.rs', lines 367:4-367:40
+    Name pattern: [arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty]
+    Visibility: public -/
+@[rust_fun
+  "arch_abi::page_supply::{arch_abi::page_supply::PageInput}::is_empty"]
+def arch_abi.page_supply.PageInput.is_empty
+  (self : arch_abi.page_supply.PageInput) : Result Bool := do
+  ok (self.count = 0#usize)
+
 /-- [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}::default]:
     Source: 'arch-abi/src/page_supply.rs', lines 377:29-377:49
     Name pattern: [arch_abi::page_supply::{core::default::Default<arch_abi::page_supply::PageInput>}::default]
     Visibility: public -/
 @[rust_fun
   "arch_abi::page_supply::{core::default::Default<arch_abi::page_supply::PageInput>}::default"]
-axiom arch_abi.page_supply.PageInput.Insts.CoreDefaultDefault.default
-  : Result arch_abi.page_supply.PageInput
+def arch_abi.page_supply.PageInput.Insts.CoreDefaultDefault.default
+  : Result arch_abi.page_supply.PageInput := do
+  arch_abi.page_supply.PageInput.new
 
 /-- Trait implementation: [arch_abi::page_supply::{impl core::default::Default for arch_abi::page_supply::PageInput}]
     Source: 'arch-abi/src/page_supply.rs', lines 377:0-377:26
@@ -915,6 +1445,66 @@ structure arch_ring0.ReserveCore where
   pages : Array Std.U64 64#usize
   count : Std.U64
 
+/-- [arch_ring0::{arch_ring0::ReserveCore}::new]:
+    Source: 'arch-abi/ring0/lib.rs', lines 68:4-68:30
+    Name pattern: [arch_ring0::{arch_ring0::ReserveCore}::new]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::ReserveCore}::new"]
+def arch_ring0.ReserveCore.new : Result arch_ring0.ReserveCore := do
+  let a := Array.repeat 64#usize 0#u64
+  ok { pages := a, count := 0#u64 }
+
+/-- [arch_ring0::{arch_ring0::ReserveCore}::len]:
+    Source: 'arch-abi/ring0/lib.rs', lines 71:4-71:30
+    Name pattern: [arch_ring0::{arch_ring0::ReserveCore}::len]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::ReserveCore}::len"]
+def arch_ring0.ReserveCore.len
+  (self : arch_ring0.ReserveCore) : Result Std.Usize := do
+  ok (UScalar.cast .Usize self.count)
+
+/-- [arch_ring0::{arch_ring0::ReserveCore}::is_empty]:
+    Source: 'arch-abi/ring0/lib.rs', lines 72:4-72:34
+    Name pattern: [arch_ring0::{arch_ring0::ReserveCore}::is_empty]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::ReserveCore}::is_empty"]
+def arch_ring0.ReserveCore.is_empty
+  (self : arch_ring0.ReserveCore) : Result Bool := do
+  ok (self.count = 0#u64)
+
+/-- [arch_ring0::{arch_ring0::ReserveCore}::pop]:
+    Source: 'arch-abi/ring0/lib.rs', lines 73:4-73:40
+    Name pattern: [arch_ring0::{arch_ring0::ReserveCore}::pop]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::ReserveCore}::pop"]
+def arch_ring0.ReserveCore.pop
+  (self : arch_ring0.ReserveCore) :
+  Result ((Option Std.U64) × arch_ring0.ReserveCore)
+  := do
+  if self.count = 0#u64
+  then ok (none, self)
+  else
+    let i ← self.count - 1#u64
+    let i1 ← lift (UScalar.cast .Usize i)
+    let i2 ← Array.index_usize self.pages i1
+    ok (some i2, { self with count := i })
+
+/-- [arch_ring0::{arch_ring0::ReserveCore}::push]:
+    Source: 'arch-abi/ring0/lib.rs', lines 78:4-78:37
+    Name pattern: [arch_ring0::{arch_ring0::ReserveCore}::push]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::ReserveCore}::push"]
+def arch_ring0.ReserveCore.push
+  (self : arch_ring0.ReserveCore) (page : Std.U64) :
+  Result arch_ring0.ReserveCore
+  := do
+  let i ← lift (UScalar.cast .Usize self.count)
+  massert (i < arch_abi.page_supply.SUPPLY_CAPACITY)
+  let i1 ← lift (UScalar.cast .Usize self.count)
+  let a ← Array.update self.pages i1 page
+  let i2 ← self.count + 1#u64
+  ok { pages := a, count := i2 }
+
 /-- [arch_ring0::SupplyCore]
     Source: 'arch-abi/ring0/lib.rs', lines 97:0-97:21
     Name pattern: [arch_ring0::SupplyCore]
@@ -929,28 +1519,68 @@ structure arch_ring0.SupplyCore where
   fault_pages_current : Std.Usize
   fault_pages_peak : Std.Usize
 
+/-- [arch_ring0::{arch_ring0::SupplyCore}::new]:
+    Source: 'arch-abi/ring0/lib.rs', lines 108:4-108:30
+    Name pattern: [arch_ring0::{arch_ring0::SupplyCore}::new]
+    Visibility: public -/
+@[rust_fun "arch_ring0::{arch_ring0::SupplyCore}::new"]
+def arch_ring0.SupplyCore.new : Result arch_ring0.SupplyCore := do
+  let rc ← arch_ring0.ReserveCore.new
+  ok
+    {
+      reserve := rc,
+      returned_head := 0#u64,
+      returned_count := 0#usize,
+      fault_depth := 0#usize,
+      fault_pages_used := 0#usize,
+      fault_pages_current := 0#usize,
+      fault_pages_peak := 0#usize
+    }
+
 /-- [arch_ring0::{arch_ring0::SupplyCore}::can_fault]:
     Source: 'arch-abi/ring0/lib.rs', lines 119:4-119:35
     Name pattern: [arch_ring0::{arch_ring0::SupplyCore}::can_fault]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::SupplyCore}::can_fault"]
-axiom arch_ring0.SupplyCore.can_fault : arch_ring0.SupplyCore → Result Bool
+def arch_ring0.SupplyCore.can_fault
+  (self : arch_ring0.SupplyCore) : Result Bool := do
+  if self.fault_depth != 0#usize
+  then ok true
+  else
+    let i ← arch_ring0.ReserveCore.len self.reserve
+    ok (i >= arch_abi.page_supply.FAULT_PAGES)
 
 /-- [arch_ring0::{arch_ring0::SupplyCore}::fault_enter]:
     Source: 'arch-abi/ring0/lib.rs', lines 122:4-122:33
     Name pattern: [arch_ring0::{arch_ring0::SupplyCore}::fault_enter]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::SupplyCore}::fault_enter"]
-axiom arch_ring0.SupplyCore.fault_enter
-  : arch_ring0.SupplyCore → Result arch_ring0.SupplyCore
+def arch_ring0.SupplyCore.fault_enter
+  (self : arch_ring0.SupplyCore) : Result arch_ring0.SupplyCore := do
+  let i ←
+    if self.fault_depth = 0#usize
+    then ok 0#usize
+    else ok self.fault_pages_current
+  let i1 ← self.fault_depth + 1#usize
+  ok { self with fault_depth := i1, fault_pages_current := i }
 
 /-- [arch_ring0::{arch_ring0::SupplyCore}::fault_exit]:
     Source: 'arch-abi/ring0/lib.rs', lines 126:4-126:32
     Name pattern: [arch_ring0::{arch_ring0::SupplyCore}::fault_exit]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::SupplyCore}::fault_exit"]
-axiom arch_ring0.SupplyCore.fault_exit
-  : arch_ring0.SupplyCore → Result arch_ring0.SupplyCore
+def arch_ring0.SupplyCore.fault_exit
+  (self : arch_ring0.SupplyCore) : Result arch_ring0.SupplyCore := do
+  let i ← self.fault_depth - 1#usize
+  if i = 0#usize
+  then
+    let i1 ←
+      if self.fault_pages_current > self.fault_pages_peak
+      then ok self.fault_pages_current
+      else ok self.fault_pages_peak
+    massert (self.fault_pages_current <= arch_abi.page_supply.FAULT_PAGES)
+    ok { self with fault_depth := i, fault_pages_peak := i1 }
+  else ok { self with fault_depth := i }
 
 /-- Trait declaration: [arch_ring0::SupplyMemOps]
     Source: 'arch-abi/ring0/lib.rs', lines 138:0-138:22
@@ -974,45 +1604,152 @@ structure arch_ring0.PageSupply where
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::new]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::new"]
-axiom arch_ring0.PageSupply.new : Result arch_ring0.PageSupply
+def arch_ring0.PageSupply.new : Result arch_ring0.PageSupply := do
+  let sc ← arch_ring0.SupplyCore.new
+  ok { core := sc }
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::page_available]:
     Source: 'arch-abi/ring0/lib.rs', lines 152:4-152:59
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::page_available]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::page_available"]
-axiom arch_ring0.PageSupply.page_available
-  : arch_ring0.PageSupply → arch_abi.page_supply.PageInput → Result Bool
+def arch_ring0.PageSupply.page_available
+  (self : arch_ring0.PageSupply) (input : arch_abi.page_supply.PageInput) :
+  Result Bool
+  := do
+  if self.core.fault_depth != 0#usize
+  then let b ← arch_ring0.ReserveCore.is_empty self.core.reserve
+       ok (¬ b)
+  else let b ← arch_abi.page_supply.PageInput.is_empty input
+       ok (¬ b)
+
+/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop 0:
+    Source: 'arch-abi/ring0/lib.rs', lines 157:8-162:9
+    Name pattern: [arch_ring0::{arch_ring0::PageSupply}::supply]
+    Visibility: public -/
+@[rust_loop, rust_fun "arch_ring0::{arch_ring0::PageSupply}::supply"]
+def arch_ring0.PageSupply.supply_loop0
+  (rc : arch_ring0.ReserveCore) (pages : arch_abi.page_supply.PageInput) :
+  Result (arch_ring0.ReserveCore × arch_abi.page_supply.PageInput)
+  := do
+  let i ← arch_ring0.ReserveCore.len rc
+  if i < arch_abi.page_supply.SUPPLY_CAPACITY
+  then
+    let (o, pages1) ← arch_abi.page_supply.PageInput.take pages
+    match o with
+    | none => ok (rc, pages1)
+    | some page =>
+      let i1 ← arch_abi.raw.page_number page
+      let rc1 ← arch_ring0.ReserveCore.push rc i1
+      arch_ring0.PageSupply.supply_loop0 rc1 pages1
+  else ok (rc, pages)
+partial_fixpoint
+
+/-- [arch_ring0::{arch_ring0::PageSupply}::supply]: loop 1:
+    Source: 'arch-abi/ring0/lib.rs', lines 163:8-168:9
+    Name pattern: [arch_ring0::{arch_ring0::PageSupply}::supply]
+    Visibility: public -/
+@[rust_loop, rust_fun "arch_ring0::{arch_ring0::PageSupply}::supply"]
+def arch_ring0.PageSupply.supply_loop1
+  {O : Type _} (SupplyMemOpsInst : arch_ring0.SupplyMemOps O) (page : Std.U64)
+  (i : Std.Usize) (pages : arch_abi.page_supply.PageInput) (ops : O) :
+  Result (Std.U64 × Std.Usize × arch_abi.page_supply.PageInput × O)
+  := do
+  let i1 ← arch_abi.page_supply.PageInput.len pages
+  if i1 < arch_abi.page_supply.SUPPLY_CAPACITY
+  then
+    if page != 0#u64
+    then
+      let (i2, ops1) ← SupplyMemOpsInst.read_link ops page
+      let i3 ← i - 1#usize
+      let op ← arch_abi.raw.owned_page page
+      let pages1 ← arch_abi.page_supply.PageInput.push pages op
+      arch_ring0.PageSupply.supply_loop1 SupplyMemOpsInst i2 i3 pages1 ops1
+    else ok (page, i, pages, ops)
+  else ok (page, i, pages, ops)
+partial_fixpoint
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::supply]:
     Source: 'arch-abi/ring0/lib.rs', lines 155:4-155:90
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::supply]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::supply"]
-axiom arch_ring0.PageSupply.supply
-  {O : Type _} (SupplyMemOpsInst : arch_ring0.SupplyMemOps O) :
-  arch_ring0.PageSupply → arch_abi.page_supply.PageInput → O → Result
-    (Std.Usize × arch_ring0.PageSupply × arch_abi.page_supply.PageInput × O)
+def arch_ring0.PageSupply.supply
+  {O : Type _} (SupplyMemOpsInst : arch_ring0.SupplyMemOps O)
+  (self : arch_ring0.PageSupply) (pages : arch_abi.page_supply.PageInput)
+  (ops : O) :
+  Result (Std.Usize × arch_ring0.PageSupply × arch_abi.page_supply.PageInput
+    × O)
+  := do
+  massert (self.core.fault_depth = 0#usize)
+  let (rc, pages1) ←
+    arch_ring0.PageSupply.supply_loop0 self.core.reserve pages
+  let (i, i1, pages2, ops1) ←
+    arch_ring0.PageSupply.supply_loop1 SupplyMemOpsInst self.core.returned_head
+      self.core.returned_count pages1 ops
+  let i2 ← arch_ring0.ReserveCore.len rc
+  let i3 ← arch_abi.page_supply.SUPPLY_CAPACITY - i2
+  ok (i3,
+    {
+      core :=
+        {
+          self.core
+            with
+            reserve := rc, returned_head := i, returned_count := i1
+        }
+    }, pages2, ops1)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::take_page]:
     Source: 'arch-abi/ring0/lib.rs', lines 171:4-171:69
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::take_page]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::take_page"]
-axiom arch_ring0.PageSupply.take_page
-  :
-  arch_ring0.PageSupply → arch_abi.page_supply.PageInput → Result ((Option
-    Std.U64) × arch_ring0.PageSupply × arch_abi.page_supply.PageInput)
+def arch_ring0.PageSupply.take_page
+  (self : arch_ring0.PageSupply) (input : arch_abi.page_supply.PageInput) :
+  Result ((Option Std.U64) × arch_ring0.PageSupply ×
+    arch_abi.page_supply.PageInput)
+  := do
+  if self.core.fault_depth != 0#usize
+  then
+    let (o, rc) ← arch_ring0.ReserveCore.pop self.core.reserve
+    let cf ← core.option.Option.Insts.CoreOpsTry_traitTry.branch o
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let i ← self.core.fault_pages_current + 1#usize
+      let i1 ← self.core.fault_pages_used + 1#usize
+      ok (some val,
+        {
+          core :=
+            {
+              self.core
+                with
+                reserve := rc, fault_pages_used := i1, fault_pages_current := i
+            }
+        }, input)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let o1 ←
+        core.option.Option.Insts.CoreOpsTry_traitFromResidualOptionNever.from_residual
+          Std.U64 residual
+      ok (o1, { core := { self.core with reserve := rc } }, input)
+  else
+    let (o, input1) ← arch_abi.page_supply.PageInput.take input
+    match o with
+    | none => ok (none, self, input1)
+    | some p => let i ← arch_abi.raw.page_number p
+                ok (some i, self, input1)
 
 /-- [arch_ring0::{arch_ring0::PageSupply}::retire]:
     Source: 'arch-abi/ring0/lib.rs', lines 194:4-194:46
     Name pattern: [arch_ring0::{arch_ring0::PageSupply}::retire]
     Visibility: public -/
 @[rust_fun "arch_ring0::{arch_ring0::PageSupply}::retire"]
-axiom arch_ring0.PageSupply.retire
-  :
-  arch_ring0.PageSupply → Std.U64 → Result (Std.U64 ×
-    arch_ring0.PageSupply)
+def arch_ring0.PageSupply.retire
+  (self : arch_ring0.PageSupply) (page : Std.U64) :
+  Result (Std.U64 × arch_ring0.PageSupply)
+  := do
+  let i ← lift (core.num.Usize.wrapping_add self.core.returned_count 1#usize)
+  ok (self.core.returned_head,
+    { core := { self.core with returned_head := page, returned_count := i } })
 
 /-- Trait declaration: [arch_ring0::FrameRefs]
     Source: 'arch-abi/ring0/lib.rs', lines 203:0-203:19
@@ -1083,24 +1820,408 @@ structure arch_ring0.mapping.EditMappings (Self : Type _) where
     arch_abi.mapping.MappingError) × Self)
   release : Self → arch_abi.mapping.PhysicalFrame → Result Self
 
+/-- [arch_ring0::mapping::mapped]:
+    Source: 'arch-abi/ring0/mapping.rs', lines 19:0-19:46
+    Name pattern: [arch_ring0::mapping::mapped] -/
+@[rust_fun "arch_ring0::mapping::mapped"]
+def arch_ring0.mapping.mapped
+  (entry : arch_ring0.page_entry.PageEntry) :
+  Result (Option arch_ring0.page_entry.Mapping)
+  := do
+  match entry with
+  | arch_ring0.page_entry.PageEntry.Absent => ok none
+  | arch_ring0.page_entry.PageEntry.Intercepted => ok none
+  | arch_ring0.page_entry.PageEntry.NoAccess mapping => ok (some mapping)
+  | arch_ring0.page_entry.PageEntry.ReadOnly mapping => ok (some mapping)
+  | arch_ring0.page_entry.PageEntry.Writable mapping => ok (some mapping)
+  | arch_ring0.page_entry.PageEntry.CopyOnWrite mapping => ok (some mapping)
+
+/-- [arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame]:
+    Source: 'arch-abi/ring0/page_entry.rs', lines 40:4-40:45
+    Name pattern: [arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame]
+    Visibility: public -/
+@[rust_fun "arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame"]
+def arch_ring0.page_entry.Backing.frame
+  (self : arch_ring0.page_entry.Backing) :
+  Result arch_abi.mapping.PhysicalFrame
+  := do
+  match self with
+  | arch_ring0.page_entry.Backing.Owned frame => ok frame
+  | arch_ring0.page_entry.Backing.Borrowed frame => ok frame
+
+/-- [arch_ring0::mapping::edit_loop]: loop 0:
+    Source: 'arch-abi/ring0/mapping.rs', lines 35:4-104:1
+    Name pattern: [arch_ring0::mapping::edit_loop] -/
+@[rust_loop, rust_fun "arch_ring0::mapping::edit_loop"]
+def arch_ring0.mapping.edit_loop_loop
+  {T0 : Type _} (EditMappingsInst : arch_ring0.mapping.EditMappings T0)
+  (ops : T0) (start : arch_abi.mapping.UserPage) (count : Std.Usize)
+  (operation : arch_abi.mapping.Edit) (zero : arch_abi.mapping.PhysicalFrame)
+  (completed : Std.Usize) :
+  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) × T0)
+  := do
+  if completed < count
+  then
+    let r ← arch_abi.mapping.UserPage.offset start completed
+    match r with
+    | core.result.Result.Ok p =>
+      let i ← count - completed
+      let (r1, ops1) ← EditMappingsInst.read_run ops p i
+      match r1 with
+      | core.result.Result.Ok r2 =>
+        let (entry, run) := r2
+        let o ← arch_ring0.mapping.mapped entry
+        match o with
+        | none =>
+          let completed1 ← completed + run
+          arch_ring0.mapping.edit_loop_loop EditMappingsInst ops1 start count
+            operation zero completed1
+        | some page_map =>
+          let (ops2, b, a, copy, next) ←
+            match operation with
+            | arch_abi.mapping.Edit.ReserveZero _ _ => fail panic
+            | arch_abi.mapping.Edit.Protect access executable =>
+              do
+              let a1 ←
+                arch_abi.mapping.Attributes.with_executable page_map.attributes
+                  executable
+              let b1 ←
+                core.cmp.PartialEq.ne.trait_default
+                  arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection
+                  access arch_abi.mapping.Protection.ReadWrite
+              let (ops3, entry1, b2, copy1) ←
+                if b1
+                then
+                  do
+                  let b3 ←
+                    match entry with
+                    | arch_ring0.page_entry.PageEntry.Absent => ok false
+                    | arch_ring0.page_entry.PageEntry.Intercepted => ok false
+                    | arch_ring0.page_entry.PageEntry.NoAccess _ => ok false
+                    | arch_ring0.page_entry.PageEntry.ReadOnly _ => ok false
+                    | arch_ring0.page_entry.PageEntry.Writable _ => ok false
+                    | arch_ring0.page_entry.PageEntry.CopyOnWrite _ => ok true
+                  let (b4, b5) ←
+                    if b3
+                    then
+                      match page_map.backing with
+                      | arch_ring0.page_entry.Backing.Owned _ =>
+                        ok (page_map.backing, false)
+                      | arch_ring0.page_entry.Backing.Borrowed frame =>
+                        do
+                        let b6 ←
+                          core.cmp.PartialEq.ne.trait_default
+                            arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame
+                            frame zero
+                        let b7 ← if b6
+                                   then ok true
+                                   else ok false
+                        ok (page_map.backing, b7)
+                    else ok (page_map.backing, false)
+                  ok (ops1, entry, b4, b5)
+                else ok (ops1, entry, page_map.backing, false)
+              let (b3, a2) ←
+                match access with
+                | arch_abi.mapping.Protection.None =>
+                  ok (b2, arch_abi.mapping.Access.None)
+                | arch_abi.mapping.Protection.ReadOnly =>
+                  ok (b2, arch_abi.mapping.Access.ReadOnly)
+                | arch_abi.mapping.Protection.ReadWrite =>
+                  do
+                  let b4 ←
+                    match entry1 with
+                    | arch_ring0.page_entry.PageEntry.Absent => ok false
+                    | arch_ring0.page_entry.PageEntry.Intercepted => ok false
+                    | arch_ring0.page_entry.PageEntry.NoAccess _ => ok false
+                    | arch_ring0.page_entry.PageEntry.ReadOnly _ => ok false
+                    | arch_ring0.page_entry.PageEntry.Writable _ => ok false
+                    | arch_ring0.page_entry.PageEntry.CopyOnWrite _ => ok true
+                  if b4
+                  then ok (b2, arch_abi.mapping.Access.CopyOnWrite)
+                  else
+                    let b5 ←
+                      match b2 with
+                      | arch_ring0.page_entry.Backing.Owned _ => ok true
+                      | arch_ring0.page_entry.Backing.Borrowed _ => ok false
+                    let a3 ←
+                      if b5
+                      then
+                        do
+                        let b6 ←
+                          match entry1 with
+                          | arch_ring0.page_entry.PageEntry.Absent => ok false
+                          | arch_ring0.page_entry.PageEntry.Intercepted =>
+                            ok false
+                          | arch_ring0.page_entry.PageEntry.NoAccess _ =>
+                            ok false
+                          | arch_ring0.page_entry.PageEntry.ReadOnly _ =>
+                            ok false
+                          | arch_ring0.page_entry.PageEntry.Writable _ =>
+                            ok true
+                          | arch_ring0.page_entry.PageEntry.CopyOnWrite _ =>
+                            ok false
+                        if b6
+                        then
+                          let pf ← arch_ring0.page_entry.Backing.frame b2
+                          let b7 ←
+                            arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+                              pf zero
+                          if b7
+                          then ok arch_abi.mapping.Access.CopyOnWrite
+                          else ok arch_abi.mapping.Access.ReadWrite
+                        else ok arch_abi.mapping.Access.CopyOnWrite
+                      else
+                        do
+                        let pf ← arch_ring0.page_entry.Backing.frame b2
+                        let b6 ←
+                          arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+                            pf zero
+                        if b6
+                        then ok arch_abi.mapping.Access.CopyOnWrite
+                        else ok arch_abi.mapping.Access.ReadWrite
+                    ok (b2, a3)
+              ok (ops3, b3, a1, copy1, a2)
+            | arch_abi.mapping.Edit.Discard =>
+              do
+              let a1 ←
+                match entry with
+                | arch_ring0.page_entry.PageEntry.Absent =>
+                  ok arch_abi.mapping.Access.CopyOnWrite
+                | arch_ring0.page_entry.PageEntry.Intercepted =>
+                  ok arch_abi.mapping.Access.CopyOnWrite
+                | arch_ring0.page_entry.PageEntry.NoAccess _ =>
+                  ok arch_abi.mapping.Access.None
+                | arch_ring0.page_entry.PageEntry.ReadOnly _ =>
+                  ok arch_abi.mapping.Access.ReadOnly
+                | arch_ring0.page_entry.PageEntry.Writable _ =>
+                  ok arch_abi.mapping.Access.CopyOnWrite
+                | arch_ring0.page_entry.PageEntry.CopyOnWrite _ =>
+                  ok arch_abi.mapping.Access.CopyOnWrite
+              ok (ops1, arch_ring0.page_entry.Backing.Borrowed zero,
+                page_map.attributes, false, a1)
+            | arch_abi.mapping.Edit.Intercept => fail panic
+            | arch_abi.mapping.Edit.Unmap => fail panic
+          if copy
+          then
+            let pf ← arch_ring0.page_entry.Backing.frame b
+            let (r3, ops3) ← EditMappingsInst.copy ops2 pf
+            match r3 with
+            | core.result.Result.Ok f =>
+              let next_entry ←
+                match next with
+                | arch_abi.mapping.Access.None =>
+                  ok (arch_ring0.page_entry.PageEntry.NoAccess
+                    {
+                      backing := (arch_ring0.page_entry.Backing.Owned f),
+                      attributes := a
+                    })
+                | arch_abi.mapping.Access.ReadOnly =>
+                  ok (arch_ring0.page_entry.PageEntry.ReadOnly
+                    {
+                      backing := (arch_ring0.page_entry.Backing.Owned f),
+                      attributes := a
+                    })
+                | arch_abi.mapping.Access.ReadWrite =>
+                  ok (arch_ring0.page_entry.PageEntry.Writable
+                    {
+                      backing := (arch_ring0.page_entry.Backing.Owned f),
+                      attributes := a
+                    })
+                | arch_abi.mapping.Access.CopyOnWrite =>
+                  ok (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                    {
+                      backing := (arch_ring0.page_entry.Backing.Owned f),
+                      attributes := a
+                    })
+              let (result, ops4) ←
+                EditMappingsInst.fill ops3 p 1#usize next_entry
+              let ops5 ← EditMappingsInst.release ops4 f
+              match result with
+              | core.result.Result.Ok _ =>
+                let completed1 ← completed + 1#usize
+                arch_ring0.mapping.edit_loop_loop EditMappingsInst ops5 start
+                  count operation zero completed1
+              | core.result.Result.Err failure =>
+                let i1 ← completed + failure.completed
+                ok (core.result.Result.Err { failure with completed := i1 },
+                  ops5)
+            | core.result.Result.Err error =>
+              ok (core.result.Result.Err { completed, error }, ops3)
+          else
+            let next_entry ←
+              match next with
+              | arch_abi.mapping.Access.None =>
+                ok (arch_ring0.page_entry.PageEntry.NoAccess
+                  { backing := b, attributes := a })
+              | arch_abi.mapping.Access.ReadOnly =>
+                ok (arch_ring0.page_entry.PageEntry.ReadOnly
+                  { backing := b, attributes := a })
+              | arch_abi.mapping.Access.ReadWrite =>
+                ok (arch_ring0.page_entry.PageEntry.Writable
+                  { backing := b, attributes := a })
+              | arch_abi.mapping.Access.CopyOnWrite =>
+                ok (arch_ring0.page_entry.PageEntry.CopyOnWrite
+                  { backing := b, attributes := a })
+            let (result, ops3) ← EditMappingsInst.fill ops2 p run next_entry
+            match result with
+            | core.result.Result.Ok _ =>
+              let completed1 ← completed + run
+              arch_ring0.mapping.edit_loop_loop EditMappingsInst ops3 start
+                count operation zero completed1
+            | core.result.Result.Err failure =>
+              let i1 ← completed + failure.completed
+              ok (core.result.Result.Err { failure with completed := i1 },
+                ops3)
+      | core.result.Result.Err error =>
+        ok (core.result.Result.Err { completed, error }, ops1)
+    | core.result.Result.Err error =>
+      ok (core.result.Result.Err { completed, error }, ops)
+  else ok (core.result.Result.Ok (), ops)
+partial_fixpoint
+
+/-- [arch_ring0::mapping::edit_loop]:
+    Source: 'arch-abi/ring0/mapping.rs', lines 27:0-33:31
+    Name pattern: [arch_ring0::mapping::edit_loop] -/
+@[reducible, rust_fun "arch_ring0::mapping::edit_loop"]
+def arch_ring0.mapping.edit_loop
+  {T0 : Type _} (EditMappingsInst : arch_ring0.mapping.EditMappings T0)
+  (ops : T0) (start : arch_abi.mapping.UserPage) (count : Std.Usize)
+  (operation : arch_abi.mapping.Edit) (zero : arch_abi.mapping.PhysicalFrame) :
+  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) × T0)
+  := do
+  arch_ring0.mapping.edit_loop_loop EditMappingsInst ops start count operation
+    zero 0#usize
+
 /-- [arch_ring0::mapping::assert_user_range]:
     Source: 'arch-abi/ring0/mapping.rs', lines 107:0-107:55
     Name pattern: [arch_ring0::mapping::assert_user_range]
     Visibility: public -/
 @[rust_fun "arch_ring0::mapping::assert_user_range"]
-axiom arch_ring0.mapping.assert_user_range
-  : arch_abi.mapping.UserPage → Std.Usize → Result Unit
+def arch_ring0.mapping.assert_user_range
+  (start : arch_abi.mapping.UserPage) (count : Std.Usize) : Result Unit := do
+  if count = 0#usize
+  then ok ()
+  else
+    let i ← count - 1#usize
+    let r ← arch_abi.mapping.UserPage.offset start i
+    let b ← core.result.Result.is_ok r
+    massert b
 
 /-- [arch_ring0::mapping::edit_range]:
     Source: 'arch-abi/ring0/mapping.rs', lines 111:0-113:31
     Name pattern: [arch_ring0::mapping::edit_range]
     Visibility: public -/
 @[rust_fun "arch_ring0::mapping::edit_range"]
-axiom arch_ring0.mapping.edit_range
-  {T0 : Type _} (EditMappingsInst : arch_ring0.mapping.EditMappings T0) :
-  T0 → arch_abi.mapping.UserPage → Std.Usize → arch_abi.mapping.Edit →
-    arch_abi.mapping.PhysicalFrame → Result ((core.result.Result Unit
-    arch_ring0.mapping.MappingFailure) × T0)
+def arch_ring0.mapping.edit_range
+  {T0 : Type _} (EditMappingsInst : arch_ring0.mapping.EditMappings T0)
+  (ops : T0) (start : arch_abi.mapping.UserPage) (count : Std.Usize)
+  (operation : arch_abi.mapping.Edit) (zero : arch_abi.mapping.PhysicalFrame) :
+  Result ((core.result.Result Unit arch_ring0.mapping.MappingFailure) × T0)
+  := do
+  arch_ring0.mapping.assert_user_range start count
+  if count = 0#usize
+  then ok (core.result.Result.Ok (), ops)
+  else
+    match operation with
+    | arch_abi.mapping.Edit.ReserveZero access executable =>
+      let a ← arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
+      let a1 ← arch_abi.mapping.Attributes.with_executable a executable
+      let entry ←
+        match access with
+        | arch_abi.mapping.Protection.None =>
+          ok (arch_ring0.page_entry.PageEntry.NoAccess
+            {
+              backing := (arch_ring0.page_entry.Backing.Borrowed zero),
+              attributes := a1
+            })
+        | arch_abi.mapping.Protection.ReadOnly =>
+          ok (arch_ring0.page_entry.PageEntry.ReadOnly
+            {
+              backing := (arch_ring0.page_entry.Backing.Borrowed zero),
+              attributes := a1
+            })
+        | arch_abi.mapping.Protection.ReadWrite =>
+          ok (arch_ring0.page_entry.PageEntry.CopyOnWrite
+            {
+              backing := (arch_ring0.page_entry.Backing.Borrowed zero),
+              attributes := a1
+            })
+      EditMappingsInst.fill ops start count entry
+    | arch_abi.mapping.Edit.Protect _ _ =>
+      arch_ring0.mapping.edit_loop EditMappingsInst ops start count operation
+        zero
+    | arch_abi.mapping.Edit.Discard =>
+      arch_ring0.mapping.edit_loop EditMappingsInst ops start count
+        arch_abi.mapping.Edit.Discard zero
+    | arch_abi.mapping.Edit.Intercept =>
+      EditMappingsInst.fill ops start count
+        arch_ring0.page_entry.PageEntry.Intercepted
+    | arch_abi.mapping.Edit.Unmap =>
+      EditMappingsInst.fill ops start count
+        arch_ring0.page_entry.PageEntry.Absent
+
+/-- [arch_ring0::page_entry::{impl core::cmp::PartialEq<arch_ring0::page_entry::Backing> for arch_ring0::page_entry::Backing}::eq]:
+    Source: 'arch-abi/ring0/page_entry.rs', lines 32:29-32:38
+    Name pattern: [arch_ring0::page_entry::{core::cmp::PartialEq<arch_ring0::page_entry::Backing, arch_ring0::page_entry::Backing>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "arch_ring0::page_entry::{core::cmp::PartialEq<arch_ring0::page_entry::Backing, arch_ring0::page_entry::Backing>}::eq"]
+def arch_ring0.page_entry.Backing.Insts.CoreCmpPartialEqBacking.eq
+  (self : arch_ring0.page_entry.Backing)
+  (other : arch_ring0.page_entry.Backing) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | arch_ring0.page_entry.Backing.Owned __self_0 =>
+      match other with
+      | arch_ring0.page_entry.Backing.Owned __arg1_0 =>
+        arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+          __self_0 __arg1_0
+      | arch_ring0.page_entry.Backing.Borrowed _ => fail panic
+    | arch_ring0.page_entry.Backing.Borrowed __self_0 =>
+      match other with
+      | arch_ring0.page_entry.Backing.Owned _ => fail panic
+      | arch_ring0.page_entry.Backing.Borrowed __arg1_0 =>
+        arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq
+          __self_0 __arg1_0
+  else ok false
+
+/-- [arch_ring0::page_entry::{impl core::cmp::PartialEq<arch_ring0::page_entry::Mapping> for arch_ring0::page_entry::Mapping}::eq]:
+    Source: 'arch-abi/ring0/page_entry.rs', lines 25:29-25:38
+    Name pattern: [arch_ring0::page_entry::{core::cmp::PartialEq<arch_ring0::page_entry::Mapping, arch_ring0::page_entry::Mapping>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "arch_ring0::page_entry::{core::cmp::PartialEq<arch_ring0::page_entry::Mapping, arch_ring0::page_entry::Mapping>}::eq"]
+def arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq
+  (self : arch_ring0.page_entry.Mapping)
+  (other : arch_ring0.page_entry.Mapping) :
+  Result Bool
+  := do
+  let b ←
+    arch_ring0.page_entry.Backing.Insts.CoreCmpPartialEqBacking.eq self.backing
+      other.backing
+  if b
+  then
+    arch_abi.mapping.Attributes.Insts.CoreCmpPartialEqAttributes.eq
+      self.attributes other.attributes
+  else ok false
+
+/-- Trait implementation: [arch_ring0::page_entry::{impl core::cmp::PartialEq<arch_ring0::page_entry::Mapping> for arch_ring0::page_entry::Mapping}]
+    Source: 'arch-abi/ring0/page_entry.rs', lines 25:29-25:38
+    Name pattern: [core::cmp::PartialEq<arch_ring0::page_entry::Mapping, arch_ring0::page_entry::Mapping>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::PartialEq<arch_ring0::page_entry::Mapping, arch_ring0::page_entry::Mapping>"]
+impl_def arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping :
+  core.cmp.PartialEq arch_ring0.page_entry.Mapping
+  arch_ring0.page_entry.Mapping := {
+  eq := arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping
+}
 
 /-- [arch_ring0::page_entry::{impl core::cmp::PartialEq<arch_ring0::page_entry::PageEntry> for arch_ring0::page_entry::PageEntry}::eq]:
     Source: 'arch-abi/ring0/page_entry.rs', lines 12:29-12:38
@@ -1108,18 +2229,59 @@ axiom arch_ring0.mapping.edit_range
     Visibility: public -/
 @[rust_fun
   "arch_ring0::page_entry::{core::cmp::PartialEq<arch_ring0::page_entry::PageEntry, arch_ring0::page_entry::PageEntry>}::eq"]
-axiom arch_ring0.page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry.eq
-  :
-  arch_ring0.page_entry.PageEntry → arch_ring0.page_entry.PageEntry →
-    Result Bool
-
-/-- [arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame]:
-    Source: 'arch-abi/ring0/page_entry.rs', lines 40:4-40:45
-    Name pattern: [arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame]
-    Visibility: public -/
-@[rust_fun "arch_ring0::page_entry::{arch_ring0::page_entry::Backing}::frame"]
-axiom arch_ring0.page_entry.Backing.frame
-  : arch_ring0.page_entry.Backing → Result arch_abi.mapping.PhysicalFrame
+def arch_ring0.page_entry.PageEntry.Insts.CoreCmpPartialEqPageEntry.eq
+  (self : arch_ring0.page_entry.PageEntry)
+  (other : arch_ring0.page_entry.PageEntry) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | arch_ring0.page_entry.PageEntry.Absent => ok true
+    | arch_ring0.page_entry.PageEntry.Intercepted => ok true
+    | arch_ring0.page_entry.PageEntry.NoAccess __self_0 =>
+      match other with
+      | arch_ring0.page_entry.PageEntry.Absent => ok true
+      | arch_ring0.page_entry.PageEntry.Intercepted => ok true
+      | arch_ring0.page_entry.PageEntry.NoAccess __arg1_0 =>
+        arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq __self_0
+          __arg1_0
+      | arch_ring0.page_entry.PageEntry.ReadOnly _ => ok true
+      | arch_ring0.page_entry.PageEntry.Writable _ => ok true
+      | arch_ring0.page_entry.PageEntry.CopyOnWrite _ => ok true
+    | arch_ring0.page_entry.PageEntry.ReadOnly __self_0 =>
+      match other with
+      | arch_ring0.page_entry.PageEntry.Absent => ok true
+      | arch_ring0.page_entry.PageEntry.Intercepted => ok true
+      | arch_ring0.page_entry.PageEntry.NoAccess _ => ok true
+      | arch_ring0.page_entry.PageEntry.ReadOnly __arg1_0 =>
+        arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq __self_0
+          __arg1_0
+      | arch_ring0.page_entry.PageEntry.Writable _ => ok true
+      | arch_ring0.page_entry.PageEntry.CopyOnWrite _ => ok true
+    | arch_ring0.page_entry.PageEntry.Writable __self_0 =>
+      match other with
+      | arch_ring0.page_entry.PageEntry.Absent => ok true
+      | arch_ring0.page_entry.PageEntry.Intercepted => ok true
+      | arch_ring0.page_entry.PageEntry.NoAccess _ => ok true
+      | arch_ring0.page_entry.PageEntry.ReadOnly _ => ok true
+      | arch_ring0.page_entry.PageEntry.Writable __arg1_0 =>
+        arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq __self_0
+          __arg1_0
+      | arch_ring0.page_entry.PageEntry.CopyOnWrite _ => ok true
+    | arch_ring0.page_entry.PageEntry.CopyOnWrite __self_0 =>
+      match other with
+      | arch_ring0.page_entry.PageEntry.Absent => ok true
+      | arch_ring0.page_entry.PageEntry.Intercepted => ok true
+      | arch_ring0.page_entry.PageEntry.NoAccess _ => ok true
+      | arch_ring0.page_entry.PageEntry.ReadOnly _ => ok true
+      | arch_ring0.page_entry.PageEntry.Writable _ => ok true
+      | arch_ring0.page_entry.PageEntry.CopyOnWrite __arg1_0 =>
+        arch_ring0.page_entry.Mapping.Insts.CoreCmpPartialEqMapping.eq __self_0
+          __arg1_0
+  else ok false
 
 /-- [arch_x86_core::boot_paging::BOOT_KERNEL_PAGES]
     Source: 'arch-x86/core/src/boot_paging.rs', lines 15:0-15:48
@@ -2637,10 +3799,9 @@ def live_paging.slot_address
   let i ← x86_defs.NUM_PAGES
   massert (index < i)
   let i1 ← pagingEntryInst.epp
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← i2 / i1
-  let i4 ← index * i3
-  x86_defs.PAGE_TABLE_BASE + i4
+  let i2 ← arch_abi.PAGE_SIZE / i1
+  let i3 ← index * i2
+  x86_defs.PAGE_TABLE_BASE + i3
 
 /-- [arch_x86_core::live_paging::load_entry]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 27:0-29:1
@@ -2678,9 +3839,8 @@ def live_paging.current_root_phys
     let i ← paging.CpuPaging.recursive_idx ctx.state.paging
     let t ← live_paging.load_entry hardwareHardwareInst ctx.hw i
     let i1 ← pagingEntryInst.page t
-    let i2 ← arch_abi.PAGE_SIZE
-    let i3 ← lift (UScalar.cast .U64 i2)
-    i1 * i3
+    let i2 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    i1 * i2
 
 /-- [arch_x86_core::live_paging::physical_page_in]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 94:0-96:1
@@ -2692,9 +3852,8 @@ def live_paging.physical_page_in
   (vaddr : Std.Usize) :
   Result Std.U64
   := do
-  let i ← arch_abi.PAGE_SIZE
-  let i1 ← vaddr / i
-  let t ← live_paging.load_entry hardwareHardwareInst hw i1
+  let i ← vaddr / arch_abi.PAGE_SIZE
+  let t ← live_paging.load_entry hardwareHardwareInst hw i
   pagingEntryInst.page t
 
 /-- [arch_x86_core::paging::kernel_root_slot]:
@@ -2795,10 +3954,9 @@ def live_paging.publish_kernel_root
   let i ← pagingEntryInst.epp
   massert (index < i)
   let m ← hardwareHardwareInst.machine hw
-  let i1 ← arch_abi.PAGE_SIZE
-  let i2 ← i1 / i
-  let i3 ← index * i2
-  let address ← m.kernel_root + i3
+  let i1 ← arch_abi.PAGE_SIZE / i
+  let i2 ← index * i1
+  let address ← m.kernel_root + i2
   let hw1 ←
     live_paging.write_entry_at hardwareHardwareInst.X86Inst pagingEntryInst hw
       address entry
@@ -3311,17 +4469,16 @@ def boot_paging.init_secondary_pae
     live_paging.physical_page_in paging.Entry64.Insts.Arch_x86_corePagingEntry
       hardwareHardwareHEntry64Clause0_GuardClause0_FaultSampleInst ctx2.hw
       hw_va
-  let i3 ← arch_abi.PAGE_SIZE
-  let i4 ← lift (UScalar.cast .U64 i3)
-  let i5 ← i2 * i4
-  let i6 ← hw_va % i3
-  let i7 ← lift (UScalar.cast .U64 i6)
-  let hw_phys ← i5 + i7
-  let i8 ←
+  let i3 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i4 ← i2 * i3
+  let i5 ← hw_va % arch_abi.PAGE_SIZE
+  let i6 ← lift (UScalar.cast .U64 i5)
+  let hw_phys ← i4 + i6
+  let i7 ←
     hardwareHardwareHEntry64Clause0_GuardClause0_FaultSampleInst.pml4_window
   let pml4_page ←
     live_paging.physical_page_in paging.Entry64.Insts.Arch_x86_corePagingEntry
-      hardwareHardwareHEntry64Clause0_GuardClause0_FaultSampleInst ctx2.hw i8
+      hardwareHardwareHEntry64Clause0_GuardClause0_FaultSampleInst ctx2.hw i7
   let e ←
     paging.Entry.new.default paging.Entry64.Insts.Arch_x86_corePagingEntry
       root_page true false
@@ -3336,28 +4493,28 @@ def boot_paging.init_secondary_pae
   let phys_bits ← cpu.CpuCapabilities.physical_address_bits m.caps
   let e2 ← Array.index_usize root2 0#usize
   let o ← paging.encode_pae_pdpte e2 phys_bits
-  let i9 ←
+  let i8 ←
     core.option.Option.expect o (toStr
       "virtual root has a directory outside the CPU\'s physical address width")
   let e3 ← Array.index_usize root2 1#usize
   let o1 ← paging.encode_pae_pdpte e3 phys_bits
-  let i10 ←
+  let i9 ←
     core.option.Option.expect o1 (toStr
       "virtual root has a directory outside the CPU\'s physical address width")
   let e4 ← Array.index_usize root2 2#usize
   let o2 ← paging.encode_pae_pdpte e4 phys_bits
-  let i11 ←
+  let i10 ←
     core.option.Option.expect o2 (toStr
       "virtual root has a directory outside the CPU\'s physical address width")
   let e5 ← Array.index_usize root2 3#usize
   let o3 ← paging.encode_pae_pdpte e5 phys_bits
-  let i12 ←
+  let i11 ←
     core.option.Option.expect o3 (toStr
       "virtual root has a directory outside the CPU\'s physical address width")
-  let i13 ← lift (UScalar.cast .U32 hw_phys)
+  let i12 ← lift (UScalar.cast .U32 hw_phys)
   let t ←
     hardwareHardwareHEntry64Clause0_GuardClause0_FaultSampleInst.X86Inst.write_cr3
-      ctx2.hw i13
+      ctx2.hw i12
   ok
     ({
        hw := t,
@@ -3369,7 +4526,7 @@ def boot_paging.init_secondary_pae
                {
                  ctx2.state.paging
                    with
-                   hw_pdpt := (Array.make 4#usize [ i9, i10, i11, i12 ])
+                   hw_pdpt := (Array.make 4#usize [ i8, i9, i10, i11 ])
                }
          }
      }, root2)
@@ -3393,13 +4550,12 @@ def boot_paging.init_secondary_legacy
     paging.Entry.new.default paging.Entry32.Insts.Arch_x86_corePagingEntry
       root_page true false
   let root1 ← Array.update root 768#usize e
-  let i1 ← arch_abi.PAGE_SIZE
-  let i2 ← lift (UScalar.cast .U64 i1)
-  let i3 ← root_page * i2
-  let i4 ← lift (UScalar.cast .U32 i3)
+  let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i2 ← root_page * i1
+  let i3 ← lift (UScalar.cast .U32 i2)
   let t ←
     hardwareHardwareHEntry32Clause0_GuardClause0_FaultSampleInst.X86Inst.write_cr3
-      ctx.hw i4
+      ctx.hw i3
   ok
     ({
        hw := t,
@@ -3443,45 +4599,45 @@ partial_fixpoint
 def boot_paging.read_boot_physical_loop0
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (hw : H) (physical : Std.U64) (out : Slice Std.U8) (window : Std.Usize)
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (hw : H)
+  (physical : Std.U64) (out : Slice Std.U8) (window : Std.Usize)
   (slot : Std.Usize) (done1 : Std.Usize) :
   Result (Bool × H × (Slice Std.U8))
   := do
-  let i1 := Slice.len out
-  if done1 < i1
+  let i := Slice.len out
+  if done1 < i
   then
-    let i2 := Slice.len out
-    let i3 ← i2 - done1
-    let i4 ← lift (UScalar.cast .Usize physical)
-    let i5 ← lift (i4 &&& 4095#usize)
-    let i6 ← i - i5
-    let count ← lift (core.cmp.impls.OrdUsize.min i3 i6)
-    let i7 ← lift (~~~ 4095#u64)
-    let base ← lift (physical &&& i7)
-    let i8 ← pagingEntryInst.addr_mask
-    let i9 ← lift (~~~ i8)
-    let i10 ← lift (base &&& i9)
-    if i10 != 0#u64
+    let i1 := Slice.len out
+    let i2 ← i1 - done1
+    let i3 ← lift (UScalar.cast .Usize physical)
+    let i4 ← lift (i3 &&& 4095#usize)
+    let i5 ← arch_abi.PAGE_SIZE - i4
+    let count ← lift (core.cmp.impls.OrdUsize.min i2 i5)
+    let i6 ← lift (~~~ 4095#u64)
+    let base ← lift (physical &&& i6)
+    let i7 ← pagingEntryInst.addr_mask
+    let i8 ← lift (~~~ i7)
+    let i9 ← lift (base &&& i8)
+    if i9 != 0#u64
     then ok (false, hw, out)
     else
-      let i11 ← base >>> 12#i32
-      let t ← pagingEntryInst.new i11 false false
+      let i10 ← base >>> 12#i32
+      let t ← pagingEntryInst.new i10 false false
       let (old, hw1) ← live_paging.swap_entry hardwareHardwareInst hw slot t
       let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 window
-      let i12 ← lift (UScalar.cast .Usize physical)
-      let i13 ← lift (i12 &&& 4095#usize)
-      let src ← window + i13
+      let i11 ← lift (UScalar.cast .Usize physical)
+      let i12 ← lift (i11 &&& 4095#usize)
+      let src ← window + i12
       let out1 ←
         boot_paging.read_boot_physical_loop0_loop0 hardwareHardwareInst
           { start := 0#usize, «end» := count } hw2 out done1 src
       let (_, hw3) ← live_paging.swap_entry hardwareHardwareInst hw2 slot old
       let hw4 ← hardwareHardwareInst.X86Inst.invlpg hw3 window
-      let i14 ← lift (UScalar.cast .U64 count)
-      let physical1 ← physical + i14
+      let i13 ← lift (UScalar.cast .U64 count)
+      let physical1 ← physical + i13
       let done2 ← done1 + count
       boot_paging.read_boot_physical_loop0 hardwareHardwareInst pagingEntryInst
-        i hw4 physical1 out1 window slot done2
+        hw4 physical1 out1 window slot done2
   else ok (true, hw, out)
 partial_fixpoint
 
@@ -3504,12 +4660,10 @@ def boot_paging.read_boot_physical
   if b1
   then ok (false, hw, out)
   else
-    let i2 ← arch_abi.LOW_MEM_BASE
-    let window ← i2 + 1044480#usize
-    let i3 ← arch_abi.PAGE_SIZE
-    let slot ← window / i3
+    let window ← arch_abi.LOW_MEM_BASE + 1044480#usize
+    let slot ← window / arch_abi.PAGE_SIZE
     boot_paging.read_boot_physical_loop0 hardwareHardwareInst pagingEntryInst
-      i3 hw physical out window slot 0#usize
+      hw physical out window slot 0#usize
 
 /-- [arch_x86_core::paging::KernelWrite]
     Source: 'arch-x86/core/src/paging.rs', lines 913:0-916:1
@@ -3521,10 +4675,8 @@ structure paging.KernelWrite (E : Type _) where
 /-- [arch_x86_core::paging::KERNEL_LEAF_FIRST]
     Source: 'arch-x86/core/src/paging.rs', lines 872:0-872:78 -/
 @[global_simps, irreducible]
-def paging.KERNEL_LEAF_FIRST : Result Std.Usize := do
-  let i ← arch_abi.LOW_MEM_BASE
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.KERNEL_LEAF_FIRST : Result Std.Usize :=
+  arch_abi.LOW_MEM_BASE / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::is_kernel_leaf]:
     Source: 'arch-x86/core/src/paging.rs', lines 893:0-895:1 -/
@@ -3660,16 +4812,15 @@ def boot_paging.map_boot_mmio_leaf
         live_paging.write_kernel hardwareHardwareInst pagingEntryInst ctx.hw w
       live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst
         { ctx with hw := t2 }
-  let i1 ← arch_abi.PAGE_SIZE
-  let i2 ← lift (UScalar.cast .U64 i1)
-  let i3 ← phys / i2
-  let entry ← pagingEntryInst.new i3 true false
-  let i4 ← pagingEntryInst.raw entry
-  let i5 ← paging.flags.CACHE_DISABLE
-  let i6 ← lift (i4 ||| i5)
-  let entry1 ← pagingEntryInst.set_raw entry i6
-  let i7 ← pagingEntryInst.raw entry1
-  let kw ← live_paging.kernel_leaf pagingEntryInst page i7
+  let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i2 ← phys / i1
+  let entry ← pagingEntryInst.new i2 true false
+  let i3 ← pagingEntryInst.raw entry
+  let i4 ← paging.flags.CACHE_DISABLE
+  let i5 ← lift (i3 ||| i4)
+  let entry1 ← pagingEntryInst.set_raw entry i5
+  let i6 ← pagingEntryInst.raw entry1
+  let kw ← live_paging.kernel_leaf pagingEntryInst page i6
   let (_, t1) ←
     live_paging.write_kernel hardwareHardwareInst pagingEntryInst ctx1.hw kw
   ok { ctx1 with hw := t1 }
@@ -4079,16 +5230,14 @@ def core_state.physical_page_limit_for
   if b
   then
     let i ← 1#u64 <<< 32#i32
-    let i1 ← arch_abi.PAGE_SIZE
-    let i2 ← lift (UScalar.cast .U64 i1)
-    i / i2
+    let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    i / i1
   else
     let m ← hardwareHardwareInst.machine ctx.hw
     let i ← cpu.CpuCapabilities.physical_address_bits m.caps
     let i1 ← 1#u64 <<< i
-    let i2 ← arch_abi.PAGE_SIZE
-    let i3 ← lift (UScalar.cast .U64 i2)
-    i1 / i3
+    let i2 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    i1 / i2
 
 /-- [arch_x86_core::cpu::{impl core::clone::Clone for arch_x86_core::cpu::CpuCapabilities}::clone]:
     Source: 'arch-x86/core/src/cpu.rs', lines 3:9-3:14
@@ -5200,9 +6349,8 @@ def descriptors.sanitize_ring3_rflags_core
   let i5 ← lift (UScalar.cast .U64 i4)
   let i6 ← lift (~~~ i5)
   let i7 ← lift (rflags3 &&& i6)
-  let i8 ← arch_abi.eflags.IOPL_SHIFT
-  let i9 ← 1#u64 <<< i8
-  ok (i7 ||| i9)
+  let i8 ← 1#u64 <<< arch_abi.eflags.IOPL_SHIFT
+  ok (i7 ||| i8)
 
 /-- [arch_x86_core::descriptors::guest_exit_core]:
     Source: 'arch-x86/core/src/descriptors.rs', lines 245:0-251:1
@@ -5359,16 +6507,15 @@ def live_paging.reload_kernel_root
                 then ok 5#usize
                 else ok 769#usize
   let i ← pagingEntryInst.epp
-  let i1 ← arch_abi.PAGE_SIZE
-  let size ← i1 / i
+  let size ← arch_abi.PAGE_SIZE / i
   let root ← hardwareHardwareInst.root_window
   let m ← hardwareHardwareInst.machine hw
-  let i2 ← first * size
-  let i3 ← root + i2
-  let i4 ← m.kernel_root + i2
-  let i5 ← i - first
-  let i6 ← i5 * size
-  hardwareHardwareInst.X86Inst.copy hw i3 i4 i6
+  let i1 ← first * size
+  let i2 ← root + i1
+  let i3 ← m.kernel_root + i1
+  let i4 ← i - first
+  let i5 ← i4 * size
+  hardwareHardwareInst.X86Inst.copy hw i2 i3 i5
 
 /-- [arch_x86_core::live_paging::refresh_kernel_mappings_for]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 57:0-69:1
@@ -5444,59 +6591,47 @@ def segments.set_tls_entry
 /-- [arch_x86_core::paging::USB_WINDOW_END]
     Source: 'arch-x86/core/src/paging.rs', lines 883:0-883:77 -/
 @[global_simps, irreducible]
-def paging.USB_WINDOW_END : Result Std.Usize := do
-  let i ← arch_abi.USB_WINDOW_END
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.USB_WINDOW_END : Result Std.Usize :=
+  arch_abi.USB_WINDOW_END / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::USB_WINDOW_FIRST]
     Source: 'arch-x86/core/src/paging.rs', lines 882:0-882:80 -/
 @[global_simps, irreducible]
-def paging.USB_WINDOW_FIRST : Result Std.Usize := do
-  let i ← arch_abi.USB_WINDOW_BASE
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.USB_WINDOW_FIRST : Result Std.Usize :=
+  arch_abi.USB_WINDOW_BASE / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::FB_WINDOW_END]
     Source: 'arch-x86/core/src/paging.rs', lines 881:0-881:79
     Visibility: public -/
 @[global_simps, irreducible]
-def paging.FB_WINDOW_END : Result Std.Usize := do
-  let i ← arch_abi.FB_WINDOW_END
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.FB_WINDOW_END : Result Std.Usize :=
+  arch_abi.FB_WINDOW_END / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::FB_WINDOW_FIRST]
     Source: 'arch-x86/core/src/paging.rs', lines 880:0-880:78 -/
 @[global_simps, irreducible]
-def paging.FB_WINDOW_FIRST : Result Std.Usize := do
-  let i ← arch_abi.FB_WINDOW_BASE
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.FB_WINDOW_FIRST : Result Std.Usize :=
+  arch_abi.FB_WINDOW_BASE / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::DEVICE_WINDOW_END]
     Source: 'arch-x86/core/src/paging.rs', lines 879:0-879:83 -/
 @[global_simps, irreducible]
 def paging.DEVICE_WINDOW_END : Result Std.Usize := do
   let i ← arch_abi.DEVICE_WINDOW_END
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+  i / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::DEVICE_WINDOW_FIRST]
     Source: 'arch-x86/core/src/paging.rs', lines 878:0-878:86 -/
 @[global_simps, irreducible]
 def paging.DEVICE_WINDOW_FIRST : Result Std.Usize := do
   let i ← arch_abi.DEVICE_WINDOW_BASE
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+  i / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::LOW_WINDOW_FIRST]
     Source: 'arch-x86/core/src/paging.rs', lines 876:0-876:77 -/
 @[global_simps, irreducible]
-def paging.LOW_WINDOW_FIRST : Result Std.Usize := do
-  let i ← arch_abi.LOW_MEM_BASE
-  let i1 ← arch_abi.PAGE_SIZE
-  i / i1
+def paging.LOW_WINDOW_FIRST : Result Std.Usize :=
+  arch_abi.LOW_MEM_BASE / arch_abi.PAGE_SIZE
 
 /-- [arch_x86_core::paging::LOW_WINDOW_END]
     Source: 'arch-x86/core/src/paging.rs', lines 877:0-877:55 -/
@@ -5642,8 +6777,7 @@ def live_paging.temp_swap_in
   Result (Std.U64 × H)
   := do
   let i ← hardwareHardwareInst.temp_window
-  let i1 ← arch_abi.PAGE_SIZE
-  let vpage ← i / i1
+  let vpage ← i / arch_abi.PAGE_SIZE
   let b ← hardwareHardwareInst.pagingEntryInst.is_pae
   let raw ←
     if b
@@ -5665,8 +6799,8 @@ def live_paging.temp_swap_in
     live_paging.write_kernel hardwareHardwareInst
       hardwareHardwareInst.pagingEntryInst hw w
   let old_page ← hardwareHardwareInst.pagingEntryInst.page t
-  let i2 ← vpage * i1
-  let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 i2
+  let i1 ← vpage * arch_abi.PAGE_SIZE
+  let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 i1
   ok (old_page, hw2)
 
 /-- [arch_x86_core::live_paging::write_link]:
@@ -5714,9 +6848,8 @@ def live_paging.swap_window
   (address : Std.Usize) (entry : Clause0_Slot) :
   Result (Clause0_Slot × H)
   := do
-  let i ← arch_abi.PAGE_SIZE
-  let i1 ← address / i
-  let (old, hw1) ← live_paging.swap_entry hardwareHardwareInst hw i1 entry
+  let i ← address / arch_abi.PAGE_SIZE
+  let (old, hw1) ← live_paging.swap_entry hardwareHardwareInst hw i entry
   let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 address
   ok (old, hw2)
 
@@ -5736,16 +6869,13 @@ def live_paging.copy_frame
     let t ← hardwareHardwareInst.pagingEntryInst.new src true false
     let (saved_src, hw1) ←
       live_paging.swap_window hardwareHardwareInst hw base t
-    let i ← arch_abi.PAGE_SIZE
-    let i1 ← base + i
+    let i ← base + arch_abi.PAGE_SIZE
     let t1 ← hardwareHardwareInst.pagingEntryInst.new dst true false
     let (saved_dst, hw2) ←
-      live_paging.swap_window hardwareHardwareInst hw1 i1 t1
-    let i2 ← base + i
-    let hw3 ← hardwareHardwareInst.X86Inst.copy hw2 i2 base i
-    let i3 ← base + i
+      live_paging.swap_window hardwareHardwareInst hw1 i t1
+    let hw3 ← hardwareHardwareInst.X86Inst.copy hw2 i base arch_abi.PAGE_SIZE
     let (_, hw4) ←
-      live_paging.swap_window hardwareHardwareInst hw3 i3 saved_dst
+      live_paging.swap_window hardwareHardwareInst hw3 i saved_dst
     let (_, hw5) ←
       live_paging.swap_window hardwareHardwareInst hw4 base saved_src
     ok hw5
@@ -5818,10 +6948,9 @@ def live_paging.temp_entry_address
   := do
   let i1 ← pagingEntryInst.epp
   massert (i < i1)
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← i2 / i1
-  let i4 ← i * i3
-  temp + i4
+  let i2 ← arch_abi.PAGE_SIZE / i1
+  let i3 ← i * i2
+  temp + i3
 
 /-- [arch_x86_core::live_paging::read_child]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 338:0-340:1 -/
@@ -5832,12 +6961,11 @@ def live_paging.read_child
   Result Clause0_Slot
   := do
   let i1 ← hardwareHardwareInst.temp_window
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← i1 + i2
-  let i4 ←
-    live_paging.temp_entry_address hardwareHardwareInst.pagingEntryInst i3 i
+  let i2 ← i1 + arch_abi.PAGE_SIZE
+  let i3 ←
+    live_paging.temp_entry_address hardwareHardwareInst.pagingEntryInst i2 i
   live_paging.read_entry_at hardwareHardwareInst.X86Inst
-    hardwareHardwareInst.pagingEntryInst hw i4
+    hardwareHardwareInst.pagingEntryInst hw i3
 
 /-- [arch_x86_core::live_paging::write_child]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 333:0-336:1 -/
@@ -5849,10 +6977,9 @@ def live_paging.write_child
   Result H
   := do
   let i1 ← hardwareHardwareInst.temp_window
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← i1 + i2
+  let i2 ← i1 + arch_abi.PAGE_SIZE
   let address ←
-    live_paging.temp_entry_address hardwareHardwareInst.pagingEntryInst i3 i
+    live_paging.temp_entry_address hardwareHardwareInst.pagingEntryInst i2 i
   live_paging.write_entry_at hardwareHardwareInst.X86Inst
     hardwareHardwareInst.pagingEntryInst hw address entry
 
@@ -5866,8 +6993,7 @@ def live_paging.swap_destination
   Result (Clause0_Slot × H)
   := do
   let i ← hardwareHardwareInst.temp_window
-  let i1 ← arch_abi.PAGE_SIZE
-  let address ← i + i1
+  let address ← i + arch_abi.PAGE_SIZE
   live_paging.swap_window hardwareHardwareInst hw address entry
 
 /-- [arch_x86_core::paging::share_and_copy_from_phys_low]: loop 0:
@@ -5972,9 +7098,8 @@ def paging.cow_entry_core
   if idx < paging.PAGE_TABLE_BASE_IDX
   then
     let ctx1 ← paging.cow_leaf EntryInst hardwareHardwareInst ctx idx
-    let i ← arch_abi.PAGE_SIZE
-    let i1 ← idx * i
-    let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i1
+    let i ← idx * arch_abi.PAGE_SIZE
+    let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i
     ok { ctx1 with hw := t }
   else
     let cur ← live_paging.load_entry hardwareHardwareInst ctx.hw idx
@@ -6185,9 +7310,8 @@ def page_fault.resolve_low_pf_core
                   let b3 ← pagingEntryInst.hw_writable entry
                   if b3
                   then
-                    let i8 ← arch_abi.PAGE_SIZE
-                    let i9 ← index * i8
-                    let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i9
+                    let i8 ← index * arch_abi.PAGE_SIZE
+                    let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i8
                     ok (true, { ctx1 with hw := t })
                   else
                     let b4 ←
@@ -6198,15 +7322,13 @@ def page_fault.resolve_low_pf_core
                       let ctx2 ←
                         paging.cow_entry_core pagingEntryInst
                           hardwareHardwareInst ctx1 index
-                      let i8 ← arch_abi.PAGE_SIZE
-                      let i9 ← index * i8
-                      let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i9
+                      let i8 ← index * arch_abi.PAGE_SIZE
+                      let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i8
                       ok (true, { ctx2 with hw := t })
                     else ok (false, ctx1)
               else
-                let i6 ← arch_abi.PAGE_SIZE
-                let i7 ← index * i6
-                let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i7
+                let i6 ← index * arch_abi.PAGE_SIZE
+                let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i6
                 ok (true, { ctx1 with hw := t })
           else
             let i3 ← lift (error &&& 2#u64)
@@ -6220,9 +7342,8 @@ def page_fault.resolve_low_pf_core
                 let b3 ← pagingEntryInst.hw_writable entry
                 if b3
                 then
-                  let i6 ← arch_abi.PAGE_SIZE
-                  let i7 ← index * i6
-                  let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i7
+                  let i6 ← index * arch_abi.PAGE_SIZE
+                  let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i6
                   ok (true, { ctx1 with hw := t })
                 else
                   let b4 ←
@@ -6233,15 +7354,13 @@ def page_fault.resolve_low_pf_core
                     let ctx2 ←
                       paging.cow_entry_core pagingEntryInst
                         hardwareHardwareInst ctx1 index
-                    let i6 ← arch_abi.PAGE_SIZE
-                    let i7 ← index * i6
-                    let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i7
+                    let i6 ← index * arch_abi.PAGE_SIZE
+                    let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i6
                     ok (true, { ctx2 with hw := t })
                   else ok (false, ctx1)
             else
-              let i4 ← arch_abi.PAGE_SIZE
-              let i5 ← index * i4
-              let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i5
+              let i4 ← index * arch_abi.PAGE_SIZE
+              let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i4
               ok (true, { ctx1 with hw := t })
         else
           let i2 ← lift (error &&& 2#u64)
@@ -6255,9 +7374,8 @@ def page_fault.resolve_low_pf_core
               let b3 ← pagingEntryInst.hw_writable entry
               if b3
               then
-                let i5 ← arch_abi.PAGE_SIZE
-                let i6 ← index * i5
-                let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i6
+                let i5 ← index * arch_abi.PAGE_SIZE
+                let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i5
                 ok (true, { ctx1 with hw := t })
               else
                 let b4 ←
@@ -6268,15 +7386,13 @@ def page_fault.resolve_low_pf_core
                   let ctx2 ←
                     paging.cow_entry_core pagingEntryInst hardwareHardwareInst
                       ctx1 index
-                  let i5 ← arch_abi.PAGE_SIZE
-                  let i6 ← index * i5
-                  let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i6
+                  let i5 ← index * arch_abi.PAGE_SIZE
+                  let t ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i5
                   ok (true, { ctx2 with hw := t })
                 else ok (false, ctx1)
           else
-            let i3 ← arch_abi.PAGE_SIZE
-            let i4 ← index * i3
-            let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i4
+            let i3 ← index * arch_abi.PAGE_SIZE
+            let t ← hardwareHardwareInst.X86Inst.invlpg ctx1.hw i3
             ok (true, { ctx1 with hw := t })
     else
       let i ← pagingEntryInst.raw entry
@@ -6334,9 +7450,8 @@ def page_fault.resolve_low_pf_core
                     let b3 ← pagingEntryInst.hw_writable entry1
                     if b3
                     then
-                      let i12 ← arch_abi.PAGE_SIZE
-                      let i13 ← index * i12
-                      let t1 ← hardwareHardwareInst.X86Inst.invlpg t i13
+                      let i12 ← index * arch_abi.PAGE_SIZE
+                      let t1 ← hardwareHardwareInst.X86Inst.invlpg t i12
                       ok (true, { hw := t1, state := cs })
                     else
                       let b4 ←
@@ -6346,16 +7461,14 @@ def page_fault.resolve_low_pf_core
                         let ctx2 ←
                           paging.cow_entry_core pagingEntryInst
                             hardwareHardwareInst { hw := t, state := cs } index
-                        let i12 ← arch_abi.PAGE_SIZE
-                        let i13 ← index * i12
+                        let i12 ← index * arch_abi.PAGE_SIZE
                         let t1 ←
-                          hardwareHardwareInst.X86Inst.invlpg ctx2.hw i13
+                          hardwareHardwareInst.X86Inst.invlpg ctx2.hw i12
                         ok (true, { ctx2 with hw := t1 })
                       else ok (false, { hw := t, state := cs })
                 else
-                  let i10 ← arch_abi.PAGE_SIZE
-                  let i11 ← index * i10
-                  let t1 ← hardwareHardwareInst.X86Inst.invlpg t i11
+                  let i10 ← index * arch_abi.PAGE_SIZE
+                  let t1 ← hardwareHardwareInst.X86Inst.invlpg t i10
                   ok (true, { hw := t1, state := cs })
             else
               let i7 ← lift (error &&& 2#u64)
@@ -6369,9 +7482,8 @@ def page_fault.resolve_low_pf_core
                   let b3 ← pagingEntryInst.hw_writable entry1
                   if b3
                   then
-                    let i10 ← arch_abi.PAGE_SIZE
-                    let i11 ← index * i10
-                    let t1 ← hardwareHardwareInst.X86Inst.invlpg t i11
+                    let i10 ← index * arch_abi.PAGE_SIZE
+                    let t1 ← hardwareHardwareInst.X86Inst.invlpg t i10
                     ok (true, { hw := t1, state := cs })
                   else
                     let b4 ←
@@ -6381,16 +7493,14 @@ def page_fault.resolve_low_pf_core
                       let ctx2 ←
                         paging.cow_entry_core pagingEntryInst
                           hardwareHardwareInst { hw := t, state := cs } index
-                      let i10 ← arch_abi.PAGE_SIZE
-                      let i11 ← index * i10
+                      let i10 ← index * arch_abi.PAGE_SIZE
                       let t1 ←
-                        hardwareHardwareInst.X86Inst.invlpg ctx2.hw i11
+                        hardwareHardwareInst.X86Inst.invlpg ctx2.hw i10
                       ok (true, { ctx2 with hw := t1 })
                     else ok (false, { hw := t, state := cs })
               else
-                let i8 ← arch_abi.PAGE_SIZE
-                let i9 ← index * i8
-                let t1 ← hardwareHardwareInst.X86Inst.invlpg t i9
+                let i8 ← index * arch_abi.PAGE_SIZE
+                let t1 ← hardwareHardwareInst.X86Inst.invlpg t i8
                 ok (true, { hw := t1, state := cs })
           else
             let i6 ← lift (error &&& 2#u64)
@@ -6404,9 +7514,8 @@ def page_fault.resolve_low_pf_core
                 let b3 ← pagingEntryInst.hw_writable entry1
                 if b3
                 then
-                  let i9 ← arch_abi.PAGE_SIZE
-                  let i10 ← index * i9
-                  let t1 ← hardwareHardwareInst.X86Inst.invlpg t i10
+                  let i9 ← index * arch_abi.PAGE_SIZE
+                  let t1 ← hardwareHardwareInst.X86Inst.invlpg t i9
                   ok (true, { hw := t1, state := cs })
                 else
                   let b4 ←
@@ -6416,15 +7525,13 @@ def page_fault.resolve_low_pf_core
                     let ctx2 ←
                       paging.cow_entry_core pagingEntryInst
                         hardwareHardwareInst { hw := t, state := cs } index
-                    let i9 ← arch_abi.PAGE_SIZE
-                    let i10 ← index * i9
-                    let t1 ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i10
+                    let i9 ← index * arch_abi.PAGE_SIZE
+                    let t1 ← hardwareHardwareInst.X86Inst.invlpg ctx2.hw i9
                     ok (true, { ctx2 with hw := t1 })
                   else ok (false, { hw := t, state := cs })
             else
-              let i7 ← arch_abi.PAGE_SIZE
-              let i8 ← index * i7
-              let t1 ← hardwareHardwareInst.X86Inst.invlpg t i8
+              let i7 ← index * arch_abi.PAGE_SIZE
+              let t1 ← hardwareHardwareInst.X86Inst.invlpg t i7
               ok (true, { hw := t1, state := cs })
   else ok (false, ctx1)
 
@@ -6522,10 +7629,9 @@ def mapping.direct_page
   then ok false
   else
     let i2 ← lift (UScalar.cast .Usize i)
-    let i3 ← arch_abi.PAGE_SIZE
-    let i4 ← i2 / i3
+    let i3 ← i2 / arch_abi.PAGE_SIZE
     let o ←
-      live_paging.leaf_entry_fast pagingEntryInst hardwareHardwareInst hw i4
+      live_paging.leaf_entry_fast pagingEntryInst hardwareHardwareInst hw i3
         write
     match o with
     | none => ok false
@@ -6533,10 +7639,10 @@ def mapping.direct_page
       let b ← pagingEntryInst.present leaf
       if b
       then
-        let i5 ← pagingEntryInst.raw leaf
-        let i6 ← paging.flags.USER
-        let i7 ← lift (i5 &&& i6)
-        if i7 != 0#u64
+        let i4 ← pagingEntryInst.raw leaf
+        let i5 ← paging.flags.USER
+        let i6 ← lift (i4 &&& i5)
+        if i6 != 0#u64
         then if write
              then pagingEntryInst.hw_writable leaf
              else ok true
@@ -6555,9 +7661,10 @@ def mapping.zero_mapping
   (zero : arch_abi.mapping.PhysicalFrame) :
   Result arch_ring0.page_entry.Mapping
   := do
-  let a ← arch_abi.mapping.Attributes.EXECUTABLE
   ok
-    { backing := (arch_ring0.page_entry.Backing.Borrowed zero), attributes := a
+    {
+      backing := (arch_ring0.page_entry.Backing.Borrowed zero),
+      attributes := arch_abi.mapping.Attributes.EXECUTABLE
     }
 
 /-- [arch_x86_core::mapping::decode]:
@@ -6596,40 +7703,32 @@ def mapping.decode
         let attributes1 ←
           if i6 = 0#u64
           then
-            do
-            let a ← arch_abi.mapping.Attributes.EXECUTABLE
             arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes a
+              attributes arch_abi.mapping.Attributes.EXECUTABLE
           else ok attributes
         let i7 ← paging.flags.WRITE_THROUGH
         let i8 ← lift (raw &&& i7)
         let attributes2 ←
           if i8 != 0#u64
           then
-            do
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
             arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes1 a
+              attributes1 arch_abi.mapping.Attributes.WRITE_THROUGH
           else ok attributes1
         let i9 ← paging.flags.CACHE_DISABLE
         let i10 ← lift (raw &&& i9)
         let attributes3 ←
           if i10 != 0#u64
           then
-            do
-            let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
             arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes2 a
+              attributes2 arch_abi.mapping.Attributes.CACHE_DISABLE
           else ok attributes2
         let i11 ← paging.flags.WRITE_COMBINE
         let i12 ← lift (raw &&& i11)
         let attributes4 ←
           if i12 != 0#u64
           then
-            do
-            let a ← arch_abi.mapping.Attributes.PAT
             arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-              attributes3 a
+              attributes3 arch_abi.mapping.Attributes.PAT
           else ok attributes3
         if i1 != 0#u64
         then
@@ -6702,40 +7801,32 @@ def mapping.decode
           let attributes1 ←
             if i8 = 0#u64
             then
-              do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes a
+                attributes arch_abi.mapping.Attributes.EXECUTABLE
             else ok attributes
           let i9 ← paging.flags.WRITE_THROUGH
           let i10 ← lift (raw &&& i9)
           let attributes2 ←
             if i10 != 0#u64
             then
-              do
-              let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes1 a
+                attributes1 arch_abi.mapping.Attributes.WRITE_THROUGH
             else ok attributes1
           let i11 ← paging.flags.CACHE_DISABLE
           let i12 ← lift (raw &&& i11)
           let attributes3 ←
             if i12 != 0#u64
             then
-              do
-              let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes2 a
+                attributes2 arch_abi.mapping.Attributes.CACHE_DISABLE
             else ok attributes2
           let i13 ← paging.flags.WRITE_COMBINE
           let i14 ← lift (raw &&& i13)
           let attributes4 ←
             if i14 != 0#u64
             then
-              do
-              let a ← arch_abi.mapping.Attributes.PAT
               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor
-                attributes3 a
+                attributes3 arch_abi.mapping.Attributes.PAT
             else ok attributes3
           if i1 != 0#u64
           then
@@ -6885,15 +7976,14 @@ def live_paging.sync_high_user_alias_in
   Result (Std.Usize × H)
   := do
   let alias_va ← hardwareHardwareInst.ipc_alias
-  let i ← arch_abi.PAGE_SIZE
-  let vpage ← alias_va / i
-  let i1 ← lift (UScalar.cast .U64 i)
-  let i2 ← phys_frame * i1
-  let i3 ← paging.flags.PRESENT
-  let i4 ← lift (i2 ||| i3)
-  let i5 ← paging.flags.READ_WRITE
-  let i6 ← lift (i4 ||| i5)
-  let leaf ← live_paging.kernel_leaf pagingEntryInst vpage i6
+  let vpage ← alias_va / arch_abi.PAGE_SIZE
+  let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i1 ← phys_frame * i
+  let i2 ← paging.flags.PRESENT
+  let i3 ← lift (i1 ||| i2)
+  let i4 ← paging.flags.READ_WRITE
+  let i5 ← lift (i3 ||| i4)
+  let leaf ← live_paging.kernel_leaf pagingEntryInst vpage i5
   let (_, hw1) ←
     live_paging.write_kernel hardwareHardwareInst pagingEntryInst hw leaf
   let hw2 ← hardwareHardwareInst.X86Inst.invlpg hw1 alias_va
@@ -9017,8 +10107,9 @@ def mapping.encode
             if b
             then
               do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
-              let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+              let b1 ←
+                arch_abi.mapping.Attributes.contains m.attributes
+                  arch_abi.mapping.Attributes.EXECUTABLE
               if b1
               then ok raw1
               else let i6 ← paging.flags.NO_EXECUTE
@@ -9034,24 +10125,27 @@ def mapping.encode
                  let i6 ← paging.flags.FOREIGN
                  ok (raw2 ||| i6)
             else ok raw2
-          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-          let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+          let b2 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           let raw4 ←
             if b2
             then do
                  let i6 ← paging.flags.WRITE_THROUGH
                  ok (raw3 ||| i6)
             else ok raw3
-          let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-          let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+          let b3 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           let raw5 ←
             if b3
             then do
                  let i6 ← paging.flags.CACHE_DISABLE
                  ok (raw4 ||| i6)
             else ok raw4
-          let a2 ← arch_abi.mapping.Attributes.PAT
-          let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+          let b4 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.PAT
           let raw6 ←
             if b4
             then do
@@ -9093,8 +10187,9 @@ def mapping.encode
             if b
             then
               do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
-              let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+              let b1 ←
+                arch_abi.mapping.Attributes.contains m.attributes
+                  arch_abi.mapping.Attributes.EXECUTABLE
               if b1
               then ok raw1
               else let i6 ← paging.flags.NO_EXECUTE
@@ -9110,24 +10205,27 @@ def mapping.encode
                  let i6 ← paging.flags.FOREIGN
                  ok (raw2 ||| i6)
             else ok raw2
-          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-          let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+          let b2 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           let raw4 ←
             if b2
             then do
                  let i6 ← paging.flags.WRITE_THROUGH
                  ok (raw3 ||| i6)
             else ok raw3
-          let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-          let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+          let b3 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           let raw5 ←
             if b3
             then do
                  let i6 ← paging.flags.CACHE_DISABLE
                  ok (raw4 ||| i6)
             else ok raw4
-          let a2 ← arch_abi.mapping.Attributes.PAT
-          let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+          let b4 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.PAT
           let raw6 ←
             if b4
             then do
@@ -9165,8 +10263,9 @@ def mapping.encode
             if b
             then
               do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
-              let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+              let b1 ←
+                arch_abi.mapping.Attributes.contains m.attributes
+                  arch_abi.mapping.Attributes.EXECUTABLE
               if b1
               then ok raw1
               else let i6 ← paging.flags.NO_EXECUTE
@@ -9182,24 +10281,27 @@ def mapping.encode
                  let i6 ← paging.flags.FOREIGN
                  ok (raw2 ||| i6)
             else ok raw2
-          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-          let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+          let b2 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           let raw4 ←
             if b2
             then do
                  let i6 ← paging.flags.WRITE_THROUGH
                  ok (raw3 ||| i6)
             else ok raw3
-          let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-          let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+          let b3 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           let raw5 ←
             if b3
             then do
                  let i6 ← paging.flags.CACHE_DISABLE
                  ok (raw4 ||| i6)
             else ok raw4
-          let a2 ← arch_abi.mapping.Attributes.PAT
-          let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+          let b4 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.PAT
           let raw6 ←
             if b4
             then do
@@ -9235,8 +10337,9 @@ def mapping.encode
             if b
             then
               do
-              let a ← arch_abi.mapping.Attributes.EXECUTABLE
-              let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+              let b1 ←
+                arch_abi.mapping.Attributes.contains m.attributes
+                  arch_abi.mapping.Attributes.EXECUTABLE
               if b1
               then ok raw
               else let i5 ← paging.flags.NO_EXECUTE
@@ -9252,24 +10355,27 @@ def mapping.encode
                  let i5 ← paging.flags.FOREIGN
                  ok (raw1 ||| i5)
             else ok raw1
-          let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-          let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+          let b2 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           let raw3 ←
             if b2
             then do
                  let i5 ← paging.flags.WRITE_THROUGH
                  ok (raw2 ||| i5)
             else ok raw2
-          let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-          let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+          let b3 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           let raw4 ←
             if b3
             then do
                  let i5 ← paging.flags.CACHE_DISABLE
                  ok (raw3 ||| i5)
             else ok raw3
-          let a2 ← arch_abi.mapping.Attributes.PAT
-          let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+          let b4 ←
+            arch_abi.mapping.Attributes.contains m.attributes
+              arch_abi.mapping.Attributes.PAT
           let raw5 ←
             if b4
             then do
@@ -9325,8 +10431,9 @@ def mapping.encode
               if b
               then
                 do
-                let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+                let b1 ←
+                  arch_abi.mapping.Attributes.contains m.attributes
+                    arch_abi.mapping.Attributes.EXECUTABLE
                 if b1
                 then ok raw1
                 else let i8 ← paging.flags.NO_EXECUTE
@@ -9342,24 +10449,27 @@ def mapping.encode
                    let i8 ← paging.flags.FOREIGN
                    ok (raw2 ||| i8)
               else ok raw2
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-            let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+            let b2 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.WRITE_THROUGH
             let raw4 ←
               if b2
               then do
                    let i8 ← paging.flags.WRITE_THROUGH
                    ok (raw3 ||| i8)
               else ok raw3
-            let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-            let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+            let b3 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.CACHE_DISABLE
             let raw5 ←
               if b3
               then do
                    let i8 ← paging.flags.CACHE_DISABLE
                    ok (raw4 ||| i8)
               else ok raw4
-            let a2 ← arch_abi.mapping.Attributes.PAT
-            let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+            let b4 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.PAT
             let raw6 ←
               if b4
               then do
@@ -9403,8 +10513,9 @@ def mapping.encode
               if b
               then
                 do
-                let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+                let b1 ←
+                  arch_abi.mapping.Attributes.contains m.attributes
+                    arch_abi.mapping.Attributes.EXECUTABLE
                 if b1
                 then ok raw1
                 else let i8 ← paging.flags.NO_EXECUTE
@@ -9420,24 +10531,27 @@ def mapping.encode
                    let i8 ← paging.flags.FOREIGN
                    ok (raw2 ||| i8)
               else ok raw2
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-            let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+            let b2 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.WRITE_THROUGH
             let raw4 ←
               if b2
               then do
                    let i8 ← paging.flags.WRITE_THROUGH
                    ok (raw3 ||| i8)
               else ok raw3
-            let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-            let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+            let b3 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.CACHE_DISABLE
             let raw5 ←
               if b3
               then do
                    let i8 ← paging.flags.CACHE_DISABLE
                    ok (raw4 ||| i8)
               else ok raw4
-            let a2 ← arch_abi.mapping.Attributes.PAT
-            let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+            let b4 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.PAT
             let raw6 ←
               if b4
               then do
@@ -9477,8 +10591,9 @@ def mapping.encode
               if b
               then
                 do
-                let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+                let b1 ←
+                  arch_abi.mapping.Attributes.contains m.attributes
+                    arch_abi.mapping.Attributes.EXECUTABLE
                 if b1
                 then ok raw1
                 else let i8 ← paging.flags.NO_EXECUTE
@@ -9494,24 +10609,27 @@ def mapping.encode
                    let i8 ← paging.flags.FOREIGN
                    ok (raw2 ||| i8)
               else ok raw2
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-            let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+            let b2 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.WRITE_THROUGH
             let raw4 ←
               if b2
               then do
                    let i8 ← paging.flags.WRITE_THROUGH
                    ok (raw3 ||| i8)
               else ok raw3
-            let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-            let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+            let b3 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.CACHE_DISABLE
             let raw5 ←
               if b3
               then do
                    let i8 ← paging.flags.CACHE_DISABLE
                    ok (raw4 ||| i8)
               else ok raw4
-            let a2 ← arch_abi.mapping.Attributes.PAT
-            let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+            let b4 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.PAT
             let raw6 ←
               if b4
               then do
@@ -9549,8 +10667,9 @@ def mapping.encode
               if b
               then
                 do
-                let a ← arch_abi.mapping.Attributes.EXECUTABLE
-                let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+                let b1 ←
+                  arch_abi.mapping.Attributes.contains m.attributes
+                    arch_abi.mapping.Attributes.EXECUTABLE
                 if b1
                 then ok raw
                 else let i7 ← paging.flags.NO_EXECUTE
@@ -9566,24 +10685,27 @@ def mapping.encode
                    let i7 ← paging.flags.FOREIGN
                    ok (raw1 ||| i7)
               else ok raw1
-            let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-            let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+            let b2 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.WRITE_THROUGH
             let raw3 ←
               if b2
               then do
                    let i7 ← paging.flags.WRITE_THROUGH
                    ok (raw2 ||| i7)
               else ok raw2
-            let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-            let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+            let b3 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.CACHE_DISABLE
             let raw4 ←
               if b3
               then do
                    let i7 ← paging.flags.CACHE_DISABLE
                    ok (raw3 ||| i7)
               else ok raw3
-            let a2 ← arch_abi.mapping.Attributes.PAT
-            let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+            let b4 ←
+              arch_abi.mapping.Attributes.contains m.attributes
+                arch_abi.mapping.Attributes.PAT
             let raw5 ←
               if b4
               then do
@@ -10751,8 +11873,8 @@ def paging.zero_phys_page_low
   := do
   let (saved, hw1) ← live_paging.temp_swap_in hardwareHardwareInst hw frame
   let temp ← hardwareHardwareInst.temp_window
-  let i ← arch_abi.PAGE_SIZE
-  let hw2 ← hardwareHardwareInst.X86Inst.fill hw1 temp 0#u8 i
+  let hw2 ←
+    hardwareHardwareInst.X86Inst.fill hw1 temp 0#u8 arch_abi.PAGE_SIZE
   let (_, hw3) ← live_paging.temp_swap_in hardwareHardwareInst hw2 saved
   ok hw3
 
@@ -11310,8 +12432,7 @@ def live_paging.clear_high_user_alias_in
   Result H
   := do
   let alias_va ← hardwareHardwareInst.ipc_alias
-  let i ← arch_abi.PAGE_SIZE
-  let vpage ← alias_va / i
+  let vpage ← alias_va / arch_abi.PAGE_SIZE
   let t ← live_paging.load_entry hardwareHardwareInst hw vpage
   let b ← pagingEntryInst.present t
   if b
@@ -11689,12 +12810,11 @@ def live_paging.hw_pdpt_phys
   let i1 ←
     live_paging.physical_page_in pagingEntryInst hardwareHardwareInst 
       ctx.hw vaddr
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← lift (UScalar.cast .U64 i2)
-  let i4 ← i1 * i3
-  let i5 ← vaddr % i2
-  let i6 ← lift (UScalar.cast .U64 i5)
-  i4 + i6
+  let i2 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i3 ← i1 * i2
+  let i4 ← vaddr % arch_abi.PAGE_SIZE
+  let i5 ← lift (UScalar.cast .U64 i4)
+  i3 + i5
 
 /-- [arch_x86_core::high_paging::swap]: loop 0:
     Source: 'arch-x86/core/src/high_paging.rs', lines 25:4-30:5 -/
@@ -11768,9 +12888,8 @@ def live_paging.swap_and_activate
     else ok (ctx1.state, 0#u64)
   let (s1, t1) ←
     paging.swap_user_root_core pagingEntryInst hardwareHardwareInst space.low t
-  let i ← arch_abi.PAGE_SIZE
-  let i1 ← lift (UScalar.cast .U64 i)
-  let pml4 ← pml4_page * i1
+  let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let pml4 ← pml4_page * i
   let back ←
     match space.pml4 with
     | none => ok none
@@ -11801,10 +12920,9 @@ def live_paging.valid_buffer
   let temp ← hardwareHardwareInst.temp_window
   if start >= x86_defs.KERNEL_BASE
   then
-    let i ← arch_abi.PAGE_SIZE
-    let i1 ← 2#usize * i
-    let i2 ← temp + i1
-    if start >= i2
+    let i ← 2#usize * arch_abi.PAGE_SIZE
+    let i1 ← temp + i
+    if start >= i1
     then ok true
     else ok («end» <= temp)
   else ok false
@@ -11826,18 +12944,17 @@ def live_paging.transfer
     let b ← live_paging.valid_buffer hardwareHardwareInst buffer «end»
     if b
     then
-      let i ← arch_abi.PAGE_SIZE
-      if offset >= i
+      if offset >= arch_abi.PAGE_SIZE
       then ok (false, hw)
       else
-        let i1 ← i - offset
-        if len > i1
+        let i ← arch_abi.PAGE_SIZE - offset
+        if len > i
         then ok (false, hw)
         else
           let (saved, hw1) ←
             live_paging.temp_swap_in hardwareHardwareInst hw page
-          let i2 ← hardwareHardwareInst.temp_window
-          let window ← i2 + offset
+          let i1 ← hardwareHardwareInst.temp_window
+          let window ← i1 + offset
           let hw2 ←
             if write
             then hardwareHardwareInst.X86Inst.copy hw1 window buffer len
@@ -11853,31 +12970,31 @@ def live_paging.transfer
 def frames.copy_physical_loop0
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (t : H) (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool)
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
+  (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool)
   (physical : Std.U64) (copied : Std.Usize) :
   Result (Bool × H)
   := do
   if copied < len
   then
-    let i1 ← lift (UScalar.cast .U64 i)
-    let page ← physical / i1
-    let i2 ← lift (UScalar.cast .U64 i)
-    let i3 ← physical % i2
-    let offset ← lift (UScalar.cast .Usize i3)
-    let i4 ← len - copied
-    let i5 ← i - offset
-    let amount ← lift (core.cmp.impls.OrdUsize.min i4 i5)
-    let i6 ← buffer_start + copied
+    let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let page ← physical / i
+    let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let i2 ← physical % i1
+    let offset ← lift (UScalar.cast .Usize i2)
+    let i3 ← len - copied
+    let i4 ← arch_abi.PAGE_SIZE - offset
+    let amount ← lift (core.cmp.impls.OrdUsize.min i3 i4)
+    let i5 ← buffer_start + copied
     let (b, t1) ←
       live_paging.transfer hardwareHardwareInst pagingEntryInst t page offset
-        i6 amount write
+        i5 amount write
     if b
     then
       let copied1 ← copied + amount
-      let i7 ← lift (UScalar.cast .U64 amount)
-      let physical1 ← physical + i7
-      frames.copy_physical_loop0 hardwareHardwareInst pagingEntryInst i t1
+      let i6 ← lift (UScalar.cast .U64 amount)
+      let physical1 ← physical + i6
+      frames.copy_physical_loop0 hardwareHardwareInst pagingEntryInst t1
         buffer_start len write physical1 copied1
     else ok (false, t1)
   else ok (true, t)
@@ -11889,31 +13006,31 @@ partial_fixpoint
 def frames.copy_physical_loop1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (i : Std.Usize)
-  (t : H) (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool)
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
+  (buffer_start : Std.Usize) (len : Std.Usize) (write : Bool)
   (physical : Std.U64) (copied : Std.Usize) :
   Result (Bool × H)
   := do
   if copied < len
   then
-    let i1 ← lift (UScalar.cast .U64 i)
-    let page ← physical / i1
-    let i2 ← lift (UScalar.cast .U64 i)
-    let i3 ← physical % i2
-    let offset ← lift (UScalar.cast .Usize i3)
-    let i4 ← len - copied
-    let i5 ← i - offset
-    let amount ← lift (core.cmp.impls.OrdUsize.min i4 i5)
-    let i6 ← buffer_start + copied
+    let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let page ← physical / i
+    let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+    let i2 ← physical % i1
+    let offset ← lift (UScalar.cast .Usize i2)
+    let i3 ← len - copied
+    let i4 ← arch_abi.PAGE_SIZE - offset
+    let amount ← lift (core.cmp.impls.OrdUsize.min i3 i4)
+    let i5 ← buffer_start + copied
     let (b, t1) ←
       live_paging.transfer hardwareHardwareInst pagingEntryInst t page offset
-        i6 amount write
+        i5 amount write
     if b
     then
       let copied1 ← copied + amount
-      let i7 ← lift (UScalar.cast .U64 amount)
-      let physical1 ← physical + i7
-      frames.copy_physical_loop1 hardwareHardwareInst pagingEntryInst i t1
+      let i6 ← lift (UScalar.cast .U64 amount)
+      let physical1 ← physical + i6
+      frames.copy_physical_loop1 hardwareHardwareInst pagingEntryInst t1
         buffer_start len write physical1 copied1
     else ok (false, t1)
   else ok (true, t)
@@ -11945,32 +13062,31 @@ def frames.copy_physical
         match o1 with
         | none => ok (false, ctx)
         | some phys_end =>
-          let i1 ← arch_abi.PAGE_SIZE
-          let i2 ← lift (UScalar.cast .U64 i1)
-          let end_page ← core.num.U64.div_ceil phys_end i2
+          let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+          let end_page ← core.num.U64.div_ceil phys_end i1
           let b1 ← paging.CpuPaging.is_pae ctx.state.paging
           if b1
           then
-            let i3 ← 1#u64 <<< 40#i32
-            if end_page > i3
+            let i2 ← 1#u64 <<< 40#i32
+            if end_page > i2
             then ok (false, ctx)
             else
               let (b2, t) ←
                 frames.copy_physical_loop0 hardwareHardwareInst pagingEntryInst
-                  i1 ctx.hw buffer_start len write physical 0#usize
+                  ctx.hw buffer_start len write physical 0#usize
               ok (b2, { ctx with hw := t })
           else
-            let i3 ← 1#u64 <<< 20#i32
-            if end_page > i3
+            let i2 ← 1#u64 <<< 20#i32
+            if end_page > i2
             then ok (false, ctx)
             else
-              let i4 ← 1#u64 <<< 40#i32
-              if end_page > i4
+              let i3 ← 1#u64 <<< 40#i32
+              if end_page > i3
               then ok (false, ctx)
               else
                 let (b2, t) ←
                   frames.copy_physical_loop1 hardwareHardwareInst
-                    pagingEntryInst i1 ctx.hw buffer_start len write physical
+                    pagingEntryInst ctx.hw buffer_start len write physical
                     0#usize
                 ok (b2, { ctx with hw := t })
       else ok (false, ctx)
@@ -12006,20 +13122,19 @@ def frames.handle
         ctx.hw request.address
     ok (ctx, { request with result := i2 })
   | 5#uscalar =>
-    let i ← arch_abi.PAGE_SIZE
-    let b ← core.num.Usize.is_multiple_of request.address i
+    let b ← core.num.Usize.is_multiple_of request.address arch_abi.PAGE_SIZE
     massert b
-    let i1 ← hardwareHardwareInst.heap_base
-    massert (request.address >= i1)
+    let i ← hardwareHardwareInst.heap_base
+    massert (request.address >= i)
     let m ← hardwareHardwareInst.machine ctx.hw
     massert (request.address < m.heap_end)
-    let i2 ← request.address / i
+    let i1 ← request.address / arch_abi.PAGE_SIZE
     let (b1, ctx1) ←
-      live_paging.map_supervisor hardwareHardwareInst pagingEntryInst ctx i2
+      live_paging.map_supervisor hardwareHardwareInst pagingEntryInst ctx i1
         1#usize request.frame arch_abi.KernelMapMode.Cacheable true (some
         request.table)
-    let i3 ← lift (UScalar.cast_fromBool .U64 b1)
-    ok (ctx1, { request with result := i3 })
+    let i2 ← lift (UScalar.cast_fromBool .U64 b1)
+    ok (ctx1, { request with result := i2 })
   | 6#uscalar =>
     let i ← lift (UScalar.cast .Usize request.flags)
     let (b, ctx1) ←
@@ -12055,9 +13170,8 @@ def
   Result Bool
   := do
   let i ← hardwareHardwareInst.heap_base
-  let i1 ← arch_abi.PAGE_SIZE
-  let i2 ← i / i1
-  ok (tupled_args <= i2)
+  let i1 ← i / arch_abi.PAGE_SIZE
+  ok (tupled_args <= i1)
 
 /-- Trait implementation: [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}]
     Source: 'arch-x86/core/src/dispatch.rs', lines 345:60-345:107 -/
@@ -12190,9 +13304,8 @@ def dispatch.arch_dispatch
         if b
         then
           do
-          let i6 ← arch_abi.PAGE_SIZE
-          let i7 ← x86_defs.KERNEL_BASE / i6
-          if vpage >= i7
+          let i6 ← x86_defs.KERNEL_BASE / arch_abi.PAGE_SIZE
+          if vpage >= i6
           then
             let o1 ← lift (Usize.checked_add vpage count)
             core.option.Option.is_some_and
@@ -12499,30 +13612,28 @@ def dispatch.reflect_or_escalate
             frame_va s
         if b2
         then
-          let i4 ← arch_abi.USER_CS64
-          let i5 ← lift (UScalar.cast .U64 i4)
-          let i6 ← arch_abi.USER_DS
-          let i7 ← lift (UScalar.cast .U64 i6)
-          let i8 ← lift (core.convert.num.FromU64U8.from vector)
-          let i9 ← dispatch.CLEAR_EXC_RFLAGS
-          let i10 ← lift (~~~ i9)
-          let i11 ← lift (regs.frame.rflags &&& i10)
+          let i4 ← lift (UScalar.cast .U64 arch_abi.USER_CS64)
+          let i5 ← lift (UScalar.cast .U64 arch_abi.USER_DS)
+          let i6 ← lift (core.convert.num.FromU64U8.from vector)
+          let i7 ← dispatch.CLEAR_EXC_RFLAGS
+          let i8 ← lift (~~~ i7)
+          let i9 ← lift (regs.frame.rflags &&& i8)
           ok (none, ctx1,
             {
               regs
                 with
                 rdi := frame_va,
-                rsi := i8,
+                rsi := i6,
                 cr2,
                 int_num := i,
                 err_code := i1,
                 frame :=
                   {
                     rip := entry_rip,
-                    cs := i5,
-                    rflags := i11,
+                    cs := i4,
+                    rflags := i9,
                     rsp := frame_va,
-                    ss := i7
+                    ss := i5
                   }
             })
         else
@@ -12543,14 +13654,13 @@ def dispatch.reflect_or_escalate
         else
           do
           let i2 ← lift (UScalar.cast .U16 regs.frame.ss)
-          let i3 ← arch_abi.USER_DS
           let b2 ←
-            if i2 = i3
+            if i2 = arch_abi.USER_DS
             then
               do
-              let i4 ← lift (regs.frame.rsp &&& 4294967295#u64)
-              let i5 ← lift (core.convert.num.FromU64U32.from stack_page)
-              arch_abi.trap_config.in_stack_page i4 i5
+              let i3 ← lift (regs.frame.rsp &&& 4294967295#u64)
+              let i4 ← lift (core.convert.num.FromU64U32.from stack_page)
+              arch_abi.trap_config.in_stack_page i3 i4
             else ok false
           ok (regs.frame, b2)
       if on_stack
@@ -12571,21 +13681,19 @@ def dispatch.reflect_or_escalate
             s
         if b2
         then
-          let i6 ← arch_abi.USER_DS
-          let flat_ds ← lift (UScalar.cast .U64 i6)
-          let i7 ← arch_abi.USER_CS
-          let i8 ← lift (UScalar.cast .U64 i7)
-          let i9 ← lift (core.convert.num.FromU64U32.from entry_eip)
-          let i10 ← lift (core.convert.num.FromU64U32.from frame_va)
-          let i11 ← lift (core.convert.num.FromU64U8.from vector)
-          let i12 ← dispatch.CLEAR_EXC_RFLAGS
-          let i13 ← lift (~~~ i12)
-          let i14 ← lift (f.rflags &&& i13)
-          let i15 ← arch_abi.eflags.IF_FLAG
-          let i16 ← arch_abi.eflags.FIXED_ONE
-          let i17 ← lift (i15 ||| i16)
-          let i18 ← lift (core.convert.num.FromU64U32.from i17)
-          let i19 ← lift (i14 ||| i18)
+          let flat_ds ← lift (UScalar.cast .U64 arch_abi.USER_DS)
+          let i6 ← lift (UScalar.cast .U64 arch_abi.USER_CS)
+          let i7 ← lift (core.convert.num.FromU64U32.from entry_eip)
+          let i8 ← lift (core.convert.num.FromU64U32.from frame_va)
+          let i9 ← lift (core.convert.num.FromU64U8.from vector)
+          let i10 ← dispatch.CLEAR_EXC_RFLAGS
+          let i11 ← lift (~~~ i10)
+          let i12 ← lift (f.rflags &&& i11)
+          let i13 ← arch_abi.eflags.IF_FLAG
+          let i14 ← arch_abi.eflags.FIXED_ONE
+          let i15 ← lift (i13 ||| i14)
+          let i16 ← lift (core.convert.num.FromU64U32.from i15)
+          let i17 ← lift (i12 ||| i16)
           ok (none, ctx1,
             {
               regs
@@ -12595,15 +13703,15 @@ def dispatch.reflect_or_escalate
                 es := flat_ds,
                 ds := flat_ds,
                 cr2,
-                rax := i11,
+                rax := i9,
                 int_num := i,
                 err_code := i1,
                 frame :=
                   {
-                    rip := i9,
-                    cs := i8,
-                    rflags := i19,
-                    rsp := i10,
+                    rip := i7,
+                    cs := i6,
+                    rflags := i17,
+                    rsp := i8,
                     ss := flat_ds
                   }
             })
@@ -12956,11 +14064,10 @@ def live_paging.handle_low_pf
   (legacy : Bool) :
   Result (Bool × (core_state.Core H))
   := do
-  let i ← arch_abi.PAGE_SIZE
-  let index ← address / i
-  let i1 ← hardwareHardwareInst.zero_page
+  let index ← address / arch_abi.PAGE_SIZE
+  let i ← hardwareHardwareInst.zero_page
   let zero_page ←
-    live_paging.physical_page_in pagingEntryInst hardwareHardwareInst ctx.hw i1
+    live_paging.physical_page_in pagingEntryInst hardwareHardwareInst ctx.hw i
   page_fault.handle_low_pf_guarded pagingEntryInst hardwareHardwareInst ctx
     index error legacy zero_page
 
@@ -13332,9 +14439,8 @@ def live_paging.pml4_phys
   let i ← hardwareHardwareInst.pml4_window
   let i1 ←
     live_paging.physical_page_in pagingEntryInst hardwareHardwareInst hw i
-  let i2 ← arch_abi.PAGE_SIZE
-  let i3 ← lift (UScalar.cast .U64 i2)
-  i1 * i3
+  let i2 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  i1 * i2
 
 /-- [arch_x86_core::live_paging::toggle_cr3]:
     Source: 'arch-x86/core/src/live_paging.rs', lines 118:0-123:1
@@ -14029,9 +15135,8 @@ def live_paging.kernel_page_resident_in
     let i ← x86_defs.HEAP_END
     if address < i
     then
-      let i1 ← arch_abi.PAGE_SIZE
-      let i2 ← address / i1
-      paging.kernel_page_resident pagingEntryInst hardwareHardwareInst hw i2
+      let i1 ← address / arch_abi.PAGE_SIZE
+      paging.kernel_page_resident pagingEntryInst hardwareHardwareInst hw i1
     else ok false
   else ok false
 
@@ -14857,22 +15962,21 @@ def segments.setup_syscall
   let b ← cpu.CpuCapabilities.long_mode m.caps
   if b
   then
-    let i ← arch_abi.USER_CS
-    let i1 ← descriptors.build_syscall_star_core i
-    let t ← hardwareHardwareInst.X86Inst.wrmsr ctx.hw segments.STAR_MSR i1
-    let i2 ← hardwareHardwareInst.syscall_entry
-    let t1 ← hardwareHardwareInst.X86Inst.wrmsr t segments.LSTAR_MSR i2
+    let i ← descriptors.build_syscall_star_core arch_abi.USER_CS
+    let t ← hardwareHardwareInst.X86Inst.wrmsr ctx.hw segments.STAR_MSR i
+    let i1 ← hardwareHardwareInst.syscall_entry
+    let t1 ← hardwareHardwareInst.X86Inst.wrmsr t segments.LSTAR_MSR i1
     let t2 ←
       hardwareHardwareInst.X86Inst.wrmsr t1 segments.FMASK_MSR
         descriptors.SYSCALL_FMASK
     let efer ← hardwareHardwareInst.X86Inst.rdmsr t2 x86_defs.EFER_MSR
-    let i3 ← x86_defs.efer.SCE
-    let i4 ← lift (efer ||| i3)
-    let t3 ← hardwareHardwareInst.X86Inst.wrmsr t2 x86_defs.EFER_MSR i4
+    let i2 ← x86_defs.efer.SCE
+    let i3 ← lift (efer ||| i2)
+    let t3 ← hardwareHardwareInst.X86Inst.wrmsr t2 x86_defs.EFER_MSR i3
     let a ← Array.update ctx.state.syscall_stack 0#usize ctx.state.tss64.sp0
     let stack ← hardware.address_of a
-    let i5 ← lift (core.convert.num.FromU64U32.from stack)
-    let t4 ← hardwareHardwareInst.X86Inst.wrmsr t3 3221225730#u32 i5
+    let i4 ← lift (core.convert.num.FromU64U32.from stack)
+    let t4 ← hardwareHardwareInst.X86Inst.wrmsr t3 3221225730#u32 i4
     ok { hw := t4, state := { ctx.state with syscall_stack := a } }
   else ok ctx
 
@@ -14900,23 +16004,414 @@ def segments.prepare_return
     if wide
     then
       let i1 ← lift (UScalar.cast .U16 frame.cs)
-      let i2 ← arch_abi.USER_CS64
-      if i1 = i2
+      if i1 = arch_abi.USER_CS64
       then ok (ctx, frame)
       else
         if wide
         then
-          let i3 ← lift (UScalar.cast .U16 frame.ss)
-          let i4 ← x86_defs.ESPFIX_SS
-          if i3 != i4
+          let i2 ← lift (UScalar.cast .U16 frame.ss)
+          let i3 ← x86_defs.ESPFIX_SS
+          if i2 != i3
           then
-            let i5 ← lift (frame.cs &&& 3#u64)
-            if i5 != 3#u64
+            let i4 ← lift (frame.cs &&& 3#u64)
+            if i4 != 3#u64
             then ok (ctx, frame)
             else
-              let i6 ← lift (UScalar.cast .U16 frame.ss)
-              let i7 ← arch_abi.USER_DS
-              if i6 = i7
+              let i5 ← lift (UScalar.cast .U16 frame.ss)
+              if i5 = arch_abi.USER_DS
+              then ok (ctx, frame)
+              else
+                let i6 ← lift (UScalar.cast .U16 frame.ss)
+                let (descriptor, ctx1) ←
+                  segments.read_descriptor hardwareHardwareInst ctx i6
+                if descriptor = 0#u64
+                then ok (ctx1, frame)
+                else
+                  let i7 ← 1#u64 <<< 54#i32
+                  let i8 ← lift (descriptor &&& i7)
+                  if i8 != 0#u64
+                  then ok (ctx1, frame)
+                  else
+                    if wide
+                    then
+                      let i9 ← lift (UScalar.cast .U16 frame.cs)
+                      let (i10, ctx2) ←
+                        segments.read_descriptor hardwareHardwareInst ctx1 i9
+                      let i11 ← 1#u64 <<< 53#i32
+                      let i12 ← lift (i10 &&& i11)
+                      if i12 != 0#u64
+                      then ok (ctx2, frame)
+                      else
+                        let i13 ← lift (UScalar.cast .U32 frame.rsp)
+                        let i14 ← lift (i13 &&& 4294901760#u32)
+                        let i15 ← lift (i14 ||| 4#u32)
+                        let i16 ← lift (UScalar.cast .U32 frame.rip)
+                        let i17 ← lift (UScalar.cast .U32 frame.cs)
+                        let i18 ← lift (UScalar.cast .U32 frame.rflags)
+                        let i19 ← lift (UScalar.cast .U32 frame.rsp)
+                        let i20 ← lift (UScalar.cast .U32 frame.ss)
+                        let i21 ←
+                          lift (core.convert.num.FromU64U16.from
+                            descriptors.RING1_CS)
+                        let i22 ← arch_abi.eflags.VM_FLAG
+                        let i23 ← arch_abi.eflags.NT_FLAG
+                        let i24 ← lift (i22 ||| i23)
+                        let i25 ← arch_abi.eflags.IF_FLAG
+                        let i26 ← lift (i24 ||| i25)
+                        let i27 ← arch_abi.eflags.TF_FLAG
+                        let i28 ← lift (i26 ||| i27)
+                        let i29 ← lift (core.convert.num.FromU64U32.from i28)
+                        let i30 ← lift (~~~ i29)
+                        let i31 ← lift (frame.rflags &&& i30)
+                        let i32 ← lift (core.convert.num.FromU64U16.from i3)
+                        let i33 ← hardwareHardwareInst.espfix_return
+                        ok
+                          ({
+                             ctx2
+                               with
+                               state :=
+                                 {
+                                   ctx2.state
+                                     with
+                                     espfix :=
+                                       (Array.make 6#usize [
+                                         i15, i16, i17, i18, i19, i20
+                                         ])
+                                 }
+                           },
+                          {
+                            rip := i33,
+                            cs := i21,
+                            rflags := i31,
+                            rsp := 0#u64,
+                            ss := i32
+                          })
+                    else
+                      let i9 ← lift (UScalar.cast .U32 frame.rsp)
+                      let i10 ← lift (i9 &&& 4294901760#u32)
+                      let i11 ← lift (i10 ||| 4#u32)
+                      let i12 ← lift (UScalar.cast .U32 frame.rip)
+                      let i13 ← lift (UScalar.cast .U32 frame.cs)
+                      let i14 ← lift (UScalar.cast .U32 frame.rflags)
+                      let i15 ← lift (UScalar.cast .U32 frame.rsp)
+                      let i16 ← lift (UScalar.cast .U32 frame.ss)
+                      let i17 ←
+                        lift (core.convert.num.FromU64U16.from
+                          descriptors.RING1_CS)
+                      let i18 ← arch_abi.eflags.VM_FLAG
+                      let i19 ← arch_abi.eflags.NT_FLAG
+                      let i20 ← lift (i18 ||| i19)
+                      let i21 ← arch_abi.eflags.IF_FLAG
+                      let i22 ← lift (i20 ||| i21)
+                      let i23 ← arch_abi.eflags.TF_FLAG
+                      let i24 ← lift (i22 ||| i23)
+                      let i25 ← lift (core.convert.num.FromU64U32.from i24)
+                      let i26 ← lift (~~~ i25)
+                      let i27 ← lift (frame.rflags &&& i26)
+                      let i28 ← lift (core.convert.num.FromU64U16.from i3)
+                      let i29 ← hardwareHardwareInst.espfix_return
+                      ok
+                        ({
+                           ctx1
+                             with
+                             state :=
+                               {
+                                 ctx1.state
+                                   with
+                                   espfix :=
+                                     (Array.make 6#usize [
+                                       i11, i12, i13, i14, i15, i16
+                                       ])
+                               }
+                         },
+                        {
+                          rip := i29,
+                          cs := i17,
+                          rflags := i27,
+                          rsp := 0#u64,
+                          ss := i28
+                        })
+          else
+            let i4 ← hardwareHardwareInst.espfix_return
+            ok (ctx, { frame with rip := i4, rsp := 0#u64 })
+        else
+          let i2 ← arch_abi.eflags.VM_FLAG
+          let i3 ← lift (core.convert.num.FromU64U32.from i2)
+          let i4 ← lift (frame.rflags &&& i3)
+          if i4 != 0#u64
+          then ok (ctx, frame)
+          else
+            let i5 ← lift (UScalar.cast .U16 frame.ss)
+            let i6 ← x86_defs.ESPFIX_SS
+            if i5 != i6
+            then
+              let i7 ← lift (frame.cs &&& 3#u64)
+              if i7 != 3#u64
+              then ok (ctx, frame)
+              else
+                let i8 ← lift (UScalar.cast .U16 frame.ss)
+                if i8 = arch_abi.USER_DS
+                then ok (ctx, frame)
+                else
+                  let i9 ← lift (UScalar.cast .U16 frame.ss)
+                  let (descriptor, ctx1) ←
+                    segments.read_descriptor hardwareHardwareInst ctx i9
+                  if descriptor = 0#u64
+                  then ok (ctx1, frame)
+                  else
+                    let i10 ← 1#u64 <<< 54#i32
+                    let i11 ← lift (descriptor &&& i10)
+                    if i11 != 0#u64
+                    then ok (ctx1, frame)
+                    else
+                      if wide
+                      then
+                        let i12 ← lift (UScalar.cast .U16 frame.cs)
+                        let (i13, ctx2) ←
+                          segments.read_descriptor hardwareHardwareInst ctx1
+                            i12
+                        let i14 ← 1#u64 <<< 53#i32
+                        let i15 ← lift (i13 &&& i14)
+                        if i15 != 0#u64
+                        then ok (ctx2, frame)
+                        else
+                          let i16 ← lift (UScalar.cast .U32 frame.rsp)
+                          let i17 ← lift (i16 &&& 4294901760#u32)
+                          let i18 ← lift (i17 ||| 4#u32)
+                          let i19 ← lift (UScalar.cast .U32 frame.rip)
+                          let i20 ← lift (UScalar.cast .U32 frame.cs)
+                          let i21 ← lift (UScalar.cast .U32 frame.rflags)
+                          let i22 ← lift (UScalar.cast .U32 frame.rsp)
+                          let i23 ← lift (UScalar.cast .U32 frame.ss)
+                          let i24 ←
+                            lift (core.convert.num.FromU64U16.from
+                              descriptors.RING1_CS)
+                          let i25 ← arch_abi.eflags.NT_FLAG
+                          let i26 ← lift (i2 ||| i25)
+                          let i27 ← arch_abi.eflags.IF_FLAG
+                          let i28 ← lift (i26 ||| i27)
+                          let i29 ← arch_abi.eflags.TF_FLAG
+                          let i30 ← lift (i28 ||| i29)
+                          let i31 ←
+                            lift (core.convert.num.FromU64U32.from i30)
+                          let i32 ← lift (~~~ i31)
+                          let i33 ← lift (frame.rflags &&& i32)
+                          let i34 ←
+                            lift (core.convert.num.FromU64U16.from i6)
+                          let i35 ← hardwareHardwareInst.espfix_return
+                          ok
+                            ({
+                               ctx2
+                                 with
+                                 state :=
+                                   {
+                                     ctx2.state
+                                       with
+                                       espfix :=
+                                         (Array.make 6#usize [
+                                           i18, i19, i20, i21, i22, i23
+                                           ])
+                                   }
+                             },
+                            {
+                              rip := i35,
+                              cs := i24,
+                              rflags := i33,
+                              rsp := 0#u64,
+                              ss := i34
+                            })
+                      else
+                        let i12 ← lift (UScalar.cast .U32 frame.rsp)
+                        let i13 ← lift (i12 &&& 4294901760#u32)
+                        let i14 ← lift (i13 ||| 4#u32)
+                        let i15 ← lift (UScalar.cast .U32 frame.rip)
+                        let i16 ← lift (UScalar.cast .U32 frame.cs)
+                        let i17 ← lift (UScalar.cast .U32 frame.rflags)
+                        let i18 ← lift (UScalar.cast .U32 frame.rsp)
+                        let i19 ← lift (UScalar.cast .U32 frame.ss)
+                        let i20 ←
+                          lift (core.convert.num.FromU64U16.from
+                            descriptors.RING1_CS)
+                        let i21 ← arch_abi.eflags.NT_FLAG
+                        let i22 ← lift (i2 ||| i21)
+                        let i23 ← arch_abi.eflags.IF_FLAG
+                        let i24 ← lift (i22 ||| i23)
+                        let i25 ← arch_abi.eflags.TF_FLAG
+                        let i26 ← lift (i24 ||| i25)
+                        let i27 ← lift (core.convert.num.FromU64U32.from i26)
+                        let i28 ← lift (~~~ i27)
+                        let i29 ← lift (frame.rflags &&& i28)
+                        let i30 ← lift (core.convert.num.FromU64U16.from i6)
+                        let i31 ← hardwareHardwareInst.espfix_return
+                        ok
+                          ({
+                             ctx1
+                               with
+                               state :=
+                                 {
+                                   ctx1.state
+                                     with
+                                     espfix :=
+                                       (Array.make 6#usize [
+                                         i14, i15, i16, i17, i18, i19
+                                         ])
+                                 }
+                           },
+                          {
+                            rip := i31,
+                            cs := i20,
+                            rflags := i29,
+                            rsp := 0#u64,
+                            ss := i30
+                          })
+            else
+              let i7 ← hardwareHardwareInst.espfix_return
+              ok (ctx, { frame with rip := i7, rsp := 0#u64 })
+    else
+      if wide
+      then
+        let i1 ← lift (UScalar.cast .U16 frame.ss)
+        let i2 ← x86_defs.ESPFIX_SS
+        if i1 != i2
+        then
+          let i3 ← lift (frame.cs &&& 3#u64)
+          if i3 != 3#u64
+          then ok (ctx, frame)
+          else
+            let i4 ← lift (UScalar.cast .U16 frame.ss)
+            if i4 = arch_abi.USER_DS
+            then ok (ctx, frame)
+            else
+              let i5 ← lift (UScalar.cast .U16 frame.ss)
+              let (descriptor, ctx1) ←
+                segments.read_descriptor hardwareHardwareInst ctx i5
+              if descriptor = 0#u64
+              then ok (ctx1, frame)
+              else
+                let i6 ← 1#u64 <<< 54#i32
+                let i7 ← lift (descriptor &&& i6)
+                if i7 != 0#u64
+                then ok (ctx1, frame)
+                else
+                  if wide
+                  then
+                    let i8 ← lift (UScalar.cast .U16 frame.cs)
+                    let (i9, ctx2) ←
+                      segments.read_descriptor hardwareHardwareInst ctx1 i8
+                    let i10 ← 1#u64 <<< 53#i32
+                    let i11 ← lift (i9 &&& i10)
+                    if i11 != 0#u64
+                    then ok (ctx2, frame)
+                    else
+                      let i12 ← lift (UScalar.cast .U32 frame.rsp)
+                      let i13 ← lift (i12 &&& 4294901760#u32)
+                      let i14 ← lift (i13 ||| 4#u32)
+                      let i15 ← lift (UScalar.cast .U32 frame.rip)
+                      let i16 ← lift (UScalar.cast .U32 frame.cs)
+                      let i17 ← lift (UScalar.cast .U32 frame.rflags)
+                      let i18 ← lift (UScalar.cast .U32 frame.rsp)
+                      let i19 ← lift (UScalar.cast .U32 frame.ss)
+                      let i20 ←
+                        lift (core.convert.num.FromU64U16.from
+                          descriptors.RING1_CS)
+                      let i21 ← arch_abi.eflags.VM_FLAG
+                      let i22 ← arch_abi.eflags.NT_FLAG
+                      let i23 ← lift (i21 ||| i22)
+                      let i24 ← arch_abi.eflags.IF_FLAG
+                      let i25 ← lift (i23 ||| i24)
+                      let i26 ← arch_abi.eflags.TF_FLAG
+                      let i27 ← lift (i25 ||| i26)
+                      let i28 ← lift (core.convert.num.FromU64U32.from i27)
+                      let i29 ← lift (~~~ i28)
+                      let i30 ← lift (frame.rflags &&& i29)
+                      let i31 ← lift (core.convert.num.FromU64U16.from i2)
+                      let i32 ← hardwareHardwareInst.espfix_return
+                      ok
+                        ({
+                           ctx2
+                             with
+                             state :=
+                               {
+                                 ctx2.state
+                                   with
+                                   espfix :=
+                                     (Array.make 6#usize [
+                                       i14, i15, i16, i17, i18, i19
+                                       ])
+                               }
+                         },
+                        {
+                          rip := i32,
+                          cs := i20,
+                          rflags := i30,
+                          rsp := 0#u64,
+                          ss := i31
+                        })
+                  else
+                    let i8 ← lift (UScalar.cast .U32 frame.rsp)
+                    let i9 ← lift (i8 &&& 4294901760#u32)
+                    let i10 ← lift (i9 ||| 4#u32)
+                    let i11 ← lift (UScalar.cast .U32 frame.rip)
+                    let i12 ← lift (UScalar.cast .U32 frame.cs)
+                    let i13 ← lift (UScalar.cast .U32 frame.rflags)
+                    let i14 ← lift (UScalar.cast .U32 frame.rsp)
+                    let i15 ← lift (UScalar.cast .U32 frame.ss)
+                    let i16 ←
+                      lift (core.convert.num.FromU64U16.from
+                        descriptors.RING1_CS)
+                    let i17 ← arch_abi.eflags.VM_FLAG
+                    let i18 ← arch_abi.eflags.NT_FLAG
+                    let i19 ← lift (i17 ||| i18)
+                    let i20 ← arch_abi.eflags.IF_FLAG
+                    let i21 ← lift (i19 ||| i20)
+                    let i22 ← arch_abi.eflags.TF_FLAG
+                    let i23 ← lift (i21 ||| i22)
+                    let i24 ← lift (core.convert.num.FromU64U32.from i23)
+                    let i25 ← lift (~~~ i24)
+                    let i26 ← lift (frame.rflags &&& i25)
+                    let i27 ← lift (core.convert.num.FromU64U16.from i2)
+                    let i28 ← hardwareHardwareInst.espfix_return
+                    ok
+                      ({
+                         ctx1
+                           with
+                           state :=
+                             {
+                               ctx1.state
+                                 with
+                                 espfix :=
+                                   (Array.make 6#usize [
+                                     i10, i11, i12, i13, i14, i15
+                                     ])
+                             }
+                       },
+                      {
+                        rip := i28,
+                        cs := i16,
+                        rflags := i26,
+                        rsp := 0#u64,
+                        ss := i27
+                      })
+        else
+          let i3 ← hardwareHardwareInst.espfix_return
+          ok (ctx, { frame with rip := i3, rsp := 0#u64 })
+      else
+        let i1 ← arch_abi.eflags.VM_FLAG
+        let i2 ← lift (core.convert.num.FromU64U32.from i1)
+        let i3 ← lift (frame.rflags &&& i2)
+        if i3 != 0#u64
+        then ok (ctx, frame)
+        else
+          let i4 ← lift (UScalar.cast .U16 frame.ss)
+          let i5 ← x86_defs.ESPFIX_SS
+          if i4 != i5
+          then
+            let i6 ← lift (frame.cs &&& 3#u64)
+            if i6 != 3#u64
+            then ok (ctx, frame)
+            else
+              let i7 ← lift (UScalar.cast .U16 frame.ss)
+              if i7 = arch_abi.USER_DS
               then ok (ctx, frame)
               else
                 let i8 ← lift (UScalar.cast .U16 frame.ss)
@@ -14951,18 +16446,17 @@ def segments.prepare_return
                         let i23 ←
                           lift (core.convert.num.FromU64U16.from
                             descriptors.RING1_CS)
-                        let i24 ← arch_abi.eflags.VM_FLAG
-                        let i25 ← arch_abi.eflags.NT_FLAG
-                        let i26 ← lift (i24 ||| i25)
-                        let i27 ← arch_abi.eflags.IF_FLAG
-                        let i28 ← lift (i26 ||| i27)
-                        let i29 ← arch_abi.eflags.TF_FLAG
-                        let i30 ← lift (i28 ||| i29)
-                        let i31 ← lift (core.convert.num.FromU64U32.from i30)
-                        let i32 ← lift (~~~ i31)
-                        let i33 ← lift (frame.rflags &&& i32)
-                        let i34 ← lift (core.convert.num.FromU64U16.from i4)
-                        let i35 ← hardwareHardwareInst.espfix_return
+                        let i24 ← arch_abi.eflags.NT_FLAG
+                        let i25 ← lift (i1 ||| i24)
+                        let i26 ← arch_abi.eflags.IF_FLAG
+                        let i27 ← lift (i25 ||| i26)
+                        let i28 ← arch_abi.eflags.TF_FLAG
+                        let i29 ← lift (i27 ||| i28)
+                        let i30 ← lift (core.convert.num.FromU64U32.from i29)
+                        let i31 ← lift (~~~ i30)
+                        let i32 ← lift (frame.rflags &&& i31)
+                        let i33 ← lift (core.convert.num.FromU64U16.from i5)
+                        let i34 ← hardwareHardwareInst.espfix_return
                         ok
                           ({
                              ctx2
@@ -14978,11 +16472,11 @@ def segments.prepare_return
                                  }
                            },
                           {
-                            rip := i35,
+                            rip := i34,
                             cs := i23,
-                            rflags := i33,
+                            rflags := i32,
                             rsp := 0#u64,
-                            ss := i34
+                            ss := i33
                           })
                     else
                       let i11 ← lift (UScalar.cast .U32 frame.rsp)
@@ -14996,18 +16490,17 @@ def segments.prepare_return
                       let i19 ←
                         lift (core.convert.num.FromU64U16.from
                           descriptors.RING1_CS)
-                      let i20 ← arch_abi.eflags.VM_FLAG
-                      let i21 ← arch_abi.eflags.NT_FLAG
-                      let i22 ← lift (i20 ||| i21)
-                      let i23 ← arch_abi.eflags.IF_FLAG
-                      let i24 ← lift (i22 ||| i23)
-                      let i25 ← arch_abi.eflags.TF_FLAG
-                      let i26 ← lift (i24 ||| i25)
-                      let i27 ← lift (core.convert.num.FromU64U32.from i26)
-                      let i28 ← lift (~~~ i27)
-                      let i29 ← lift (frame.rflags &&& i28)
-                      let i30 ← lift (core.convert.num.FromU64U16.from i4)
-                      let i31 ← hardwareHardwareInst.espfix_return
+                      let i20 ← arch_abi.eflags.NT_FLAG
+                      let i21 ← lift (i1 ||| i20)
+                      let i22 ← arch_abi.eflags.IF_FLAG
+                      let i23 ← lift (i21 ||| i22)
+                      let i24 ← arch_abi.eflags.TF_FLAG
+                      let i25 ← lift (i23 ||| i24)
+                      let i26 ← lift (core.convert.num.FromU64U32.from i25)
+                      let i27 ← lift (~~~ i26)
+                      let i28 ← lift (frame.rflags &&& i27)
+                      let i29 ← lift (core.convert.num.FromU64U16.from i5)
+                      let i30 ← hardwareHardwareInst.espfix_return
                       ok
                         ({
                            ctx1
@@ -15023,405 +16516,11 @@ def segments.prepare_return
                                }
                          },
                         {
-                          rip := i31,
+                          rip := i30,
                           cs := i19,
-                          rflags := i29,
+                          rflags := i28,
                           rsp := 0#u64,
-                          ss := i30
-                        })
-          else
-            let i5 ← hardwareHardwareInst.espfix_return
-            ok (ctx, { frame with rip := i5, rsp := 0#u64 })
-        else
-          let i3 ← arch_abi.eflags.VM_FLAG
-          let i4 ← lift (core.convert.num.FromU64U32.from i3)
-          let i5 ← lift (frame.rflags &&& i4)
-          if i5 != 0#u64
-          then ok (ctx, frame)
-          else
-            let i6 ← lift (UScalar.cast .U16 frame.ss)
-            let i7 ← x86_defs.ESPFIX_SS
-            if i6 != i7
-            then
-              let i8 ← lift (frame.cs &&& 3#u64)
-              if i8 != 3#u64
-              then ok (ctx, frame)
-              else
-                let i9 ← lift (UScalar.cast .U16 frame.ss)
-                let i10 ← arch_abi.USER_DS
-                if i9 = i10
-                then ok (ctx, frame)
-                else
-                  let i11 ← lift (UScalar.cast .U16 frame.ss)
-                  let (descriptor, ctx1) ←
-                    segments.read_descriptor hardwareHardwareInst ctx i11
-                  if descriptor = 0#u64
-                  then ok (ctx1, frame)
-                  else
-                    let i12 ← 1#u64 <<< 54#i32
-                    let i13 ← lift (descriptor &&& i12)
-                    if i13 != 0#u64
-                    then ok (ctx1, frame)
-                    else
-                      if wide
-                      then
-                        let i14 ← lift (UScalar.cast .U16 frame.cs)
-                        let (i15, ctx2) ←
-                          segments.read_descriptor hardwareHardwareInst ctx1
-                            i14
-                        let i16 ← 1#u64 <<< 53#i32
-                        let i17 ← lift (i15 &&& i16)
-                        if i17 != 0#u64
-                        then ok (ctx2, frame)
-                        else
-                          let i18 ← lift (UScalar.cast .U32 frame.rsp)
-                          let i19 ← lift (i18 &&& 4294901760#u32)
-                          let i20 ← lift (i19 ||| 4#u32)
-                          let i21 ← lift (UScalar.cast .U32 frame.rip)
-                          let i22 ← lift (UScalar.cast .U32 frame.cs)
-                          let i23 ← lift (UScalar.cast .U32 frame.rflags)
-                          let i24 ← lift (UScalar.cast .U32 frame.rsp)
-                          let i25 ← lift (UScalar.cast .U32 frame.ss)
-                          let i26 ←
-                            lift (core.convert.num.FromU64U16.from
-                              descriptors.RING1_CS)
-                          let i27 ← arch_abi.eflags.NT_FLAG
-                          let i28 ← lift (i3 ||| i27)
-                          let i29 ← arch_abi.eflags.IF_FLAG
-                          let i30 ← lift (i28 ||| i29)
-                          let i31 ← arch_abi.eflags.TF_FLAG
-                          let i32 ← lift (i30 ||| i31)
-                          let i33 ←
-                            lift (core.convert.num.FromU64U32.from i32)
-                          let i34 ← lift (~~~ i33)
-                          let i35 ← lift (frame.rflags &&& i34)
-                          let i36 ←
-                            lift (core.convert.num.FromU64U16.from i7)
-                          let i37 ← hardwareHardwareInst.espfix_return
-                          ok
-                            ({
-                               ctx2
-                                 with
-                                 state :=
-                                   {
-                                     ctx2.state
-                                       with
-                                       espfix :=
-                                         (Array.make 6#usize [
-                                           i20, i21, i22, i23, i24, i25
-                                           ])
-                                   }
-                             },
-                            {
-                              rip := i37,
-                              cs := i26,
-                              rflags := i35,
-                              rsp := 0#u64,
-                              ss := i36
-                            })
-                      else
-                        let i14 ← lift (UScalar.cast .U32 frame.rsp)
-                        let i15 ← lift (i14 &&& 4294901760#u32)
-                        let i16 ← lift (i15 ||| 4#u32)
-                        let i17 ← lift (UScalar.cast .U32 frame.rip)
-                        let i18 ← lift (UScalar.cast .U32 frame.cs)
-                        let i19 ← lift (UScalar.cast .U32 frame.rflags)
-                        let i20 ← lift (UScalar.cast .U32 frame.rsp)
-                        let i21 ← lift (UScalar.cast .U32 frame.ss)
-                        let i22 ←
-                          lift (core.convert.num.FromU64U16.from
-                            descriptors.RING1_CS)
-                        let i23 ← arch_abi.eflags.NT_FLAG
-                        let i24 ← lift (i3 ||| i23)
-                        let i25 ← arch_abi.eflags.IF_FLAG
-                        let i26 ← lift (i24 ||| i25)
-                        let i27 ← arch_abi.eflags.TF_FLAG
-                        let i28 ← lift (i26 ||| i27)
-                        let i29 ← lift (core.convert.num.FromU64U32.from i28)
-                        let i30 ← lift (~~~ i29)
-                        let i31 ← lift (frame.rflags &&& i30)
-                        let i32 ← lift (core.convert.num.FromU64U16.from i7)
-                        let i33 ← hardwareHardwareInst.espfix_return
-                        ok
-                          ({
-                             ctx1
-                               with
-                               state :=
-                                 {
-                                   ctx1.state
-                                     with
-                                     espfix :=
-                                       (Array.make 6#usize [
-                                         i16, i17, i18, i19, i20, i21
-                                         ])
-                                 }
-                           },
-                          {
-                            rip := i33,
-                            cs := i22,
-                            rflags := i31,
-                            rsp := 0#u64,
-                            ss := i32
-                          })
-            else
-              let i8 ← hardwareHardwareInst.espfix_return
-              ok (ctx, { frame with rip := i8, rsp := 0#u64 })
-    else
-      if wide
-      then
-        let i1 ← lift (UScalar.cast .U16 frame.ss)
-        let i2 ← x86_defs.ESPFIX_SS
-        if i1 != i2
-        then
-          let i3 ← lift (frame.cs &&& 3#u64)
-          if i3 != 3#u64
-          then ok (ctx, frame)
-          else
-            let i4 ← lift (UScalar.cast .U16 frame.ss)
-            let i5 ← arch_abi.USER_DS
-            if i4 = i5
-            then ok (ctx, frame)
-            else
-              let i6 ← lift (UScalar.cast .U16 frame.ss)
-              let (descriptor, ctx1) ←
-                segments.read_descriptor hardwareHardwareInst ctx i6
-              if descriptor = 0#u64
-              then ok (ctx1, frame)
-              else
-                let i7 ← 1#u64 <<< 54#i32
-                let i8 ← lift (descriptor &&& i7)
-                if i8 != 0#u64
-                then ok (ctx1, frame)
-                else
-                  if wide
-                  then
-                    let i9 ← lift (UScalar.cast .U16 frame.cs)
-                    let (i10, ctx2) ←
-                      segments.read_descriptor hardwareHardwareInst ctx1 i9
-                    let i11 ← 1#u64 <<< 53#i32
-                    let i12 ← lift (i10 &&& i11)
-                    if i12 != 0#u64
-                    then ok (ctx2, frame)
-                    else
-                      let i13 ← lift (UScalar.cast .U32 frame.rsp)
-                      let i14 ← lift (i13 &&& 4294901760#u32)
-                      let i15 ← lift (i14 ||| 4#u32)
-                      let i16 ← lift (UScalar.cast .U32 frame.rip)
-                      let i17 ← lift (UScalar.cast .U32 frame.cs)
-                      let i18 ← lift (UScalar.cast .U32 frame.rflags)
-                      let i19 ← lift (UScalar.cast .U32 frame.rsp)
-                      let i20 ← lift (UScalar.cast .U32 frame.ss)
-                      let i21 ←
-                        lift (core.convert.num.FromU64U16.from
-                          descriptors.RING1_CS)
-                      let i22 ← arch_abi.eflags.VM_FLAG
-                      let i23 ← arch_abi.eflags.NT_FLAG
-                      let i24 ← lift (i22 ||| i23)
-                      let i25 ← arch_abi.eflags.IF_FLAG
-                      let i26 ← lift (i24 ||| i25)
-                      let i27 ← arch_abi.eflags.TF_FLAG
-                      let i28 ← lift (i26 ||| i27)
-                      let i29 ← lift (core.convert.num.FromU64U32.from i28)
-                      let i30 ← lift (~~~ i29)
-                      let i31 ← lift (frame.rflags &&& i30)
-                      let i32 ← lift (core.convert.num.FromU64U16.from i2)
-                      let i33 ← hardwareHardwareInst.espfix_return
-                      ok
-                        ({
-                           ctx2
-                             with
-                             state :=
-                               {
-                                 ctx2.state
-                                   with
-                                   espfix :=
-                                     (Array.make 6#usize [
-                                       i15, i16, i17, i18, i19, i20
-                                       ])
-                               }
-                         },
-                        {
-                          rip := i33,
-                          cs := i21,
-                          rflags := i31,
-                          rsp := 0#u64,
-                          ss := i32
-                        })
-                  else
-                    let i9 ← lift (UScalar.cast .U32 frame.rsp)
-                    let i10 ← lift (i9 &&& 4294901760#u32)
-                    let i11 ← lift (i10 ||| 4#u32)
-                    let i12 ← lift (UScalar.cast .U32 frame.rip)
-                    let i13 ← lift (UScalar.cast .U32 frame.cs)
-                    let i14 ← lift (UScalar.cast .U32 frame.rflags)
-                    let i15 ← lift (UScalar.cast .U32 frame.rsp)
-                    let i16 ← lift (UScalar.cast .U32 frame.ss)
-                    let i17 ←
-                      lift (core.convert.num.FromU64U16.from
-                        descriptors.RING1_CS)
-                    let i18 ← arch_abi.eflags.VM_FLAG
-                    let i19 ← arch_abi.eflags.NT_FLAG
-                    let i20 ← lift (i18 ||| i19)
-                    let i21 ← arch_abi.eflags.IF_FLAG
-                    let i22 ← lift (i20 ||| i21)
-                    let i23 ← arch_abi.eflags.TF_FLAG
-                    let i24 ← lift (i22 ||| i23)
-                    let i25 ← lift (core.convert.num.FromU64U32.from i24)
-                    let i26 ← lift (~~~ i25)
-                    let i27 ← lift (frame.rflags &&& i26)
-                    let i28 ← lift (core.convert.num.FromU64U16.from i2)
-                    let i29 ← hardwareHardwareInst.espfix_return
-                    ok
-                      ({
-                         ctx1
-                           with
-                           state :=
-                             {
-                               ctx1.state
-                                 with
-                                 espfix :=
-                                   (Array.make 6#usize [
-                                     i11, i12, i13, i14, i15, i16
-                                     ])
-                             }
-                       },
-                      {
-                        rip := i29,
-                        cs := i17,
-                        rflags := i27,
-                        rsp := 0#u64,
-                        ss := i28
-                      })
-        else
-          let i3 ← hardwareHardwareInst.espfix_return
-          ok (ctx, { frame with rip := i3, rsp := 0#u64 })
-      else
-        let i1 ← arch_abi.eflags.VM_FLAG
-        let i2 ← lift (core.convert.num.FromU64U32.from i1)
-        let i3 ← lift (frame.rflags &&& i2)
-        if i3 != 0#u64
-        then ok (ctx, frame)
-        else
-          let i4 ← lift (UScalar.cast .U16 frame.ss)
-          let i5 ← x86_defs.ESPFIX_SS
-          if i4 != i5
-          then
-            let i6 ← lift (frame.cs &&& 3#u64)
-            if i6 != 3#u64
-            then ok (ctx, frame)
-            else
-              let i7 ← lift (UScalar.cast .U16 frame.ss)
-              let i8 ← arch_abi.USER_DS
-              if i7 = i8
-              then ok (ctx, frame)
-              else
-                let i9 ← lift (UScalar.cast .U16 frame.ss)
-                let (descriptor, ctx1) ←
-                  segments.read_descriptor hardwareHardwareInst ctx i9
-                if descriptor = 0#u64
-                then ok (ctx1, frame)
-                else
-                  let i10 ← 1#u64 <<< 54#i32
-                  let i11 ← lift (descriptor &&& i10)
-                  if i11 != 0#u64
-                  then ok (ctx1, frame)
-                  else
-                    if wide
-                    then
-                      let i12 ← lift (UScalar.cast .U16 frame.cs)
-                      let (i13, ctx2) ←
-                        segments.read_descriptor hardwareHardwareInst ctx1 i12
-                      let i14 ← 1#u64 <<< 53#i32
-                      let i15 ← lift (i13 &&& i14)
-                      if i15 != 0#u64
-                      then ok (ctx2, frame)
-                      else
-                        let i16 ← lift (UScalar.cast .U32 frame.rsp)
-                        let i17 ← lift (i16 &&& 4294901760#u32)
-                        let i18 ← lift (i17 ||| 4#u32)
-                        let i19 ← lift (UScalar.cast .U32 frame.rip)
-                        let i20 ← lift (UScalar.cast .U32 frame.cs)
-                        let i21 ← lift (UScalar.cast .U32 frame.rflags)
-                        let i22 ← lift (UScalar.cast .U32 frame.rsp)
-                        let i23 ← lift (UScalar.cast .U32 frame.ss)
-                        let i24 ←
-                          lift (core.convert.num.FromU64U16.from
-                            descriptors.RING1_CS)
-                        let i25 ← arch_abi.eflags.NT_FLAG
-                        let i26 ← lift (i1 ||| i25)
-                        let i27 ← arch_abi.eflags.IF_FLAG
-                        let i28 ← lift (i26 ||| i27)
-                        let i29 ← arch_abi.eflags.TF_FLAG
-                        let i30 ← lift (i28 ||| i29)
-                        let i31 ← lift (core.convert.num.FromU64U32.from i30)
-                        let i32 ← lift (~~~ i31)
-                        let i33 ← lift (frame.rflags &&& i32)
-                        let i34 ← lift (core.convert.num.FromU64U16.from i5)
-                        let i35 ← hardwareHardwareInst.espfix_return
-                        ok
-                          ({
-                             ctx2
-                               with
-                               state :=
-                                 {
-                                   ctx2.state
-                                     with
-                                     espfix :=
-                                       (Array.make 6#usize [
-                                         i18, i19, i20, i21, i22, i23
-                                         ])
-                                 }
-                           },
-                          {
-                            rip := i35,
-                            cs := i24,
-                            rflags := i33,
-                            rsp := 0#u64,
-                            ss := i34
-                          })
-                    else
-                      let i12 ← lift (UScalar.cast .U32 frame.rsp)
-                      let i13 ← lift (i12 &&& 4294901760#u32)
-                      let i14 ← lift (i13 ||| 4#u32)
-                      let i15 ← lift (UScalar.cast .U32 frame.rip)
-                      let i16 ← lift (UScalar.cast .U32 frame.cs)
-                      let i17 ← lift (UScalar.cast .U32 frame.rflags)
-                      let i18 ← lift (UScalar.cast .U32 frame.rsp)
-                      let i19 ← lift (UScalar.cast .U32 frame.ss)
-                      let i20 ←
-                        lift (core.convert.num.FromU64U16.from
-                          descriptors.RING1_CS)
-                      let i21 ← arch_abi.eflags.NT_FLAG
-                      let i22 ← lift (i1 ||| i21)
-                      let i23 ← arch_abi.eflags.IF_FLAG
-                      let i24 ← lift (i22 ||| i23)
-                      let i25 ← arch_abi.eflags.TF_FLAG
-                      let i26 ← lift (i24 ||| i25)
-                      let i27 ← lift (core.convert.num.FromU64U32.from i26)
-                      let i28 ← lift (~~~ i27)
-                      let i29 ← lift (frame.rflags &&& i28)
-                      let i30 ← lift (core.convert.num.FromU64U16.from i5)
-                      let i31 ← hardwareHardwareInst.espfix_return
-                      ok
-                        ({
-                           ctx1
-                             with
-                             state :=
-                               {
-                                 ctx1.state
-                                   with
-                                   espfix :=
-                                     (Array.make 6#usize [
-                                       i14, i15, i16, i17, i18, i19
-                                       ])
-                               }
-                         },
-                        {
-                          rip := i31,
-                          cs := i20,
-                          rflags := i29,
-                          rsp := 0#u64,
-                          ss := i30
+                          ss := i29
                         })
           else
             let i6 ← hardwareHardwareInst.espfix_return

@@ -49,8 +49,8 @@ open arch_x86_core
 -- 1. x86 PTE Encoding / Decoding Fidelity (`decode ∘ encode = id`)
 -- ============================================================================
 
-/-- Algebraic specification of the opaque `arch_abi.mapping` types
-    (`PhysicalFrame` and `Attributes`, defined in `arch-abi/src/mapping.rs`). -/
+/-- Algebraic specification of `arch_abi.mapping` (`PhysicalFrame` and `Attributes`,
+    transparently extracted into `ArchX86Core.lean`). -/
 structure ArchAbiMappingAxioms where
   frame_new_number : ∀ f : arch_abi.mapping.PhysicalFrame,
     ∃ n : U64,
@@ -58,45 +58,33 @@ structure ArchAbiMappingAxioms where
       arch_abi.mapping.PhysicalFrame.new n = ok (core.result.Result.Ok f)
   attr_default : ∃ d : arch_abi.mapping.Attributes,
     arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok d
-  attr_exec : ∃ a : arch_abi.mapping.Attributes,
-    arch_abi.mapping.Attributes.EXECUTABLE = ok a
-  attr_wt : ∃ a : arch_abi.mapping.Attributes,
-    arch_abi.mapping.Attributes.WRITE_THROUGH = ok a
-  attr_cd : ∃ a : arch_abi.mapping.Attributes,
-    arch_abi.mapping.Attributes.CACHE_DISABLE = ok a
-  attr_pat : ∃ a : arch_abi.mapping.Attributes,
-    arch_abi.mapping.Attributes.PAT = ok a
   attr_bits : arch_abi.mapping.Attributes → Bool × Bool × Bool × Bool
-  attr_contains_exec : ∀ a ea,
-    arch_abi.mapping.Attributes.EXECUTABLE = ok ea →
-    arch_abi.mapping.Attributes.contains a ea = ok (attr_bits a).1
-  attr_contains_wt : ∀ a wa,
-    arch_abi.mapping.Attributes.WRITE_THROUGH = ok wa →
-    arch_abi.mapping.Attributes.contains a wa = ok (attr_bits a).2.1
-  attr_contains_cd : ∀ a ca,
-    arch_abi.mapping.Attributes.CACHE_DISABLE = ok ca →
-    arch_abi.mapping.Attributes.contains a ca = ok (attr_bits a).2.2.1
-  attr_contains_pat : ∀ a pa,
-    arch_abi.mapping.Attributes.PAT = ok pa →
-    arch_abi.mapping.Attributes.contains a pa = ok (attr_bits a).2.2.2
+  attr_contains_exec : ∀ a,
+    arch_abi.mapping.Attributes.contains a arch_abi.mapping.Attributes.EXECUTABLE = ok (attr_bits a).1
+  attr_contains_wt : ∀ a,
+    arch_abi.mapping.Attributes.contains a arch_abi.mapping.Attributes.WRITE_THROUGH = ok (attr_bits a).2.1
+  attr_contains_cd : ∀ a,
+    arch_abi.mapping.Attributes.contains a arch_abi.mapping.Attributes.CACHE_DISABLE = ok (attr_bits a).2.2.1
+  attr_contains_pat : ∀ a,
+    arch_abi.mapping.Attributes.contains a arch_abi.mapping.Attributes.PAT = ok (attr_bits a).2.2.2
   attr_default_bits : ∀ d,
     arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok d →
     attr_bits d = (false, false, false, false)
-  attr_bitor_exec : ∀ a ea,
-    arch_abi.mapping.Attributes.EXECUTABLE = ok ea →
-    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a ea = ok a' ∧
+  attr_bitor_exec : ∀ a,
+    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a
+      arch_abi.mapping.Attributes.EXECUTABLE = ok a' ∧
       attr_bits a' = (true, (attr_bits a).2.1, (attr_bits a).2.2.1, (attr_bits a).2.2.2)
-  attr_bitor_wt : ∀ a wa,
-    arch_abi.mapping.Attributes.WRITE_THROUGH = ok wa →
-    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a wa = ok a' ∧
+  attr_bitor_wt : ∀ a,
+    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a
+      arch_abi.mapping.Attributes.WRITE_THROUGH = ok a' ∧
       attr_bits a' = ((attr_bits a).1, true, (attr_bits a).2.2.1, (attr_bits a).2.2.2)
-  attr_bitor_cd : ∀ a ca,
-    arch_abi.mapping.Attributes.CACHE_DISABLE = ok ca →
-    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a ca = ok a' ∧
+  attr_bitor_cd : ∀ a,
+    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a
+      arch_abi.mapping.Attributes.CACHE_DISABLE = ok a' ∧
       attr_bits a' = ((attr_bits a).1, (attr_bits a).2.1, true, (attr_bits a).2.2.2)
-  attr_bitor_pat : ∀ a pa,
-    arch_abi.mapping.Attributes.PAT = ok pa →
-    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a pa = ok a' ∧
+  attr_bitor_pat : ∀ a,
+    ∃ a', arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a
+      arch_abi.mapping.Attributes.PAT = ok a' ∧
       attr_bits a' = ((attr_bits a).1, (attr_bits a).2.1, (attr_bits a).2.2.1, true)
   attr_ext : ∀ a b, attr_bits a = attr_bits b → a = b
   backing_frame_owned : ∀ f, arch_ring0.page_entry.Backing.frame (.Owned f) = ok f
@@ -165,17 +153,15 @@ private theorem bind_eq_ok_elim {α β : Type _} {m : Result α} {f : α → Res
 
 /-- Raw `0` in an x86 page table decodes to `CopyOnWrite (Borrowed zero, EXECUTABLE)`. -/
 theorem decode_zero_is_cow_zero (zero : arch_abi.mapping.PhysicalFrame)
-    (hax : ArchAbiMappingAxioms) :
+    (_hax : ArchAbiMappingAxioms) :
     ∃ m, mapping.zero_mapping zero = ok m ∧
       mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry zero 0#u64 false =
         ok (core.result.Result.Ok (arch_ring0.page_entry.PageEntry.CopyOnWrite m)) := by
-  obtain ⟨ea, hea⟩ := hax.attr_exec
-  refine ⟨⟨.Borrowed zero, ea⟩, ?_, ?_⟩
-  · unfold mapping.zero_mapping
-    simp only [hea, bind_ok]
+  refine ⟨⟨.Borrowed zero, arch_abi.mapping.Attributes.EXECUTABLE⟩, ?_, ?_⟩
+  · unfold mapping.zero_mapping; rfl
   · unfold mapping.decode paging.Entry64.Insts.Arch_x86_corePagingEntry
       paging.Entry64.Insts.Arch_x86_corePagingEntry.raw mapping.zero_mapping
-    simp only [hea, bind_ok, ↓reduceIte]
+    simp only [bind_ok, ↓reduceIte]
 
 /-- `Entry64` `decode` is an exact left-inverse of `encode` for `Absent`,
     regardless of `inherited_cow`. -/
@@ -399,28 +385,24 @@ private theorem decode_packPte64
     apply eq_of_spec_eq
     step*
   obtain ⟨d0, hd0⟩ := hax.attr_default
-  obtain ⟨ea, hea⟩ := hax.attr_exec
-  obtain ⟨wa, hwa⟩ := hax.attr_wt
-  obtain ⟨ca, hca⟩ := hax.attr_cd
-  obtain ⟨pa, hpa⟩ := hax.attr_pat
   have hrecon_attr : ∀ {β : Type _} (k : arch_abi.mapping.Attributes → Result β),
       (do
         let a0 ← arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default
         let a1 ← if (raw &&& 0x8000_0000_0000_0000#u64) = 0#u64 then
-            do let a ← arch_abi.mapping.Attributes.EXECUTABLE
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a0 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a0
+              arch_abi.mapping.Attributes.EXECUTABLE
           else ok a0
         let a2 ← if (raw &&& 0x8#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a1 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a1
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           else ok a1
         let a3 ← if (raw &&& 0x10#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a2 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a2
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           else ok a2
         let a4 ← if (raw &&& 0x80#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.PAT
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a3 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a3
+              arch_abi.mapping.Attributes.PAT
           else ok a3
         k a4) = k m.attributes := by
     intro β k
@@ -432,14 +414,14 @@ private theorem decode_packPte64
     -- step 1: exec
     obtain ⟨a1, ha1, hb1⟩ : ∃ a1,
         (if (raw &&& 0x8000_0000_0000_0000#u64) = 0#u64 then
-            do let a ← arch_abi.mapping.Attributes.EXECUTABLE
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor d0 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor d0
+              arch_abi.mapping.Attributes.EXECUTABLE
           else ok d0) = ok a1 ∧
         hax.attr_bits a1 = (bits.1, false, false, false) := by
       by_cases he : (raw &&& 0x8000_0000_0000_0000#u64) = 0#u64
       · have hbe : bits.1 = true := hnx'.mp he
-        obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_exec d0 ea hea
-        refine ⟨a', by simp [he, hea, bind_ok, ha'], by rw [hb', h0b, hbe]⟩
+        obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_exec d0
+        refine ⟨a', by simp [he, ha'], by rw [hb', h0b, hbe]⟩
       · have hbe : bits.1 = false := by
           cases hb : bits.1
           · rfl
@@ -449,41 +431,41 @@ private theorem decode_packPte64
     -- step 2: wt
     obtain ⟨a2, ha2, hb2⟩ : ∃ a2,
         (if (raw &&& 0x8#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a1 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a1
+              arch_abi.mapping.Attributes.WRITE_THROUGH
           else ok a1) = ok a2 ∧
         hax.attr_bits a2 = (bits.1, bits.2.1, false, false) := by
       rw [hwt]
       cases hbw : bits.2.1
       · refine ⟨a1, by simp, by rw [hb1]⟩
-      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_wt a1 wa hwa
-        refine ⟨a', by simp [hwa, bind_ok, ha'], by rw [hb', hb1]⟩
+      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_wt a1
+        refine ⟨a', by simp [ha'], by rw [hb', hb1]⟩
     rw [ha2, bind_ok]
     -- step 3: cd
     obtain ⟨a3, ha3, hb3⟩ : ∃ a3,
         (if (raw &&& 0x10#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.CACHE_DISABLE
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a2 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a2
+              arch_abi.mapping.Attributes.CACHE_DISABLE
           else ok a2) = ok a3 ∧
         hax.attr_bits a3 = (bits.1, bits.2.1, bits.2.2.1, false) := by
       rw [hcd]
       cases hbc : bits.2.2.1
       · refine ⟨a2, by simp, by rw [hb2]⟩
-      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_cd a2 ca hca
-        refine ⟨a', by simp [hca, bind_ok, ha'], by rw [hb', hb2]⟩
+      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_cd a2
+        refine ⟨a', by simp [ha'], by rw [hb', hb2]⟩
     rw [ha3, bind_ok]
     -- step 4: pat
     obtain ⟨a4, ha4, hb4⟩ : ∃ a4,
         (if (raw &&& 0x80#u64 != 0#u64) = true then
-            do let a ← arch_abi.mapping.Attributes.PAT
-               arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a3 a
+            arch_abi.mapping.Attributes.Insts.CoreOpsBitBitOrAttributesAttributes.bitor a3
+              arch_abi.mapping.Attributes.PAT
           else ok a3) = ok a4 ∧
         hax.attr_bits a4 = bits := by
       rw [hpat]
       cases hbp : bits.2.2.2
       · refine ⟨a3, by simp, by rw [hb3]; exact Prod.ext rfl (Prod.ext rfl (Prod.ext rfl hbp.symm))⟩
-      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_pat a3 pa hpa
-        refine ⟨a', by simp [hpa, bind_ok, ha'],
+      · obtain ⟨a', ha', hb'⟩ := hax.attr_bitor_pat a3
+        refine ⟨a', by simp [ha'],
           by rw [hb', hb3]; exact Prod.ext rfl (Prod.ext rfl (Prod.ext rfl hbp.symm))⟩
     rw [ha4, bind_ok, hax.attr_ext a4 m.attributes hb4]
   have hraw_eq : paging.Entry.raw paging.Entry64.Insts.Arch_x86_corePagingEntry raw = ok raw := rfl
@@ -561,33 +543,25 @@ private theorem encode_flags_eq_packPte64 (hax : ArchAbiMappingAxioms)
     (do
       let raw2 ←
         (do
-          let a ← arch_abi.mapping.Attributes.EXECUTABLE
-          let b1 ← arch_abi.mapping.Attributes.contains m.attributes a
+          let b1 ← arch_abi.mapping.Attributes.contains m.attributes arch_abi.mapping.Attributes.EXECUTABLE
           if b1 = true then ok raw0
           else let i6 ← paging.flags.NO_EXECUTE; ok (raw0 ||| i6))
       let b1 ← match m.backing with | .Owned _ => ok false | .Borrowed _ => ok true
       let raw3 ← if b1 = true then do let i6 ← paging.flags.FOREIGN; ok (raw2 ||| i6) else ok raw2
-      let a ← arch_abi.mapping.Attributes.WRITE_THROUGH
-      let b2 ← arch_abi.mapping.Attributes.contains m.attributes a
+      let b2 ← arch_abi.mapping.Attributes.contains m.attributes arch_abi.mapping.Attributes.WRITE_THROUGH
       let raw4 ← if b2 = true then do let i6 ← paging.flags.WRITE_THROUGH; ok (raw3 ||| i6) else ok raw3
-      let a1 ← arch_abi.mapping.Attributes.CACHE_DISABLE
-      let b3 ← arch_abi.mapping.Attributes.contains m.attributes a1
+      let b3 ← arch_abi.mapping.Attributes.contains m.attributes arch_abi.mapping.Attributes.CACHE_DISABLE
       let raw5 ← if b3 = true then do let i6 ← paging.flags.CACHE_DISABLE; ok (raw4 ||| i6) else ok raw4
-      let a2 ← arch_abi.mapping.Attributes.PAT
-      let b4 ← arch_abi.mapping.Attributes.contains m.attributes a2
+      let b4 ← arch_abi.mapping.Attributes.contains m.attributes arch_abi.mapping.Attributes.PAT
       let raw6 ← if b4 = true then do let i6 ← paging.flags.WRITE_COMBINE; ok (raw5 ||| i6) else ok raw5
       k raw6) =
     k (packPte64 shl baseFlags bits.1 foreign bits.2.1 bits.2.2.1 bits.2.2.2) := by
   intro foreign bits
-  obtain ⟨ea, hea⟩ := hax.attr_exec
-  obtain ⟨wa, hwa⟩ := hax.attr_wt
-  obtain ⟨ca, hca⟩ := hax.attr_cd
-  obtain ⟨pa, hpa⟩ := hax.attr_pat
-  simp only [hea, hwa, hca, hpa,
-    hax.attr_contains_exec m.attributes ea hea,
-    hax.attr_contains_wt m.attributes wa hwa,
-    hax.attr_contains_cd m.attributes ca hca,
-    hax.attr_contains_pat m.attributes pa hpa,
+  simp only [
+    hax.attr_contains_exec m.attributes,
+    hax.attr_contains_wt m.attributes,
+    hax.attr_contains_cd m.attributes,
+    hax.attr_contains_pat m.attributes,
     flag_nx_val, flag_foreign_val, flag_wt_val, flag_cd_val, flag_wc_val, bind_ok]
   have hbm : (match m.backing with | .Owned _ => (ok false : Result Bool) | .Borrowed _ => ok true) =
       ok foreign := by cases hb : m.backing <;> simp [foreign, hb]

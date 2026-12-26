@@ -261,7 +261,7 @@ theorem resolve_low_pf_cow_resolves
              ok true)
     (hleaf : index < arch_x86_core.paging.PAGE_TABLE_BASE_IDX)
     (hcow  : arch_x86_core.paging.cow_leaf EntryInst HwInst ctx1 index = ok ctx2)
-    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = ok pgSz)
+    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = pgSz)
     (hmul  : index * pgSz = ok va)
     (hinv1 : HwInst.X86Inst.invlpg ctx2.hw va = ok hw_inv1)
     (hinv2 : HwInst.X86Inst.invlpg hw_inv1 va = ok hw_inv2) :
@@ -323,7 +323,7 @@ theorem resolve_low_pf_unique_cow_stutter
     (hfor  : EntryInst.is_foreign_entry entry = ok false)
     (hmkw  : EntryInst.with_hw_writable_entry entry = ok newE)
     (hwe   : arch_x86_core.paging.write_entry EntryInst HwInst ctx1.hw index newE = ok (prevE, hw1))
-    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = ok pgSz)
+    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = pgSz)
     (hmul  : index * pgSz = ok va_u)
     (hinv1 : HwInst.X86Inst.invlpg hw1 va_u = ok hw_inv1)
     (hinv2 : HwInst.X86Inst.invlpg hw_inv1 va_u = ok hw_inv2) :
@@ -381,7 +381,7 @@ theorem resolve_low_pf_shared_cow_stutter
     (hrel  : arch_x86_core.paging.release_page HwInst
                { hw := hw2, state := { ctx1.state with supply := ps, input := pi } } old_phys =
              ok ctx_rel)
-    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = ok pgSz)
+    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = pgSz)
     (hmul  : index * pgSz = ok va_u)
     (hinv1 : HwInst.X86Inst.invlpg ctx_rel.hw va_u = ok hw_inv1)
     (hinv2 : HwInst.X86Inst.invlpg hw_inv1 va_u = ok hw_inv2) :

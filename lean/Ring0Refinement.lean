@@ -1,28 +1,29 @@
-import ArchRing0
+import ArchX86Core
 import ArchAbiSpec
 
 /-!
-# Functional Correctness of Aeneas-Extracted `arch_ring0.mapping.edit_range`
+# Functional Correctness of Aeneas-Extracted `arch_x86_core.arch_ring0.mapping.edit_range`
 
-Proves directly on the Aeneas-extracted `arch_ring0.mapping.edit_range`
-(`arch-abi/ring0/mapping.rs`) that for any `EditMappings` backend maintaining
-`PageEntry` per `(SpaceId, UserPage)`, executing `edit_range` on a single page
-across all 5 `arch_abi.mapping.Edit` operations (`ReserveZero`, `Protect`,
-`Discard`, `Intercept`, `Unmap`) refines `ArchAbiSpec.editPage`!
+Proves directly on the Aeneas-extracted `arch_x86_core.arch_ring0.mapping.edit_range`
+(`arch-abi/ring0/mapping.rs`, transparently included inside `ArchX86Core.lean` — the
+**exact** function called by `arch_x86_core`, with zero cross-crate axioms!) that for
+any `EditMappings` backend maintaining `PageEntry` per `(SpaceId, UserPage)`, executing
+`edit_range` on a single page across all 5 `arch_abi.mapping.Edit` operations
+(`ReserveZero`, `Protect`, `Discard`, `Intercept`, `Unmap`) refines `ArchAbiSpec.editPage`!
 -/
 
 namespace Ring0Refinement
 
-open Aeneas Aeneas.Std Result
+open Aeneas Aeneas.Std Result arch_x86_core
 
-/-- Translate Aeneas-extracted `arch_ring0.arch_abi.mapping.Protection` to `ArchAbiSpec.Protection`. -/
-def abstractProt : arch_ring0.arch_abi.mapping.Protection → ArchAbiSpec.Protection
+/-- Translate Aeneas-extracted `arch_abi.mapping.Protection` to `ArchAbiSpec.Protection`. -/
+def abstractProt : arch_abi.mapping.Protection → ArchAbiSpec.Protection
   | .None      => .none
   | .ReadOnly  => .readOnly
   | .ReadWrite => .readWrite
 
-/-- Translate Aeneas-extracted `arch_ring0.arch_abi.mapping.Edit` to `ArchAbiSpec.Edit`. -/
-def abstractEdit : arch_ring0.arch_abi.mapping.Edit → ArchAbiSpec.Edit
+/-- Translate Aeneas-extracted `arch_abi.mapping.Edit` to `ArchAbiSpec.Edit`. -/
+def abstractEdit : arch_abi.mapping.Edit → ArchAbiSpec.Edit
   | .ReserveZero p e => .reserveZero (abstractProt p) e
   | .Protect p e     => .protect     (abstractProt p) e
   | .Discard         => .discard
@@ -31,9 +32,9 @@ def abstractEdit : arch_ring0.arch_abi.mapping.Edit → ArchAbiSpec.Edit
 
 /-- Abstract a `arch_ring0.page_entry.PageEntry` directly to `ArchAbiSpec.PageState Data`. -/
 def abstractPageEntry {Data : Type}
-    (frameVal  : arch_ring0.arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_ring0.arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
-    (attrExec  : arch_ring0.arch_abi.mapping.Attributes → Bool)
+    (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
+    (attrExec  : arch_abi.mapping.Attributes → Bool)
     (ram : BitVec 64 → Data) (zeroFrame : BitVec 64) (zeroData : Data)
     (pe : arch_ring0.page_entry.PageEntry) : ArchAbiSpec.PageState Data :=
   let toState (p : ArchAbiSpec.Protection) (m : arch_ring0.page_entry.Mapping) :=
@@ -64,9 +65,9 @@ structure Ring0State (SpaceId Data : Type) where
 
 /-- Abstraction function `Ring0State → ArchAbiSpec.State`. -/
 def alpha {SpaceId Data : Type}
-    (frameVal  : arch_ring0.arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_ring0.arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
-    (attrExec  : arch_ring0.arch_abi.mapping.Attributes → Bool)
+    (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
+    (attrExec  : arch_abi.mapping.Attributes → Bool)
     (s : Ring0State SpaceId Data) : ArchAbiSpec.State SpaceId Data :=
   { active          := s.active
     spaces          := fun sid va =>
@@ -84,28 +85,28 @@ def alpha {SpaceId Data : Type}
     `ArchAbiSpec.editPage (alpha ... s) va (abstractEdit op)`! -/
 theorem edit_range_single_refines
     {SpaceId Data : Type} [DecidableEq SpaceId]
-    (frameVal  : arch_ring0.arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_ring0.arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
-    (attrExec  : arch_ring0.arch_abi.mapping.Attributes → Bool)
+    (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
+    (attrExec  : arch_abi.mapping.Attributes → Bool)
     (s : Ring0State SpaceId Data)
     (va : BitVec 64)
-    (start : arch_ring0.arch_abi.mapping.UserPage)
-    (zero : arch_ring0.arch_abi.mapping.PhysicalFrame)
-    (op : arch_ring0.arch_abi.mapping.Edit)
-    (defaultAttr : arch_ring0.arch_abi.mapping.Attributes)
-    (setExec : arch_ring0.arch_abi.mapping.Attributes → Bool → arch_ring0.arch_abi.mapping.Attributes)
+    (start : arch_abi.mapping.UserPage)
+    (zero : arch_abi.mapping.PhysicalFrame)
+    (op : arch_abi.mapping.Edit)
+    (defaultAttr : arch_abi.mapping.Attributes)
+    (setExec : arch_abi.mapping.Attributes → Bool → arch_abi.mapping.Attributes)
     (hzeroVal : frameVal zero = s.zeroFrame)
     (hframeEq : ∀ f1 f2,
-      arch_ring0.arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
+      arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
       ok (decide (frameVal f1 = frameVal f2)))
     (hprotEq : ∀ p1 p2,
-      arch_ring0.arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq p1 p2 =
+      arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq p1 p2 =
       ok (decide (abstractProt p1 = abstractProt p2)))
-    (hdefAttr : arch_ring0.arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok defaultAttr)
-    (hwithExec : ∀ a e, arch_ring0.arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
+    (hdefAttr : arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok defaultAttr)
+    (hwithExec : ∀ a e, arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
     (hsetExec_exec  : ∀ a e, attrExec (setExec a e) = e)
     (hsetExec_cache : ∀ a e, attrCache (setExec a e) = attrCache a)
-    (hoff0 : arch_ring0.arch_abi.mapping.UserPage.offset start 0#usize = ok (core.result.Result.Ok start))
+    (hoff0 : arch_abi.mapping.UserPage.offset start 0#usize = ok (core.result.Result.Ok start))
     -- Shared pages use Writable/ReadOnly/NoAccess, not CopyOnWrite
     (hnoCowShared : ∀ m, s.spaces s.active va = .CopyOnWrite m →
       ∀ f, m.backing = .Borrowed f → frameVal f = s.zeroFrame)

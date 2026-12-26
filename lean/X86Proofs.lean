@@ -282,14 +282,32 @@ theorem encode_pae_pdpte_clears_bit63 (raw : U64) (bits : U32) (v : U64)
 -- 4. Ring-3 Exit RFLAGS Safety (`sanitize_ring3_rflags_core`, `guest_exit_core`)
 -- ============================================================================
 
-/-- Concrete x86 EFLAGS bit values matching `arch-abi/src/lib.rs`. -/
+/-- Concrete x86 EFLAGS bit values matching `arch-abi/src/lib.rs` (transparently extracted
+    into `ArchX86Core.lean` and proved in `eflagsValues_holds`). -/
 structure EflagsValues : Prop where
   if_flag    : arch_abi.eflags.IF_FLAG    = ok 0x0000_0200#u32
-  iopl_shift : arch_abi.eflags.IOPL_SHIFT = ok 12#u32
+  iopl_shift : arch_abi.eflags.IOPL_SHIFT = 12#u32
   iopl_mask  : arch_abi.eflags.IOPL_MASK  = ok 0x0000_3000#u32
   vm_flag    : arch_abi.eflags.VM_FLAG    = ok 0x0002_0000#u32
   vif_flag   : arch_abi.eflags.VIF_FLAG   = ok 0x0008_0000#u32
   vip_flag   : arch_abi.eflags.VIP_FLAG   = ok 0x0010_0000#u32
+
+private theorem eq_ok_of_spec_xp {α : Type _} {m : Result α} {v : α}
+    (h : m ⦃ x => x = v ⦄) : m = ok v := by
+  cases m with
+  | ret a => simp [WP.spec_ok] at h; rw [h]
+  | vis _ _ => simp [WP.spec_vis] at h
+  | div => simp [WP.spec_div] at h
+
+theorem eflagsValues_holds : EflagsValues where
+  if_flag    := eq_ok_of_spec_xp <| by unfold arch_abi.eflags.IF_FLAG; step*
+  iopl_shift := by unfold arch_abi.eflags.IOPL_SHIFT; rfl
+  iopl_mask  := eq_ok_of_spec_xp <| by
+    unfold arch_abi.eflags.IOPL_MASK arch_abi.eflags.IOPL_SHIFT
+    step*
+  vm_flag    := eq_ok_of_spec_xp <| by unfold arch_abi.eflags.VM_FLAG; step*
+  vif_flag   := eq_ok_of_spec_xp <| by unfold arch_abi.eflags.VIF_FLAG; step*
+  vip_flag   := eq_ok_of_spec_xp <| by unfold arch_abi.eflags.VIP_FLAG; step*
 
 theorem sanitize_ring3_rflags_enforces_if_iopl_and_shadow
     (hef : EflagsValues) (rflags : U64) (hw_vif : Bool) :

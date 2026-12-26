@@ -66,8 +66,14 @@ rustup run "$toolchain" rustc --sysroot "$miri_dir" --crate-type=rlib --crate-na
   --extern "arch_abi=$tmp/libarch_abi.rlib" -L "dependency=$tmp" \
   arch-abi/ring0/lib.rs -o "$tmp/libarch_ring0.rlib"
 
-# 3. arch_x86_core
+# 3. arch_x86_core (with arch_abi and arch_ring0 included transparently — zero cross-crate axioms)
 charon rustc --preset=aeneas \
+  --include 'arch_abi' \
+  --include 'arch_ring0' \
+  --opaque 'arch_abi::{impl core::fmt::Debug for _}::fmt' \
+  --opaque 'arch_abi::page_supply::{impl core::fmt::Debug for _}::fmt' \
+  --opaque 'arch_abi::page_supply::_::new' \
+  --opaque 'arch_abi::page_supply::_::number' \
   --opaque 'arch_x86_core::hardware::address_of' \
   --dest-file "$tmp/arch_x86_core.llbc" \
   -- --crate-type=lib --crate-name=arch_x86_core --edition=2024 \

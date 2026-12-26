@@ -371,7 +371,7 @@ private lemma entry64_epp :
 
 /-- Evaluate Aeneas-extracted `live_paging.slot_address Entry64 index` when `PAGE_SIZE = 4096`. -/
 theorem slot_address_entry64
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (index : Std.Usize) (hidx : index.val < 786432) :
     ∃ addr : Std.Usize,
       arch_x86_core.live_paging.slot_address
@@ -440,7 +440,7 @@ theorem slot_address_entry64
     `hw.ram (frame64 (userPdEntry hw index.val)) (index.val % 512)`! -/
 theorem load_entry_eq_walkPae_pte
     (hw : ModelHw) (index : Std.Usize)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry hw index.val) = true)
@@ -468,7 +468,7 @@ theorem load_entry_eq_walkPae_pte
     `(frame64 (userPdEntry hw index.val), index.val % 512)` in physical `hw.ram`! -/
 theorem swap_entry_updates_walkPae_pte
     (hw : ModelHw) (index : Std.Usize) (newE : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry hw index.val) = true)
@@ -590,7 +590,7 @@ theorem kernel_root_slot_leaf_none (index : Std.Usize) (hidx : index.val < 78643
     (without touching `kernel_root`). -/
 theorem write_entry_leaf_updates_walkPae_pte
     (hw : ModelHw) (index : Std.Usize) (newE : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry hw index.val) = true)
@@ -706,7 +706,7 @@ private lemma cow_leaf_unique_step
        - **`RecursivePaeInv hw'`** (recursive PAE & kernel isolation preserved!). -/
 theorem cow_leaf_unique_refines_absHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (index : Std.Usize)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
@@ -947,7 +947,7 @@ private lemma resolve_low_pf_cow_step
              ok true)
     (hleaf : index < arch_x86_core.paging.PAGE_TABLE_BASE_IDX)
     (hcow  : arch_x86_core.paging.cow_leaf EntryInst HwInst ctx1 index = ok ctx2)
-    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = ok pgSz)
+    (hpg   : arch_x86_core.arch_abi.PAGE_SIZE = pgSz)
     (hmul  : index * pgSz = ok va)
     (hinv1 : HwInst.X86Inst.invlpg ctx2.hw va = ok hw_inv1)
     (hinv2 : HwInst.X86Inst.invlpg hw_inv1 va = ok hw_inv2) :
@@ -983,7 +983,7 @@ private lemma resolve_low_pf_cow_step
 theorem resolve_low_pf_unique_cow_refines_absHw
     (ctx ctx1 : arch_x86_core.core_state.Core ModelHw)
     (index : Std.Usize) (error : Std.U64) (legacy : Bool) (zero_page : Std.U64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hprep : arch_x86_core.paging.prepare_tables
       arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
       ModelHw.hardwareInst ctx index zero_page = ok (true, ctx1))
@@ -1159,7 +1159,7 @@ theorem cow_leaf_shared_refines_absHw
     (new_phys : Std.U64)
     (ps : arch_x86_core.arch_ring0.PageSupply)
     (pi : arch_x86_core.arch_abi.page_supply.PageInput)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
@@ -1544,7 +1544,7 @@ theorem recursive_root_slot_walkPae (hw : ModelHw) (k : Nat)
 
 /-- Helper: `slot_address Entry64 idx` for ANY `idx < 1048576` (`NUM_PAGES`). -/
 theorem slot_address_entry64_any
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (index : Std.Usize) (hidx : index.val < 1048576) :
     ∃ addr : Std.Usize,
       arch_x86_core.live_paging.slot_address
@@ -1603,7 +1603,7 @@ theorem slot_address_entry64_any
 /-- **Theorem 9 (`live_paging.load_entry` at Root Slot `787968 + k` Reads `hw.ram hw.rootFrame k`)**. -/
 theorem load_root_entry_eq_walkPae
     (hw : ModelHw) (slot : Std.Usize) (k : Nat)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (hw.pdpt 3) = hw.rootFrame)
     (hself : SelfRecursiveRoot hw)
@@ -1629,7 +1629,7 @@ theorem load_root_entry_eq_walkPae
 /-- **Theorem 10 (`live_paging.swap_entry` at Root Slot `787968 + k` Updates ONLY `hw.ram hw.rootFrame k`)**. -/
 theorem swap_root_entry_updates_walkPae
     (hw : ModelHw) (slot : Std.Usize) (k : Nat) (newE : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (hw.pdpt 3) = hw.rootFrame)
     (hself : SelfRecursiveRoot hw)
@@ -1684,7 +1684,7 @@ private lemma temp_va_bits (j : BitVec 32) (hj : j < 2#32) :
     except `dst.bv`**! -/
 theorem copy_frame_sound_on_modelHw
     (hw : ModelHw) (src dst : Std.U64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw)
     (hself : SelfRecursiveRoot hw)
     (htemp_p : present64 (hw.ram hw.rootFrame 4) = true)
@@ -1770,7 +1770,7 @@ theorem copy_frame_sound_on_modelHw
       rcases slot_address_entry64_any hpg idx (by omega) with ⟨addr, hslot, haddr_val⟩
       refine ⟨fun a => if a &&& 0xFFFF_F000#32 = BitVec.setWidth 32 va.bv &&& 0xFFFF_F000#32 then none else h.tlb a, ?_⟩
       unfold arch_x86_core.live_paging.swap_window arch_x86_core.live_paging.swap_entry
-      simp only [ModelHw.hardwareInst, hpg, bind_ok, hdiv_eq]
+      simp only [ModelHw.hardwareInst, hpg, hdiv_eq, bind_ok]
       rw [hslot]
       simp [ModelHw.x86Inst,
             arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.is_pae,
@@ -1927,7 +1927,8 @@ theorem copy_frame_sound_on_modelHw
     have hnew_dst : ModelHw.hardwareInst.pagingEntryInst.new dst true false =
         ok (⟨(dst.bv <<< 12) ||| 0x3#64⟩ : arch_x86_core.paging.Entry64) := hnew dst
     have hcopy_inst : ModelHw.hardwareInst.X86Inst.copy = ModelHw.copyMem := rfl
-    simp [hsd, htemp_w_eq, hnew_src, hnew_dst, hsw1, hpg, hbase1, hcopy_inst]
+    simp [hsd, htemp_w_eq, hnew_src, hnew_dst, hsw1, hpg, hcopy_inst]
+    rw [hbase1]; simp
     rw [hsw2]; simp
     rw [hcopy_eq]; simp
     rw [hsw4]; simp
@@ -1945,7 +1946,7 @@ theorem cow_leaf_shared_end_to_end_on_modelHw
     (index : Std.Usize) (new_phys : Std.U64)
     (ps : arch_x86_core.arch_ring0.PageSupply)
     (pi : arch_x86_core.arch_abi.page_supply.PageInput)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw)
     (hself : SelfRecursiveRoot ctx.hw)
     (htemp_p : present64 (ctx.hw.ram ctx.hw.rootFrame 4) = true)
@@ -2022,7 +2023,7 @@ theorem cow_leaf_shared_end_to_end_on_modelHw
     `hw.ram hw.rootFrame k` via `walkPae` and leaves `kernel_root` untouched. -/
 theorem write_entry_user_root_updates_walkPae
     (hw : ModelHw) (slot : Std.Usize) (k : Nat) (newE : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (hw.pdpt 3) = hw.rootFrame)
     (hself : SelfRecursiveRoot hw)
@@ -2076,7 +2077,7 @@ theorem fork_core_loop0_owned_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw)
     (dst dst' : Slice arch_x86_core.paging.Entry64)
     (root user_count i : Std.Usize)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw)
     (hself : SelfRecursiveRoot ctx.hw)
     (hroot : root.val = 787968)
@@ -2234,7 +2235,7 @@ private lemma range_next_usize_ge (a b : Std.Usize) (h : ¬ a.val < b.val) :
 theorem swap_user_root_core_end_to_end_on_modelHw
     (hw : ModelHw) (s0 s1 s2 : arch_x86_core.paging.Entry64)
     (saved : Slice arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw)
     (hself : SelfRecursiveRoot hw)
     (hlen : (Slice.len saved).val = 3)
@@ -2339,7 +2340,7 @@ theorem swap_user_root_core_end_to_end_on_modelHw
 private lemma replace_mapping_low_root_shared
     (ctx : arch_x86_core.core_state.Core ModelHw) (slot : Std.Usize) (k : Nat)
     (incoming : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (ctx.hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (ctx.hw.pdpt 3) = ctx.hw.rootFrame)
     (hself : SelfRecursiveRoot ctx.hw)
@@ -2412,7 +2413,7 @@ private lemma replace_mapping_low_root_shared
     When `present64 (ctx.hw.ram ctx.hw.rootFrame k) = false`, `paging.free_table` is a no-op! -/
 theorem free_table_root_absent_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (slot : Std.Usize) (k : Nat) (depth : Std.U32)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (ctx.hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (ctx.hw.pdpt 3) = ctx.hw.rootFrame)
     (hself : SelfRecursiveRoot ctx.hw)
@@ -2448,7 +2449,7 @@ theorem free_table_root_absent_on_modelHw
     decrements `ctx.hw.refs (frame64 e)` by 1 — leaving all shared child tables intact! -/
 theorem free_table_root_shared_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (slot : Std.Usize) (k : Nat) (depth : Std.U32)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (ctx.hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (ctx.hw.pdpt 3) = ctx.hw.rootFrame)
     (hself : SelfRecursiveRoot ctx.hw)
@@ -2528,7 +2529,7 @@ theorem free_table_root_shared_on_modelHw
     4. Preserves `SelfRecursiveRoot hw'` and every kernel root slot `rootFrame[3..511]`! -/
 theorem free_user_core_shared_end_to_end_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw)
     (hself : SelfRecursiveRoot ctx.hw)
     (h0_p : present64 (ctx.hw.ram ctx.hw.rootFrame 0) = true)
@@ -2726,7 +2727,7 @@ theorem recursive_pd_slot_walkPae (hw : ModelHw) (j : Nat)
 /-- `live_paging.load_entry` at PD slot `786432 + (index / 512)` reads `userPdEntry hw index` via `walkPae`. -/
 theorem load_pd_entry_eq_walkPae
     (hw : ModelHw) (slot : Std.Usize) (index : Nat)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv hw) (hself : SelfRecursiveRoot hw)
     (hidx : index < 786432) (hslot_val : slot.val = 786432 + index / 512) :
     arch_x86_core.live_paging.load_entry ModelHw.hardwareInst hw slot =
@@ -2793,7 +2794,7 @@ private lemma prepare_table_present_writable_noop
     (`786432 + index / 512`) through `walkPae` and returns `ok (true, ctx)`! -/
 theorem prepare_tables_present_noop_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (index : Std.Usize) (zp : Std.U64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw) (hself : SelfRecursiveRoot ctx.hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
@@ -2884,7 +2885,7 @@ theorem replace_low_page_unowned_refines_absHw
     (page : arch_x86_core.arch_abi.mapping.UserPage)
     (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
     (index : Std.Usize) (val : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : RecursivePaeInv ctx.hw) (hself : SelfRecursiveRoot ctx.hw)
     (hidx : index.val < 786432)
     (hpage_addr : arch_x86_core.arch_abi.mapping.UserPage.address page = ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩)
@@ -3161,7 +3162,7 @@ private lemma hwInv_preserve_leaf_update
     - Preserves `absHw hw' = absHw ctx.hw` (exact stutter refinement) AND `HwInv hw'`! -/
 theorem cow_leaf_refines_absHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (index : Std.Usize)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : HwInv ctx.hw)
     (hidx : index.val < 786432)
     (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
@@ -3297,7 +3298,7 @@ theorem cow_leaf_refines_absHw
     `SelfRecursiveRoot hw'`! -/
 theorem free_user_core_refines_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : HwInv ctx.hw)
     (hroots : ∀ k, k < 3 →
       present64 (ctx.hw.ram ctx.hw.rootFrame k) = false ∨
@@ -3454,7 +3455,7 @@ theorem replace_low_page_refines_absHw
     (page : arch_x86_core.arch_abi.mapping.UserPage)
     (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
     (index : Std.Usize) (val : arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : HwInv ctx.hw)
     (hidx : index.val < 786432)
     (hpage_addr : arch_x86_core.arch_abi.mapping.UserPage.address page = ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩)
@@ -3736,7 +3737,7 @@ theorem replace_low_page_refines_absHw
 theorem fork_core_loop0_refines_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw)
     (dst0 dst1 dst2 dst3 : Slice arch_x86_core.paging.Entry64)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hinv : HwInv ctx.hw)
     (hlen0 : (Slice.len dst0).val = 3)
     (hlen1 : (Slice.len dst1).val = 3)
@@ -4113,7 +4114,7 @@ theorem encode_pae_pdpte_spec (raw : Std.U64) (phys_bits : Std.U32)
        satisfies **`PaePdptSynced`** — the exact sync precondition of `walkPae_eq_walkNormalRoot`! -/
 theorem sync_pae_hw_pdpt_core_sound_on_modelHw
     (ctx : arch_x86_core.core_state.Core ModelHw) (phys_bits : Std.U32)
-    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = 4096#usize)
     (hpdpt3_p : checkPaePdpte (ctx.hw.pdpt 3) = true)
     (hpdpt3_f : frame64 (ctx.hw.pdpt 3) = ctx.hw.rootFrame)
     (hself : SelfRecursiveRoot ctx.hw)
@@ -4336,5 +4337,79 @@ theorem sync_pae_hw_pdpt_core_sound_on_modelHw
     rw [← h1_rf, ← h2_rf, h3_r_o k (by omega), h2_rf, h2_r_o k (by omega), h1_rf, h1_r_o k (by omega)]
   · intro f hf
     rw [h3_f_o f (by rw [h2_rf, h1_rf]; exact hf), h2_f_o f (by rw [h1_rf]; exact hf), h1_f_o f hf]
+
+/-- Bitvector decomposition for zero-extended 32-bit VAs in 4-level Long/Compat mode (`walkLong4`):
+    `pml4Idx = 0`, `pdptIdx = va >>> 30`, `pdIdx = (va >>> 21) &&& 0x1FF`, `ptIdx = (va >>> 12) &&& 0x1FF`, `off = va[11:0]`! -/
+private lemma compat_low_va_bits (va : BitVec 32) :
+    let va64 := BitVec.setWidth 64 va
+    ((va64 >>> 39) &&& 0x1FF#64) = 0#64 ∧
+    ((va64 >>> 30) &&& 0x1FF#64).toNat = (va >>> 30).toNat ∧
+    ((va64 >>> 21) &&& 0x1FF#64).toNat = ((va >>> 21) &&& 0x1FF#32).toNat ∧
+    ((va64 >>> 12) &&& 0x1FF#64).toNat = ((va >>> 12) &&& 0x1FF#32).toNat ∧
+    BitVec.setWidth 12 va64 = BitVec.setWidth 12 va := by
+  have h1 : ((BitVec.setWidth 64 va >>> 39) &&& 0x1FF#64) = 0#64 := by bv_decide
+  have h2 : BitVec.setWidth 32 ((BitVec.setWidth 64 va >>> 30) &&& 0x1FF#64) = va >>> 30 := by bv_decide
+  have h3 : BitVec.setWidth 32 ((BitVec.setWidth 64 va >>> 21) &&& 0x1FF#64) = (va >>> 21) &&& 0x1FF#32 := by bv_decide
+  have h4 : BitVec.setWidth 32 ((BitVec.setWidth 64 va >>> 12) &&& 0x1FF#64) = (va >>> 12) &&& 0x1FF#32 := by bv_decide
+  have h5 : BitVec.setWidth 12 (BitVec.setWidth 64 va) = BitVec.setWidth 12 va := by bv_decide
+  have hb2 : ((BitVec.setWidth 64 va >>> 30) &&& 0x1FF#64) < 512#64 := by bv_decide
+  have hb3 : ((BitVec.setWidth 64 va >>> 21) &&& 0x1FF#64) < 512#64 := by bv_decide
+  have hb4 : ((BitVec.setWidth 64 va >>> 12) &&& 0x1FF#64) < 512#64 := by bv_decide
+  have h512 : (512#64).toNat = 512 := rfl
+  refine ⟨h1, ?_, ?_, ?_, h5⟩
+  · have := congrArg BitVec.toNat h2; simp only [BitVec.toNat_setWidth] at this
+    rw [BitVec.lt_def, h512] at hb2; omega
+  · have := congrArg BitVec.toNat h3; simp only [BitVec.toNat_setWidth] at this
+    rw [BitVec.lt_def, h512] at hb3; omega
+  · have := congrArg BitVec.toNat h4; simp only [BitVec.toNat_setWidth] at this
+    rw [BitVec.lt_def, h512] at hb4; omega
+
+/-- **Theorem (Compat/Long Mode 4-Level Low 4 GiB = `walkNormalRoot`)**:
+    When `pml4Frame[0]` is present, writable, user-accessible, executable (`P=1, RW=1, U=1, NX=0`),
+    and points to `hw.rootFrame`:
+    **for EVERY 32-bit `va : BitVec 32` and EVERY `acc : Access` (Ring-0 or Ring-3, R/W/X, NX on/off):**
+    `walkLong4 hw.physMem pml4Frame (BitVec.setWidth 64 va) acc = walkNormalRoot hw va acc`! -/
+theorem walkLong4_low_eq_walkNormalRoot (hw : ModelHw) (pml4Frame : BitVec 64)
+    (hpml4_0 : present64 (hw.ram pml4Frame 0) = true ∧
+      (hw.ram pml4Frame 0 &&& 0x2#64) ≠ 0#64 ∧
+      (hw.ram pml4Frame 0 &&& 0x4#64) ≠ 0#64 ∧
+      (hw.ram pml4Frame 0 &&& 0x8000_0000_0000_0000#64) = 0#64 ∧
+      frame64 (hw.ram pml4Frame 0) = hw.rootFrame)
+    (va : BitVec 32) (acc : Access) :
+    walkLong4 hw.physMem pml4Frame (BitVec.setWidth 64 va) acc = walkNormalRoot hw va acc := by
+  have ⟨h0, h1, h2, h3, h4⟩ := compat_low_va_bits va
+  rcases hpml4_0 with ⟨hp, hw0, hu0, hnx0, hfr0⟩
+  have hchk0 : checkPerm64 (hw.ram pml4Frame 0) acc = true := by
+    unfold checkPerm64; unfold present64 at hp; simp [hp, hw0, hu0, hnx0]
+  rw [walkLong4_eq]
+  unfold walkNormalRoot ModelHw.physMem
+  have h0n : ((BitVec.setWidth 64 va >>> 39) &&& 0x1FF#64).toNat = 0 := by rw [h0]; rfl
+  simp only [h0n, h1, h2, h3, h4, hchk0, hfr0, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+
+/-- **Corollary (PAE 3-Level = Compat/Long 4-Level on the Entire 32-Bit Address Space!)**:
+    Combining `walkPae_eq_walkNormalRoot` and `walkLong4_low_eq_walkNormalRoot`,
+    3-level PAE (`walkPae`) and 4-level Compat/Long mode (`walkLong4`) agree on
+    EVERY 32-bit virtual address and EVERY access! -/
+theorem walkLong4_low_eq_walkPae (hw : ModelHw) (pml4Frame : BitVec 64)
+    (hpml4_0 : present64 (hw.ram pml4Frame 0) = true ∧
+      (hw.ram pml4Frame 0 &&& 0x2#64) ≠ 0#64 ∧
+      (hw.ram pml4Frame 0 &&& 0x4#64) ≠ 0#64 ∧
+      (hw.ram pml4Frame 0 &&& 0x8000_0000_0000_0000#64) = 0#64 ∧
+      frame64 (hw.ram pml4Frame 0) = hw.rootFrame)
+    (hsync : PaePdptSynced hw)
+    (huser_roots : ∀ k : Nat, k < 3 → present64 (hw.ram hw.rootFrame k) = true →
+      (hw.ram hw.rootFrame k &&& 0x2#64) ≠ 0#64 ∧
+      (hw.ram hw.rootFrame k &&& 0x4#64) ≠ 0#64 ∧
+      (hw.ram hw.rootFrame k &&& 0x8000_0000_0000_0000#64) = 0#64)
+    (hkern_root : present64 (hw.ram hw.rootFrame 3) = true ∧
+      (hw.ram hw.rootFrame 3 &&& 0x2#64) ≠ 0#64 ∧
+      (hw.ram hw.rootFrame 3 &&& 0x4#64) = 0#64 ∧
+      (hw.ram hw.rootFrame 3 &&& 0x8000_0000_0000_0000#64) = 0#64 ∧
+      frame64 (hw.ram hw.rootFrame 3) = hw.rootFrame)
+    (hkern_prot : ∀ pdIdx, pdIdx < 512 → (hw.ram hw.rootFrame pdIdx &&& 0x4#64) = 0#64)
+    (va : BitVec 32) (acc : Access) :
+    walkLong4 hw.physMem pml4Frame (BitVec.setWidth 64 va) acc = walkPae hw.physMem hw.pdpt va acc := by
+  rw [walkLong4_low_eq_walkNormalRoot hw pml4Frame hpml4_0 va acc,
+      walkPae_eq_walkNormalRoot hw hsync huser_roots hkern_root hkern_prot va acc]
 
 end HardwareModel
