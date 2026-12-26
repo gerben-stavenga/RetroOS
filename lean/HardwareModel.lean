@@ -2659,4 +2659,366 @@ theorem free_user_core_shared_end_to_end_on_modelHw
   · dsimp only [hw', hw3, hw2, hw1]; simp [Ne.symm hf02, Ne.symm hf12]
   · refine ⟨?_, ?_, ?_⟩ <;> dsimp only [hw', hw3, hw2, hw1] <;> simp [hself.1, hself.2.1, hself.2.2]
 
+-- ============================================================================
+-- 8. Level-1 PD Recursive Walk, `prepare_tables`, & `replace_low_page` → `absHw`
+-- ============================================================================
+
+/-- Bitvector decomposition for PD-level recursive slots `0xC000_0000 + (786432 + j) * 8` (`j < 1536`):
+    `pdptIdx = 3`, `pdIdx = 3`, `ptIdx = j / 512`, `off = (j % 512) * 8`! -/
+private lemma pd_slot_va_bits (j : BitVec 32) (hj : j < 1536#32) :
+    let slotVa := 0xC000_0000#32 + (786432#32 + j) * 8#32
+    (slotVa >>> 30) = 3#32 ∧
+    ((slotVa >>> 21) &&& 0x1FF#32) = 3#32 ∧
+    ((slotVa >>> 12) &&& 0x1FF#32) = (j >>> 9) ∧
+    BitVec.setWidth 12 slotVa = (BitVec.setWidth 12 (j &&& 0x1FF#32)) * 8#12 := by
+  bv_decide
+
+/-- **Theorem 19 (Level-1 PD Recursive Walk Soundness)**:
+    Under `RecursivePaeInv hw` and `SelfRecursiveRoot hw`, for every user PD slot `j < 1536`
+    (`786432 + j`), `walkPae` at `0xC000_0000 + (786432 + j) * 8` walks
+    `pdpt[3] → rootFrame[3] → rootFrame[j / 512] → (frame64 (hw.pdpt (j / 512)), (j % 512) * 8)`! -/
+theorem recursive_pd_slot_walkPae (hw : ModelHw) (j : Nat)
+    (hinv : RecursivePaeInv hw)
+    (hself : SelfRecursiveRoot hw)
+    (hj : j < 1536)
+    (acc : Access) (hacc : acc = ring0Read ∨ acc = ring0Write) :
+    let k : Fin 4 := ⟨j / 512, by omega⟩
+    walkPae hw.physMem hw.pdpt (BitVec.ofNat 32 (3221225472 + (786432 + j) * 8)) acc =
+    some (frame64 (hw.pdpt k), BitVec.ofNat 12 ((j % 512) * 8)) := by
+  intro k
+  have hbv_lt : BitVec.ofNat 32 j < 1536#32 := by rw [BitVec.lt_def]; simp; omega
+  have ⟨h3, hpd3, hptj, hoff⟩ := pd_slot_va_bits (BitVec.ofNat 32 j) hbv_lt
+  have hslot_eq : BitVec.ofNat 32 (3221225472 + (786432 + j) * 8) =
+      0xC000_0000#32 + (786432#32 + BitVec.ofNat 32 j) * 8#32 := by
+    apply BitVec.eq_of_toNat_eq; simp
+  have hpdpt3 : (⟨((0xC000_0000#32 + (786432#32 + BitVec.ofNat 32 j) * 8#32) >>> 30).toNat, by
+      have : (0xC000_0000#32 + (786432#32 + BitVec.ofNat 32 j) * 8#32) >>> 30 < 4#32 := by
+        rw [h3]; decide
+      simpa [BitVec.lt_def] using this⟩ : Fin 4) = 3 := by ext; simp [h3]
+  have hpt_nat : (((0xC000_0000#32 + (786432#32 + BitVec.ofNat 32 j) * 8#32) >>> 12) &&& 0x1FF#32).toNat = k.val := by
+    rw [hptj]; simp [k]; omega
+  have hoff_eq : BitVec.setWidth 12 (0xC000_0000#32 + (786432#32 + BitVec.ofNat 32 j) * 8#32) =
+      BitVec.ofNat 12 ((j % 512) * 8) := by
+    rw [hoff]; apply BitVec.eq_of_toNat_eq
+    have h512 : ((BitVec.ofNat 32 j &&& 0x1FF#32)).toNat = j % 512 := by
+      rw [BitVec.toNat_and, BitVec.toNat_ofNat]
+      have : (0x1FF#32).toNat = 511 := rfl
+      rw [this, Nat.and_two_pow_sub_one_eq_mod _ 9]; omega
+    rw [BitVec.toNat_mul, BitVec.toNat_setWidth, h512]; simp
+  have hchk3 : checkPerm64 (hw.ram hw.rootFrame 3) acc = true := by
+    have hp := hself.1; unfold present64 at hp
+    rcases hacc with rfl | rfl <;> simp [checkPerm64, ring0Read, ring0Write, hp, hself.2.1]
+  have hk_lt3 : k.val < 3 := by dsimp [k]; omega
+  have ⟨hrk_p, hrk_w, hrk_f⟩ := hinv.root_mirrors_pdpt k hk_lt3
+  have hchkk : checkPerm64 (hw.ram hw.rootFrame k.val) acc = true := by
+    unfold present64 at hrk_p
+    rcases hacc with rfl | rfl <;> simp [checkPerm64, ring0Read, ring0Write, hrk_p, hrk_w]
+  rw [hslot_eq, walkPae_eq]
+  simp only [hpdpt3, hpd3, hpt_nat, hoff_eq, hinv.pdpt3_present, hinv.pdpt3_frame,
+             ModelHw.physMem, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  change (if !checkPerm64 (hw.ram hw.rootFrame 3) acc then none
+          else if !checkPerm64 (hw.ram (frame64 (hw.ram hw.rootFrame 3)) k.val) acc then none
+          else some (frame64 (hw.ram (frame64 (hw.ram hw.rootFrame 3)) k.val), BitVec.ofNat 12 ((j % 512) * 8))) =
+         some (frame64 (hw.pdpt k), BitVec.ofNat 12 ((j % 512) * 8))
+  rw [hself.2.2, hchk3, hchkk, hrk_f]
+  simp
+
+/-- `live_paging.load_entry` at PD slot `786432 + (index / 512)` reads `userPdEntry hw index` via `walkPae`. -/
+theorem load_pd_entry_eq_walkPae
+    (hw : ModelHw) (slot : Std.Usize) (index : Nat)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hinv : RecursivePaeInv hw) (hself : SelfRecursiveRoot hw)
+    (hidx : index < 786432) (hslot_val : slot.val = 786432 + index / 512) :
+    arch_x86_core.live_paging.load_entry ModelHw.hardwareInst hw slot =
+    ok (⟨userPdEntry hw index⟩ : arch_x86_core.paging.Entry64) := by
+  have hj : index / 512 < 1536 := by omega
+  rcases slot_address_entry64_any hpg slot (by omega) with ⟨addr, hslot, haddr_val⟩
+  unfold arch_x86_core.live_paging.load_entry
+  simp only [ModelHw.hardwareInst]
+  rw [hslot]
+  simp [arch_x86_core.live_paging.read_entry_at, ModelHw.x86Inst, ModelHw.load_u64,
+        arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.is_pae,
+        arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.from_raw, ModelHw.readU64]
+  have haddr_bv : BitVec.setWidth 32 addr.bv = BitVec.ofNat 32 (3221225472 + (786432 + index / 512) * 8) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+    rw [← hslot_val]
+    exact congrArg (· % 2 ^ 32) haddr_val
+  rw [haddr_bv, recursive_pd_slot_walkPae hw (index / 512) hinv hself hj ring0Read (Or.inl rfl)]
+  have hoff : (index / 512 % 512) * 8 % 4096 / 8 = (index / 512) % 512 := by omega
+  have hk_eq : (⟨index / 512 / 512, by omega⟩ : Fin 4) = ⟨(index / 262144) % 4, Nat.mod_lt _ (by decide)⟩ := by
+    ext; dsimp; omega
+  simp [hoff, hk_eq, userPdEntry]
+
+/-- Helper: `paging.prepare_table` is a no-op returning `ok (true, ctx)` when `load_entry` returns
+    a present, writable entry! -/
+private lemma prepare_table_present_writable_noop
+    (ctx : arch_x86_core.core_state.Core ModelHw) (slot : Std.Usize) (user : Bool) (zp : Std.U64)
+    (e : BitVec 64)
+    (hload : arch_x86_core.live_paging.load_entry ModelHw.hardwareInst ctx.hw slot = ok ⟨e⟩)
+    (hp : present64 e = true) (hw_w : (e &&& 0x2#64) ≠ 0#64) :
+    arch_x86_core.paging.prepare_table
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+      ModelHw.hardwareInst ctx slot user zp = ok (true, ctx) := by
+  have hpres : arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.present
+      (⟨e⟩ : arch_x86_core.paging.Entry64) = ok true := by
+    have hflP : arch_x86_core.paging.flags.PRESENT = ok 0x1#u64 := by
+      unfold arch_x86_core.paging.flags.PRESENT; rfl
+    have hne0 : (e &&& 0x1#64) ≠ 0#64 := by unfold present64 at hp; simpa using hp
+    have hneu : (⟨e⟩ : Std.U64) &&& 0x1#u64 ≠ 0#u64 := by
+      intro h; apply hne0; apply BitVec.eq_of_toNat_eq; exact congrArg UScalar.val h
+    simp [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.raw, hflP, lift, hneu]
+  have hwr : arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.hw_writable
+      (⟨e⟩ : arch_x86_core.paging.Entry64) = ok true := by
+    have hflW : arch_x86_core.paging.flags.READ_WRITE = ok 0x2#u64 := by
+      unfold arch_x86_core.paging.flags.READ_WRITE; rfl
+    have hneu : (⟨e⟩ : Std.U64) &&& 0x2#u64 ≠ 0#u64 := by
+      intro h; apply hw_w; apply BitVec.eq_of_toNat_eq; exact congrArg UScalar.val h
+    simp [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.raw, hflW, lift, hneu]
+  have hstep : ∀ {E H G F : Type} (EI : arch_x86_core.paging.Entry E)
+      (HI : arch_x86_core.hardware.Hardware H E G F) (c : arch_x86_core.core_state.Core H)
+      (s : Std.Usize) (u : Bool) (z : Std.U64) (cur : E),
+      arch_x86_core.live_paging.load_entry HI c.hw s = ok cur →
+      EI.present cur = ok true → EI.hw_writable cur = ok true →
+      arch_x86_core.paging.prepare_table EI HI c s u z = ok (true, c) := by
+    intro E H G F EI HI c s u z cur h1 h2 h3
+    unfold arch_x86_core.paging.prepare_table; simp [h1, h2, h3]
+  exact hstep arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+    ModelHw.hardwareInst ctx slot user zp ⟨e⟩ hload hpres hwr
+
+/-- **Theorem 20 (`paging.prepare_tables` Present/Writable Fast Path on `ModelHw`)**:
+    When `RecursivePaeInv ctx.hw`, `SelfRecursiveRoot ctx.hw`, and `userPdEntry ctx.hw index`
+    is present and writable, executing Aeneas-extracted `arch_x86_core.paging.prepare_tables`
+    on `ModelHw` walks both the root PDPT slot (`787968 + index / 262144`) and the PD slot
+    (`786432 + index / 512`) through `walkPae` and returns `ok (true, ctx)`! -/
+theorem prepare_tables_present_noop_on_modelHw
+    (ctx : arch_x86_core.core_state.Core ModelHw) (index : Std.Usize) (zp : Std.U64)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hinv : RecursivePaeInv ctx.hw) (hself : SelfRecursiveRoot ctx.hw)
+    (hidx : index.val < 786432)
+    (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
+    (hpde_w : (userPdEntry ctx.hw index.val &&& 0x2#64) ≠ 0#64) :
+    arch_x86_core.paging.prepare_tables
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+      ModelHw.hardwareInst ctx index zp = ok (true, ctx) := by
+  have hdiv1 : ∃ q1 : Std.Usize, (index / 512#usize : Result Std.Usize) = ok q1 ∧ q1.val = index.val / 512 := by
+    simp only [HDiv.hDiv, UScalar.div]
+    split_ifs with h0
+    · exact ⟨_, rfl, rfl⟩
+    · exfalso; apply h0; simp only [bne_iff_ne, ne_eq]; intro h0'
+      have := congrArg BitVec.toNat h0'
+      rcases System.Platform.numBits_eq with hnb | hnb <;> simp [hnb] at this
+  rcases hdiv1 with ⟨q1, hdiv1_eq, hq1_val⟩
+  have hpd_add : ∃ pd : Std.Usize,
+      (arch_x86_core.paging.PAGE_TABLE_BASE_IDX + q1 : Result Std.Usize) = ok pd ∧
+      pd.val = 786432 + index.val / 512 := by
+    unfold arch_x86_core.paging.PAGE_TABLE_BASE_IDX
+    simp only [HAdd.hAdd, Add.add, UScalar.add, UScalar.tryMk, UScalar.tryMkOpt, UScalar.check_bounds,
+               Result.ofOption]
+    have hbv : (786432#usize).val = 786432 := rfl
+    split_ifs with h
+    · dsimp only; exact ⟨_, rfl, by change (786432#usize).val + q1.val = 786432 + index.val / 512; rw [hbv, hq1_val]⟩
+    · exfalso; apply h; rw [decide_eq_true_eq]
+      change (786432#usize).val + q1.val < 2 ^ UScalarTy.Usize.numBits
+      rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega)
+  rcases hpd_add with ⟨pd, hpd_eq, hpd_val⟩
+  have hdiv2 : ∃ q2 : Std.Usize, (pd / 512#usize : Result Std.Usize) = ok q2 ∧ q2.val = 1536 + index.val / 262144 := by
+    simp only [HDiv.hDiv, UScalar.div]
+    split_ifs with h0
+    · exact ⟨_, rfl, by change pd.val / 512 = 1536 + index.val / 262144; rw [hpd_val]; omega⟩
+    · exfalso; apply h0; simp only [bne_iff_ne, ne_eq]; intro h0'
+      have := congrArg BitVec.toNat h0'
+      rcases System.Platform.numBits_eq with hnb | hnb <;> simp [hnb] at this
+  rcases hdiv2 with ⟨q2, hdiv2_eq, hq2_val⟩
+  have hpdpt_add : ∃ pdpt : Std.Usize,
+      (arch_x86_core.paging.PAGE_TABLE_BASE_IDX + q2 : Result Std.Usize) = ok pdpt ∧
+      pdpt.val = 787968 + index.val / 262144 := by
+    unfold arch_x86_core.paging.PAGE_TABLE_BASE_IDX
+    simp only [HAdd.hAdd, Add.add, UScalar.add, UScalar.tryMk, UScalar.tryMkOpt, UScalar.check_bounds,
+               Result.ofOption]
+    have hbv : (786432#usize).val = 786432 := rfl
+    split_ifs with h
+    · dsimp only; exact ⟨_, rfl, by change (786432#usize).val + q2.val = 787968 + index.val / 262144; rw [hbv, hq2_val]; omega⟩
+    · exfalso; apply h; rw [decide_eq_true_eq]
+      change (786432#usize).val + q2.val < 2 ^ UScalarTy.Usize.numBits
+      rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega)
+  rcases hpdpt_add with ⟨pdpt, hpdpt_eq, hpdpt_val⟩
+  let k : Fin 4 := ⟨index.val / 262144, by omega⟩
+  have ⟨hrk_p, hrk_w, _⟩ := hinv.root_mirrors_pdpt k (by dsimp [k]; omega)
+  have hload_pdpt := load_root_entry_eq_walkPae ctx.hw pdpt k.val hpg
+    hinv.pdpt3_present hinv.pdpt3_frame hself (by dsimp [k]; omega) hpdpt_val
+  have hload_pd := load_pd_entry_eq_walkPae ctx.hw pd index.val hpg hinv hself hidx hpd_val
+  have hprep1 : ∀ u, arch_x86_core.paging.prepare_table
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+      ModelHw.hardwareInst ctx pdpt u zp = ok (true, ctx) := fun u =>
+    prepare_table_present_writable_noop ctx pdpt u zp (ctx.hw.ram ctx.hw.rootFrame k.val)
+      hload_pdpt hrk_p hrk_w
+  have hprep2 := prepare_table_present_writable_noop ctx pd true zp (userPdEntry ctx.hw index.val)
+    hload_pd hpde_p hpde_w
+  have hne_res : ∃ u : Bool,
+      core.cmp.PartialEq.ne.trait_default
+        arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode
+        ctx.state.paging.mode arch_x86_core.paging.CoreCpuMode.Pae = ok u :=
+    ⟨!(decide (ctx.state.paging.mode.read_discriminant =
+        arch_x86_core.paging.CoreCpuMode.Pae.read_discriminant)), by
+      simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+        arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq]⟩
+  rcases hne_res with ⟨u, hu⟩
+  unfold arch_x86_core.paging.prepare_tables
+  simp [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.is_pae,
+        hdiv1_eq, hpd_eq, hdiv2_eq, hpdpt_eq, hu, hprep1 u, hprep2]
+
+/-- **Theorem 21 (`mapping.replace_low_page` Refines `absHw` End-to-End on `ModelHw`)**:
+    Executing the **actual Aeneas-extracted `arch_x86_core.mapping.replace_low_page`** on
+    `ModelHw` at a low user page (`page.address = index * 4096`, `index < 786432`) whose
+    leaf PT is present & writable, when `mapping.encode` produces `val` and the incoming
+    entry has no owned backing (`Absent`, `Intercepted`, or `Borrowed` / `Zero`) and the
+    outgoing leaf PTE does not own a frame (e.g. absent / zero / foreign):
+    1. Runs `prepare_tables` via `walkPae` (no-op),
+    2. Swaps `val` into `(ptFrame, ptIdx)` in `hw.ram` via `walkPae`,
+    3. Preserves `RecursivePaeInv hw'`,
+    4. Updates **`absHw hw'`** at **ONLY `index.val`** to `decodeLeafPte hw' val`, leaving
+       EVERY OTHER user page `j ≠ index.val` in `absHw` **completely unchanged**! -/
+theorem replace_low_page_unowned_refines_absHw
+    (ctx : arch_x86_core.core_state.Core ModelHw)
+    (page : arch_x86_core.arch_abi.mapping.UserPage)
+    (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
+    (index : Std.Usize) (val : arch_x86_core.paging.Entry64)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hinv : RecursivePaeInv ctx.hw) (hself : SelfRecursiveRoot ctx.hw)
+    (hidx : index.val < 786432)
+    (hpage_addr : arch_x86_core.arch_abi.mapping.UserPage.address page = ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩)
+    (henc : arch_x86_core.mapping.encode ModelHw.hardwareInst
+              arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry ctx page entry =
+            ok (core.result.Result.Ok val))
+    (hzero : ∃ zf zn, arch_x86_core.mapping.zero_frame ModelHw.hardwareInst ctx.hw = ok zf ∧
+                      arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok zn)
+    (hno_own : arch_x86_core.mapping.owned_backing entry = ok none)
+    (hpde_p : present64 (userPdEntry ctx.hw index.val) = true)
+    (hpde_w : (userPdEntry ctx.hw index.val &&& 0x2#64) ≠ 0#64)
+    (hpt_not_root : frame64 (userPdEntry ctx.hw index.val) ≠ ctx.hw.rootFrame)
+    (hpt_not_zero : frame64 (userPdEntry ctx.hw index.val) ≠ ctx.hw.zeroFrame)
+    (hpt_not_pd : ∀ k : Fin 4, k.val < 3 →
+      frame64 (userPdEntry ctx.hw index.val) ≠ frame64 (ctx.hw.pdpt k))
+    (hpt_not_data : ∀ j, j < 786432 →
+      present64 (userPdEntry ctx.hw j) = true →
+      frame64 (ctx.hw.ram (frame64 (userPdEntry ctx.hw j)) (j % 512)) ≠
+        frame64 (userPdEntry ctx.hw index.val))
+    (hpt_unique : ∀ j, j < 786432 → j ≠ index.val →
+      present64 (userPdEntry ctx.hw j) = true →
+      ¬ (frame64 (userPdEntry ctx.hw j) = frame64 (userPdEntry ctx.hw index.val) ∧
+         j % 512 = index.val % 512))
+    (hout_no_own : arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.owns_frame_entry
+      (⟨ctx.hw.ram (frame64 (userPdEntry ctx.hw index.val)) (index.val % 512)⟩ : arch_x86_core.paging.Entry64) =
+      ok false) :
+    let ptFrame := frame64 (userPdEntry ctx.hw index.val)
+    let ptIdx   := index.val % 512
+    let hw' : ModelHw :=
+      { ctx.hw with ram := fun f i => if f = ptFrame ∧ i = ptIdx then val.bv else ctx.hw.ram f i }
+    arch_x86_core.mapping.replace_low_page
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+      ModelHw.hardwareInst ctx page entry =
+      ok (core.result.Result.Ok (), { ctx with hw := hw' }) ∧
+    RecursivePaeInv hw' ∧
+    (absHw hw').spaces 0 (BitVec.ofNat 64 (index.val * 4096)) = decodeLeafPte hw' val.bv ∧
+    (∀ p : BitVec 64, p ≠ BitVec.ofNat 64 (index.val * 4096) →
+      (absHw hw').spaces 0 p = (absHw ctx.hw).spaces 0 p) := by
+  intro ptFrame ptIdx hw'
+  rcases hzero with ⟨zf, zn, hzf, hzn⟩
+  have hdiv : ((⟨BitVec.ofNat 64 (index.val * 4096)⟩ : Std.U64) / 4096#u64 : Result Std.U64) =
+      ok ⟨BitVec.ofNat 64 index.val⟩ := by
+    simp only [HDiv.hDiv, UScalar.div]
+    split_ifs with h0
+    · apply congrArg ok; apply UScalar.eq_of_val_eq
+      change (index.val * 4096 % 2 ^ 64) / 4096 = index.val % 2 ^ 64; omega
+    · exfalso; apply h0; decide
+  have hcast : (UScalar.cast .Usize (⟨BitVec.ofNat 64 index.val⟩ : Std.U64) : Std.Usize) = index := by
+    apply UScalar.eq_of_val_eq
+    simp only [UScalar.cast_val_eq]
+    change (index.val % 2 ^ 64) % 2 ^ UScalarTy.Usize.numBits = index.val
+    rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega)
+  have hprep := prepare_tables_present_noop_on_modelHw ctx index zn hpg hinv hself hidx hpde_p hpde_w
+  have hswap := swap_entry_updates_walkPae_pte ctx.hw index val hpg hinv hidx hpde_p hpde_w
+  have hstep : ∀ {E H G F : Type} (EI : arch_x86_core.paging.Entry E)
+      (HI : arch_x86_core.hardware.Hardware H E G F)
+      (c : arch_x86_core.core_state.Core H)
+      (pg : arch_x86_core.arch_abi.mapping.UserPage)
+      (en : arch_x86_core.arch_ring0.page_entry.PageEntry)
+      (addr q zn_ : Std.U64) (ix : Std.Usize) (zpf : arch_x86_core.arch_abi.mapping.PhysicalFrame)
+      (v out : E) (t : H),
+      arch_x86_core.mapping.encode HI EI c pg en = ok (core.result.Result.Ok v) →
+      arch_x86_core.arch_abi.mapping.UserPage.address pg = ok addr →
+      addr / 4096#u64 = ok q →
+      UScalar.cast .Usize q = ix →
+      arch_x86_core.mapping.zero_frame HI c.hw = ok zpf →
+      arch_x86_core.arch_abi.mapping.PhysicalFrame.number zpf = ok zn_ →
+      arch_x86_core.paging.prepare_tables EI HI c ix zn_ = ok (true, c) →
+      arch_x86_core.mapping.owned_backing en = ok none →
+      arch_x86_core.live_paging.swap_entry HI c.hw ix v = ok (out, t) →
+      EI.owns_frame_entry out = ok false →
+      arch_x86_core.mapping.replace_low_page EI HI c pg en =
+        ok (core.result.Result.Ok (), { c with hw := t }) := by
+    intro E H G F EI HI c pg en addr q zn_ ix zpf v out t h1 h2 h3 h4 h5 h5b h6 h7 h8 h9
+    unfold arch_x86_core.mapping.replace_low_page
+    simp [h1, core.result.Result.Insts.CoreOpsTry.branch, h2, h3, h4, h5, h5b, h6, h7, h8, h9, lift]
+  have hrep := hstep arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+    ModelHw.hardwareInst ctx page entry ⟨BitVec.ofNat 64 (index.val * 4096)⟩
+    ⟨BitVec.ofNat 64 index.val⟩ zn index zf val ⟨ctx.hw.ram ptFrame ptIdx⟩ hw'
+    henc hpage_addr hdiv hcast hzf hzn hprep hno_own hswap hout_no_own
+  have hram_other : ∀ f, f ≠ ptFrame → hw'.ram f = ctx.hw.ram f := by
+    intro f hf; funext i; dsimp only [hw']; simp [hf]
+  have hinv' : RecursivePaeInv hw' := by
+    have hroot := hram_other ctx.hw.rootFrame (Ne.symm hpt_not_root)
+    refine ⟨hinv.pdpt3_present, hinv.pdpt3_frame, hinv.user_pdpt_present, ?_, ?_⟩
+    · intro k hk
+      change present64 (hw'.ram ctx.hw.rootFrame k.val) = true ∧ _ ∧ _
+      rw [congrFun hroot k.val]; exact hinv.root_mirrors_pdpt k hk
+    · refine ⟨hinv.kernel_protected.1, ?_⟩
+      intro pdIdx hpd
+      change (hw'.ram ctx.hw.rootFrame pdIdx &&& 0x4#64) = 0#64
+      rw [congrFun hroot pdIdx]; exact hinv.kernel_protected.2 pdIdx hpd
+  have hpd_eq : ∀ j, j < 786432 → userPdEntry hw' j = userPdEntry ctx.hw j := by
+    intro j hj
+    unfold userPdEntry
+    have hk : (j / 262144) % 4 < 3 := by omega
+    have hne := hpt_not_pd ⟨(j / 262144) % 4, Nat.mod_lt _ (by decide)⟩ hk
+    exact congrFun (hram_other _ (Ne.symm hne)) ((j / 512) % 512)
+  refine ⟨hrep, hinv', ?_, ?_⟩
+  · unfold absHw absUserPage
+    have hbv : (BitVec.ofNat 64 (index.val * 4096)).toNat = index.val * 4096 := by
+      simp only [BitVec.toNat_ofNat]; omega
+    have hmod : (index.val * 4096) % 4096 = 0 := by omega
+    have hdiv_i : (index.val * 4096) / 4096 = index.val := by omega
+    simp only [hbv, hmod, hdiv_i, hidx, and_self, ↓reduceIte, hpd_eq index.val hidx, hpde_p]
+    have hslot : hw'.ram ptFrame ptIdx = val.bv := by dsimp only [hw']; simp
+    change decodeLeafPte hw' (hw'.ram ptFrame ptIdx) = decodeLeafPte hw' val.bv
+    rw [hslot]
+  · intro p hpne
+    unfold absHw absUserPage
+    by_cases hj : p.toNat % 4096 = 0 ∧ p.toNat / 4096 < 786432
+    · have hjne : p.toNat / 4096 ≠ index.val := by
+        intro heq; apply hpne; apply BitVec.eq_of_toNat_eq
+        simp only [BitVec.toNat_ofNat]; omega
+      simp only [hj, hpd_eq (p.toNat / 4096) hj.2, and_self, ↓reduceIte]
+      by_cases hpj : present64 (userPdEntry ctx.hw (p.toNat / 4096)) = true
+      · simp only [hpj, ↓reduceIte]
+        have hneq_slot := hpt_unique (p.toNat / 4096) hj.2 hjne hpj
+        have hpte_eq : hw'.ram (frame64 (userPdEntry ctx.hw (p.toNat / 4096))) (p.toNat / 4096 % 512) =
+            ctx.hw.ram (frame64 (userPdEntry ctx.hw (p.toNat / 4096))) (p.toNat / 4096 % 512) := by
+          dsimp only [hw', ptFrame, ptIdx]
+          simp only [hneq_slot, ↓reduceIte]
+        rw [hpte_eq]
+        have hdata_ne := hpt_not_data (p.toNat / 4096) hj.2 hpj
+        unfold decodeLeafPte
+        have hdata_eq : hw'.ram (frame64 (ctx.hw.ram (frame64 (userPdEntry ctx.hw (p.toNat / 4096))) (p.toNat / 4096 % 512))) =
+            ctx.hw.ram (frame64 (ctx.hw.ram (frame64 (userPdEntry ctx.hw (p.toNat / 4096))) (p.toNat / 4096 % 512))) :=
+          hram_other _ hdata_ne
+        have hzero_eq : hw'.ram ctx.hw.zeroFrame = ctx.hw.ram ctx.hw.zeroFrame :=
+          hram_other _ (Ne.symm hpt_not_zero)
+        have hzf_eq : hw'.zeroFrame = ctx.hw.zeroFrame := rfl
+        dsimp only
+        rw [hzf_eq, hdata_eq, hzero_eq]
+      · simp [hpj]
+    · simp [hj]
+
 end HardwareModel
