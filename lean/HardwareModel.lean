@@ -3723,4 +3723,208 @@ theorem replace_low_page_refines_absHw
       index zf fr val ⟨oldPte⟩ hw_ret hw_mid b henc hpage_addr hdiv hcast hzf hzn hprep hob hn rfl hswap hb
       (fun h => by rw [hf h]) ht
 
+/-- **Unified Theorem D (`paging.fork_core_loop0` — All 3 PAE User Roots, All 8 Owned/Unowned Combinations!)**:
+    Under `HwInv ctx.hw`, executing the full 3-iteration `arch_x86_core.paging.fork_core_loop0`
+    (`i = 0, 1, 2`, `root = 787968`, `user_count = 3`) on `ModelHw`:
+    - For each PAE user root slot `k ∈ {0, 1, 2}`, independently whether `rootFrame[k]` is
+      owned (`present/no_access ∧ ¬FOREIGN`) or unowned (absent/foreign):
+      - If owned: clears `READ_WRITE` (`e &&& ~~~2#64`) in `hw.ram hw.rootFrame k` via `walkPae`,
+        increments `hw.refs (frame64 e)` by 1, and stores `e &&& ~~~2#64` into `dst[k]`,
+      - If unowned: leaves `hw.ram` and `hw.refs` untouched and stores `e` into `dst[k]`,
+    - Leaves every kernel root slot `rootFrame[3..511]` and every other frame `f ≠ hw.rootFrame`
+      bit-for-bit untouched, preserving `SelfRecursiveRoot hw'`! -/
+theorem fork_core_loop0_refines_modelHw
+    (ctx : arch_x86_core.core_state.Core ModelHw)
+    (dst0 dst1 dst2 dst3 : Slice arch_x86_core.paging.Entry64)
+    (hpg : arch_x86_core.arch_abi.PAGE_SIZE = ok 4096#usize)
+    (hinv : HwInv ctx.hw)
+    (hlen0 : (Slice.len dst0).val = 3)
+    (hlen1 : (Slice.len dst1).val = 3)
+    (hlen2 : (Slice.len dst2).val = 3)
+    (out0 out1 out2 : BitVec 64)
+    (hout0 : out0 = if ((ctx.hw.ram ctx.hw.rootFrame 0 &&& 0x1#64 != 0#64) ||
+                        (ctx.hw.ram ctx.hw.rootFrame 0 &&& 0x400#64 != 0#64)) &&
+                       !(ctx.hw.ram ctx.hw.rootFrame 0 &&& 0x800#64 != 0#64)
+                    then ctx.hw.ram ctx.hw.rootFrame 0 &&& ~~~0x2#64
+                    else ctx.hw.ram ctx.hw.rootFrame 0)
+    (hout1 : out1 = if ((ctx.hw.ram ctx.hw.rootFrame 1 &&& 0x1#64 != 0#64) ||
+                        (ctx.hw.ram ctx.hw.rootFrame 1 &&& 0x400#64 != 0#64)) &&
+                       !(ctx.hw.ram ctx.hw.rootFrame 1 &&& 0x800#64 != 0#64)
+                    then ctx.hw.ram ctx.hw.rootFrame 1 &&& ~~~0x2#64
+                    else ctx.hw.ram ctx.hw.rootFrame 1)
+    (hout2 : out2 = if ((ctx.hw.ram ctx.hw.rootFrame 2 &&& 0x1#64 != 0#64) ||
+                        (ctx.hw.ram ctx.hw.rootFrame 2 &&& 0x400#64 != 0#64)) &&
+                       !(ctx.hw.ram ctx.hw.rootFrame 2 &&& 0x800#64 != 0#64)
+                    then ctx.hw.ram ctx.hw.rootFrame 2 &&& ~~~0x2#64
+                    else ctx.hw.ram ctx.hw.rootFrame 2)
+    (hslice0 : Slice.update dst0 0#usize ⟨out0⟩ = ok dst1)
+    (hslice1 : Slice.update dst1 1#usize ⟨out1⟩ = ok dst2)
+    (hslice2 : Slice.update dst2 2#usize ⟨out2⟩ = ok dst3) :
+    ∃ hw' : ModelHw,
+      arch_x86_core.paging.fork_core_loop0
+        arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+        ModelHw.hardwareInst ctx dst0 787968#usize 3#usize 0#usize =
+        ok ({ ctx with hw := hw' }, dst3) ∧
+      hw'.ram ctx.hw.rootFrame 0 = out0 ∧
+      hw'.ram ctx.hw.rootFrame 1 = out1 ∧
+      hw'.ram ctx.hw.rootFrame 2 = out2 ∧
+      (∀ k, k ≥ 3 → hw'.ram ctx.hw.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k) ∧
+      (∀ f, f ≠ ctx.hw.rootFrame → hw'.ram f = ctx.hw.ram f) ∧
+      SelfRecursiveRoot hw' := by
+  -- Helper: evaluate `owns_frame_entry` on any `e : BitVec 64`
+  have hown_eval : ∀ (e : BitVec 64),
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.owns_frame_entry
+        (⟨e⟩ : arch_x86_core.paging.Entry64) =
+      ok (((e &&& 0x1#64 != 0#64) || (e &&& 0x400#64 != 0#64)) && !(e &&& 0x800#64 != 0#64)) := by
+    intro e
+    have hflP : arch_x86_core.paging.flags.PRESENT = ok 0x1#u64 := by
+      unfold arch_x86_core.paging.flags.PRESENT; rfl
+    have hflNA : arch_x86_core.paging.flags.NO_ACCESS = ok 0x400#u64 := by
+      unfold arch_x86_core.paging.flags.NO_ACCESS; rfl
+    have hflF : arch_x86_core.paging.flags.FOREIGN = ok 0x800#u64 := by
+      unfold arch_x86_core.paging.flags.FOREIGN; rfl
+    simp only [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.raw,
+               hflP, hflNA, hflF, lift, bind_ok]
+    have h1 : ((⟨e⟩ : Std.U64) &&& 0x1#u64 != 0#u64) = (e &&& 0x1#64 != 0#64) := rfl
+    have h2 : ((⟨e⟩ : Std.U64) &&& 0x400#u64 != 0#u64) = (e &&& 0x400#64 != 0#64) := rfl
+    have h3 : ((⟨e⟩ : Std.U64) &&& 0x800#u64 != 0#u64) = (e &&& 0x800#64 != 0#64) := rfl
+    simp only [h1, h2, h3]
+    cases (e &&& 0x1#64 != 0#64) <;> cases (e &&& 0x400#64 != 0#64) <;> cases (e &&& 0x800#64 != 0#64) <;> rfl
+  -- Helper: single `fork_core_loop0` step at `k < 3` handling BOTH owned and unowned!
+  have hstep_k : ∀ (c : arch_x86_core.core_state.Core ModelHw)
+      (d d' : Slice arch_x86_core.paging.Entry64) (i i_next slot : Std.Usize) (k : Nat) (out_k : BitVec 64),
+      checkPaePdpte (c.hw.pdpt 3) = true →
+      frame64 (c.hw.pdpt 3) = c.hw.rootFrame →
+      SelfRecursiveRoot c.hw →
+      k < 3 → i.val = k → (Slice.len d).val = 3 →
+      (787968#usize + i : Result Std.Usize) = ok slot → slot.val = 787968 + k →
+      (i + 1#usize : Result Std.Usize) = ok i_next →
+      out_k = (if ((c.hw.ram c.hw.rootFrame k &&& 0x1#64 != 0#64) ||
+                   (c.hw.ram c.hw.rootFrame k &&& 0x400#64 != 0#64)) &&
+                  !(c.hw.ram c.hw.rootFrame k &&& 0x800#64 != 0#64)
+               then c.hw.ram c.hw.rootFrame k &&& ~~~0x2#64
+               else c.hw.ram c.hw.rootFrame k) →
+      Slice.update d i ⟨out_k⟩ = ok d' →
+      ∃ hw_next : ModelHw,
+        arch_x86_core.paging.fork_core_loop0
+          arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+          ModelHw.hardwareInst c d 787968#usize 3#usize i =
+        arch_x86_core.paging.fork_core_loop0
+          arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+          ModelHw.hardwareInst { c with hw := hw_next } d' 787968#usize 3#usize i_next ∧
+        hw_next.pdpt = c.hw.pdpt ∧ hw_next.rootFrame = c.hw.rootFrame ∧
+        hw_next.ram c.hw.rootFrame k = out_k ∧
+        (∀ j, j ≠ k → hw_next.ram c.hw.rootFrame j = c.hw.ram c.hw.rootFrame j) ∧
+        (∀ f, f ≠ c.hw.rootFrame → hw_next.ram f = c.hw.ram f) ∧
+        SelfRecursiveRoot hw_next := by
+    intro c d d' i i_next slot k out_k hp3 hf3 hs hk hik hlen hadd hsv hinc hout hupd
+    let e := c.hw.ram c.hw.rootFrame k
+    have hload := load_root_entry_eq_walkPae c.hw slot k hpg hp3 hf3 hs (by omega) hsv
+    have hown := hown_eval e
+    have hlt_uc : i < 3#usize := by change i.val < (3#usize).val; have : (3#usize).val = 3 := rfl; omega
+    have hlt_d : i < Slice.len d := by change i.val < (Slice.len d).val; omega
+    by_cases hcond : (((e &&& 0x1#64 != 0#64) || (e &&& 0x400#64 != 0#64)) && !(e &&& 0x800#64 != 0#64)) = true
+    · -- Owned branch
+      have hout_eq : out_k = (e &&& ~~~0x2#64) := by rw [hout]; simp [e, hcond]
+      rw [hcond] at hown
+      have hclr : arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.clear_hw_writable_entry
+          (⟨e⟩ : arch_x86_core.paging.Entry64) = ok (⟨out_k⟩ : arch_x86_core.paging.Entry64) := by
+        have hflW : arch_x86_core.paging.flags.READ_WRITE = ok 0x2#u64 := by
+          unfold arch_x86_core.paging.flags.READ_WRITE; rfl
+        simp [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.raw,
+              arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.from_raw, hflW, lift, hout_eq]
+        rfl
+      have hwe := write_entry_user_root_updates_walkPae c.hw slot k ⟨out_k⟩ hpg hp3 hf3 hs hk hsv
+      have hpage : arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.page
+          (⟨out_k⟩ : arch_x86_core.paging.Entry64) = ok ⟨frame64 out_k⟩ := by
+        simp [arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.is_pae,
+              arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry.raw,
+              arch_x86_core.paging.ADDR_MASK_64, frame64]
+        simp only [HShiftRight.hShiftRight, UScalar.shiftRight_IScalar, UScalar.shiftRight]
+        split_ifs with h1 h2
+        · rfl
+        · exfalso; apply h2; decide
+        · exfalso; apply h1; decide
+      let hw1 : ModelHw :=
+        { c.hw with ram := fun f idx => if f = c.hw.rootFrame ∧ idx = k then out_k else c.hw.ram f idx }
+      let hw_next : ModelHw :=
+        { hw1 with refs := fun f => if f = frame64 out_k then hw1.refs f + 1 else hw1.refs f }
+      refine ⟨hw_next, ?_, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      · exact fork_core_loop0_owned_step arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+          ModelHw.hardwareInst c d d' 787968#usize 3#usize i slot i_next
+          ⟨e⟩ ⟨e⟩ ⟨out_k⟩ ⟨frame64 out_k⟩ hw1 hw_next true hlt_uc hlt_d hadd hload hown hclr hwe hpage rfl hupd hinc
+      · dsimp only [hw_next, hw1]; simp
+      · intro j hj; dsimp only [hw_next, hw1]; simp [hj]
+      · intro f hf; funext j; dsimp only [hw_next, hw1]; simp [hf]
+      · refine ⟨?_, ?_, ?_⟩ <;> dsimp only [hw_next, hw1] <;> simp [show (3 : Nat) ≠ k by omega, hs.1, hs.2.1, hs.2.2]
+    · -- Unowned branch
+      have hcond_f : (((e &&& 0x1#64 != 0#64) || (e &&& 0x400#64 != 0#64)) && !(e &&& 0x800#64 != 0#64)) = false := by
+        cases h : (((e &&& 0x1#64 != 0#64) || (e &&& 0x400#64 != 0#64)) && !(e &&& 0x800#64 != 0#64)) <;> simp_all
+      have hout_eq : out_k = e := by rw [hout]; simp [e, hcond_f]
+      rw [hcond_f] at hown
+      have hupd_e : Slice.update d i ⟨e⟩ = ok d' := by rwa [← hout_eq]
+      have hunown_step : ∀ {E H G F : Type} (EI : arch_x86_core.paging.Entry E)
+          (HI : arch_x86_core.hardware.Hardware H E G F)
+          (cc : arch_x86_core.core_state.Core H) (dd dd' : Slice E)
+          (rt uc ii sl ii1 : Std.Usize) (ee : E),
+          ii < uc → ii < Slice.len dd → rt + ii = ok sl →
+          arch_x86_core.live_paging.load_entry HI cc.hw sl = ok ee →
+          EI.owns_frame_entry ee = ok false →
+          Slice.update dd ii ee = ok dd' → ii + 1#usize = ok ii1 →
+          arch_x86_core.paging.fork_core_loop0 EI HI cc dd rt uc ii =
+          arch_x86_core.paging.fork_core_loop0 EI HI cc dd' rt uc ii1 := by
+        intro E H G F EI HI cc dd dd' rt uc ii sl ii1 ee h1 h2 h3 h4 h5 h6 h7
+        rw [arch_x86_core.paging.fork_core_loop0]
+        simp [h1, h2, h3, h4, h5, h6, h7]
+      refine ⟨c.hw, ?_, rfl, rfl, hout_eq.symm, fun _ _ => rfl, fun _ _ => rfl, hs⟩
+      exact hunown_step arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+        ModelHw.hardwareInst c d d' 787968#usize 3#usize i slot i_next ⟨e⟩
+        hlt_uc hlt_d hadd hload hown hupd_e hinc
+  -- Execute steps 0 → 1 → 2 → 3 (done)
+  have ha0 : (787968#usize + 0#usize : Result Std.Usize) = ok 787968#usize :=
+    usize_add_eq 787968#usize 0#usize 787968#usize (by scalar_tac) (by scalar_tac)
+  have ha1 : (787968#usize + 1#usize : Result Std.Usize) = ok 787969#usize :=
+    usize_add_eq 787968#usize 1#usize 787969#usize (by scalar_tac) (by scalar_tac)
+  have ha2 : (787968#usize + 2#usize : Result Std.Usize) = ok 787970#usize :=
+    usize_add_eq 787968#usize 2#usize 787970#usize (by scalar_tac) (by scalar_tac)
+  have hi0 : (0#usize + 1#usize : Result Std.Usize) = ok 1#usize :=
+    usize_add_eq 0#usize 1#usize 1#usize (by scalar_tac) (by scalar_tac)
+  have hi1 : (1#usize + 1#usize : Result Std.Usize) = ok 2#usize :=
+    usize_add_eq 1#usize 1#usize 2#usize (by scalar_tac) (by scalar_tac)
+  have hi2 : (2#usize + 1#usize : Result Std.Usize) = ok 3#usize :=
+    usize_add_eq 2#usize 1#usize 3#usize (by scalar_tac) (by scalar_tac)
+  rcases hstep_k ctx dst0 dst1 0#usize 1#usize 787968#usize 0 out0
+      hinv.pae.pdpt3_present hinv.pae.pdpt3_frame hinv.self_rec (by omega) rfl hlen0 ha0 rfl hi0 hout0 hslice0
+    with ⟨hw1, hfl0, h1_pdpt, h1_rf, h1_r0, h1_r_oth, h1_f_oth, hself1⟩
+  have h1_r1 : hw1.ram ctx.hw.rootFrame 1 = ctx.hw.ram ctx.hw.rootFrame 1 := h1_r_oth 1 (by omega)
+  have h1_r2 : hw1.ram ctx.hw.rootFrame 2 = ctx.hw.ram ctx.hw.rootFrame 2 := h1_r_oth 2 (by omega)
+  rcases hstep_k { ctx with hw := hw1 } dst1 dst2 1#usize 2#usize 787969#usize 1 out1
+      (by dsimp only; rw [h1_pdpt]; exact hinv.pae.pdpt3_present)
+      (by dsimp only; rw [h1_pdpt, h1_rf]; exact hinv.pae.pdpt3_frame)
+      hself1 (by omega) rfl hlen1 ha1 rfl hi1
+      (by dsimp only; rw [h1_rf, h1_r1]; exact hout1) hslice1
+    with ⟨hw2, hfl1, h2_pdpt, h2_rf, h2_r1, h2_r_oth, h2_f_oth, hself2⟩
+  have h2_r2 : hw2.ram ctx.hw.rootFrame 2 = ctx.hw.ram ctx.hw.rootFrame 2 := by
+    rw [← h1_rf, h2_r_oth 2 (by omega), h1_rf, h1_r2]
+  rcases hstep_k { ctx with hw := hw2 } dst2 dst3 2#usize 3#usize 787970#usize 2 out2
+      (by dsimp only; rw [h2_pdpt, h1_pdpt]; exact hinv.pae.pdpt3_present)
+      (by dsimp only; rw [h2_pdpt, h1_pdpt, h2_rf, h1_rf]; exact hinv.pae.pdpt3_frame)
+      hself2 (by omega) rfl hlen2 ha2 rfl hi2
+      (by dsimp only; rw [h2_rf, h1_rf, h2_r2]; exact hout2) hslice2
+    with ⟨hw3, hfl2, _, h3_rf, h3_r2, h3_r_oth, h3_f_oth, hself3⟩
+  have hdone : arch_x86_core.paging.fork_core_loop0
+      arch_x86_core.paging.Entry64.Insts.Arch_x86_corePagingEntry
+      ModelHw.hardwareInst { ctx with hw := hw3 } dst3 787968#usize 3#usize 3#usize =
+      ok ({ ctx with hw := hw3 }, dst3) := by
+    rw [arch_x86_core.paging.fork_core_loop0]; simp
+  refine ⟨hw3, ?_, ?_, ?_, ?_, ?_, ?_, hself3⟩
+  · rw [hfl0, hfl1, hfl2, hdone]
+  · rw [← h1_rf, ← h2_rf, h3_r_oth 0 (by omega), h2_rf, h2_r_oth 0 (by omega), h1_rf, h1_r0]
+  · rw [← h1_rf, ← h2_rf, h3_r_oth 1 (by omega), h2_rf, h2_r1]
+  · rw [← h1_rf, ← h2_rf, h3_r2]
+  · intro k hk
+    rw [← h1_rf, ← h2_rf, h3_r_oth k (by omega), h2_rf, h2_r_oth k (by omega), h1_rf, h1_r_oth k (by omega)]
+  · intro f hf
+    rw [h3_f_oth f (by rw [h2_rf, h1_rf]; exact hf), h2_f_oth f (by rw [h1_rf]; exact hf), h1_f_oth f hf]
+
 end HardwareModel
