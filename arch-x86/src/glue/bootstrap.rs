@@ -1,6 +1,5 @@
 //! One-time bindings for resident bootstrap pages, linker symbols and the
 //! AP trampoline. The table-building algorithms live in boot/paging.rs.
-use crate::hardware::X86 as _;
 use super::*;
 
 #[repr(C)]
@@ -70,10 +69,10 @@ pub(crate) fn enable_paging(kernel_pages: usize) {
 pub fn init_secondary() {
     let pae = crate::x86::read_cr4() & crate::x86_defs::cr4::PAE != 0;
     unsafe {
-        let cpu = &mut (*crate::glue::core_ptr()).paging;
-        match page_access(pae) {
-            PageAccess::E32(e) => boot::init_secondary_legacy(cpu, &e, &mut *ROOT.get().cast()),
-            PageAccess::E64(e) => boot::init_secondary_pae(cpu, &e, &mut *ROOT.get().cast()),
+        if pae {
+            boot::init_secondary_pae(crate::glue::live_core::<Entry64>(), &mut *ROOT.get().cast());
+        } else {
+            boot::init_secondary_legacy(crate::glue::live_core::<Entry32>(), &mut *ROOT.get().cast());
         }
     }
 }
@@ -136,9 +135,6 @@ pub(super) fn trampoline_address() -> usize {
     toggle_prot_compat as *const () as usize
 }
 
-pub(super) fn load_cr3(value: u32) {
-    crate::x86::cpu().write_cr3(value);
-}
 /// Single-threaded BSP boot: nothing holds a `Machine` borrow across this.
 pub(super) fn lower_heap_end(limit: usize) {
     unsafe { crate::glue::machine_mut().heap_end = limit };
@@ -147,12 +143,5 @@ pub(super) fn lower_heap_end(limit: usize) {
 pub(super) fn zero_resident(address: usize, bytes: usize) {
     unsafe {
         core::ptr::write_bytes(address as *mut u8, 0, bytes);
-    }
-}
-
-
-pub(super) fn read_window(address: usize, out: &mut [u8]) {
-    unsafe {
-        core::ptr::copy_nonoverlapping(address as *const u8, out.as_mut_ptr(), out.len());
     }
 }

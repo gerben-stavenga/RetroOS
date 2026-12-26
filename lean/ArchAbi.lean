@@ -643,14 +643,14 @@ def Pair.Insts.CoreCmpPartialEqPair {U : Type _} {T : Type _} (cmpPartialEqInst
 }
 
 /-- [bytemuck::bytes_of]:
-    Source: '/tmp/tmp.b5aRoJ6FAj/bytemuck.rs', lines 3:0-3:35
+    Source: '/tmp/tmp.kM2COzOYsw/bytemuck.rs', lines 3:0-3:35
     Name pattern: [bytemuck::bytes_of]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of"]
 axiom bytemuck.bytes_of {T : Type _} : T → Result (Slice Std.U8)
 
 /-- [bytemuck::bytes_of_mut]:
-    Source: '/tmp/tmp.b5aRoJ6FAj/bytemuck.rs', lines 4:0-4:47
+    Source: '/tmp/tmp.kM2COzOYsw/bytemuck.rs', lines 4:0-4:47
     Name pattern: [bytemuck::bytes_of_mut]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of_mut"]
@@ -658,8 +658,7 @@ axiom bytemuck.bytes_of_mut
   {T : Type _} : T → Result ((Slice Std.U8) × (Slice Std.U8 → T))
 
 /-- [arch_abi::IO_POLICY_PORTS]
-    Source: 'arch-abi/src/lib.rs', lines 18:0-18:41
-    Visibility: public -/
+    Source: 'arch-abi/src/lib.rs', lines 18:0-18:37 -/
 @[global_simps, irreducible] def IO_POLICY_PORTS : Std.Usize := 992#usize
 
 /-- [arch_abi::IO_POLICY_BYTES]
@@ -2077,8 +2076,7 @@ def KernelEvent.encode (self : KernelEvent) : Result (Std.U32 × Std.U64) := do
     ok (i2, 0#u64)
 
 /-- [arch_abi::{arch_abi::KernelEvent}::try_decode]:
-    Source: 'arch-abi/src/lib.rs', lines 593:4-600:5
-    Visibility: public -/
+    Source: 'arch-abi/src/lib.rs', lines 593:4-600:5 -/
 def KernelEvent.try_decode
   (event : Std.U32) (_extra : Std.U64) : Result (Option KernelEvent) := do
   let i ← lift (event &&& 255#u32)

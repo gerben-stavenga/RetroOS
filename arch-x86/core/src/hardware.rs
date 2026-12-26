@@ -117,7 +117,7 @@ pub trait Hardware: X86 + arch_ring0::SupplyMemOps + arch_ring0::FrameRefs {
     /// Entry format of the live tables (legacy or PAE).
     type Slot: Entry;
     /// The facts the BSP fixed during boot; immutable afterwards.
-    fn machine(&self) -> &'static crate::core_state::Machine;
+    fn machine(&self) -> &crate::core_state::Machine;
 
     // Addresses only the glue knows: linker symbols and this CPU's TLS pages.
     // The core never dereferences them; it uses `X86` loads and stores.

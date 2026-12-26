@@ -93,7 +93,7 @@ impl<T: crate::paging::Entry> Hardware for Cpu<T> {
     fn queue_irq(&mut self, bit: u8) {
         PENDING_IRQS.fetch_or(1u32 << bit, core::sync::atomic::Ordering::Release);
     }
-    fn machine(&self) -> &'static crate::core_state::Machine {
+    fn machine(&self) -> &crate::core_state::Machine {
         crate::glue::machine()
     }
     fn zero_page() -> usize {

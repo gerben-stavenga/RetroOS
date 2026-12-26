@@ -15,7 +15,7 @@ pub use boot::*;
 use core::ops::{Index, IndexMut};
 use core::sync::atomic::{AtomicU32, Ordering};
 
-pub(crate) use crate::x86_defs::{BOOT_IDENTITY_END, CpuMode, Entry, Entry32, flags};
+pub(crate) use crate::x86_defs::{BOOT_IDENTITY_END, CpuMode, Entry, Entry32};
 pub use crate::x86_defs::{
     CpuPaging, FB_WINDOW_BASE, FB_WINDOW_END, HEAP_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, RawPage,
 };
@@ -110,7 +110,7 @@ fn page_access(pae: bool) -> PageAccess {
 }
 
 use crate::live_paging::{
-    current_root_phys, flush_tlb_for, kernel_leaf, physical_page_in, write_entry, write_kernel,
+    current_root_phys, flush_tlb_for, physical_page_in,
 };
 
 unsafe fn copy_kernel_root<E: Entry>(destination: *mut RawPage, source: *mut RawPage) {

@@ -7,7 +7,6 @@ use core::arch::asm;
 pub use crate::cpu::*;
 pub use crate::hardware::X86;
 pub use crate::x86_defs::FxState;
-pub(crate) use crate::x86_defs::{EFER_MSR, IA32_PAT_MSR, cr4};
 pub use crate::x86_defs::{cr0, efer};
 
 pub fn cpu_capabilities() -> &'static CpuCapabilities { &crate::glue::machine().caps }
