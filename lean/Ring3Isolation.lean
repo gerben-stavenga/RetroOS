@@ -528,6 +528,7 @@ structure EflagsDefs : Prop where
   if_flag    : arch_x86_core.arch_abi.eflags.IF_FLAG    = ok 0x0000_0200#u32
   iopl_shift : arch_x86_core.arch_abi.eflags.IOPL_SHIFT = ok 12#u32
   iopl_mask  : arch_x86_core.arch_abi.eflags.IOPL_MASK  = ok 0x0000_3000#u32
+  vm_flag    : arch_x86_core.arch_abi.eflags.VM_FLAG    = ok 0x0002_0000#u32
   vif_flag   : arch_x86_core.arch_abi.eflags.VIF_FLAG   = ok 0x0008_0000#u32
   vip_flag   : arch_x86_core.arch_abi.eflags.VIP_FLAG   = ok 0x0010_0000#u32
 
