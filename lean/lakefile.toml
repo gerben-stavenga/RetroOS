@@ -1,6 +1,6 @@
 name = "retroos_arch"
 packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
-defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core"]
+defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "X86Proofs"]
 
 [[require]]
 name = "aeneas"
@@ -14,3 +14,9 @@ name = "ArchRing0"
 
 [[lean_lib]]
 name = "ArchX86Core"
+
+[[lean_lib]]
+name = "ArchAbiSpec"
+
+[[lean_lib]]
+name = "X86Proofs"
