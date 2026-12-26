@@ -16,7 +16,7 @@ const PER_CORE_ALIAS_PAGES_PER_CORE: usize = 4;
 
 /// Kernel virtual address of this core's 4 KiB Ring-0/Ring-1 scratch alias page.
 #[inline]
-pub fn scratch_alias_va() -> usize {
+fn scratch_alias_va() -> usize {
     PER_CORE_ALIAS_BASE + (crate::current_core_id() as usize) * PER_CORE_ALIAS_PAGES_PER_CORE * PAGE_SIZE
 }
 

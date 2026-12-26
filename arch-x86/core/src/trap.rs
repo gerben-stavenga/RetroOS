@@ -7,7 +7,7 @@ pub const VEC_PF: u64 = 14;
 pub const LAST_EXCEPTION: u64 = 0x13;
 pub const SYSCALL: u64 = 256;
 pub const IDT_ENTRIES: usize = 64;
-pub const LAST_IDT_VECTOR: u64 = IDT_ENTRIES as u64 - 1;
+const LAST_IDT_VECTOR: u64 = IDT_ENTRIES as u64 - 1;
 
 pub const HW_IRQ_FIRST: u64 = 0x20;
 pub const HW_IRQ_LAST: u64 = 0x3E;

@@ -76,7 +76,7 @@ pub fn setup_descriptor_tables<H: Hardware>(ctx: &mut Core<H>, stack: u32) {
 }
 
 /// Load this CPU's GDT and reload every segment register from it.
-pub fn load_gdt<H: Hardware>(ctx: &mut Core<H>) {
+fn load_gdt<H: Hardware>(ctx: &mut Core<H>) {
     let base = address_of(&ctx.state.gdt);
     ctx.hw.lgdt(base, (GDT_ENTRIES * 8 - 1) as u16);
     ctx.hw.reload_segments(KERNEL_DS, KERNEL_CS, x86::KERNEL_TLS_SEL);
@@ -88,13 +88,13 @@ fn load_task<H: Hardware>(ctx: &mut Core<H>, slot: usize, selector: u16) {
     ctx.hw.ltr(selector);
 }
 
-pub fn load_prot_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
+fn load_prot_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
     let base = address_of(&ctx.hw.machine().idt32);
     ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 8 - 1) as u16);
     load_task(ctx, GDT_TSS32, TSS32_SEL);
 }
 
-pub fn load_long_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
+fn load_long_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
     let base = address_of(&ctx.hw.machine().idt64);
     ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 16 - 1) as u16);
     load_task(ctx, GDT_TSS64_LO, TSS64_SEL);
@@ -198,7 +198,7 @@ pub fn setup_syscall<H: Hardware>(ctx: &mut Core<H>) {
 }
 
 /// Bytes in this CPU's ESPFIX slot (`[u32; 6]`), the whole `ESPFIX_SS` segment.
-pub const ESPFIX_SLOT_BYTES: usize = 24;
+const ESPFIX_SLOT_BYTES: usize = 24;
 const _: () = assert!(core::mem::size_of::<[u32; 6]>() == ESPFIX_SLOT_BYTES);
 
 /// IRET to a 16-bit stack restores only SP. Use this CPU's POP ESP slot

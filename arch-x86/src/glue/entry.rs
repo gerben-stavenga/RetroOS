@@ -39,7 +39,7 @@ impl StackFrame {
     ///
     /// # Safety
     /// The frame must contain canonical register values in the `regs` arm.
-    pub unsafe fn decanonicalize(&mut self, wide: bool) {
+    unsafe fn decanonicalize(&mut self, wide: bool) {
         if wide {
             return;
         }

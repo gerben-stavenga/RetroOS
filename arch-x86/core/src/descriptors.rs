@@ -17,7 +17,7 @@ pub const TSS64_SEL: u16 = 0x80;
 pub const GDT_TSS32: usize = 7;
 pub const GDT_ESPFIX_SS: usize = 9;
 pub const GDT_LDT: usize = 12;
-pub const GDT_TLS_START: usize = 13;
+const GDT_TLS_START: usize = 13;
 pub const GDT_TSS64_LO: usize = 16;
 pub const GDT_KERNEL_TLS: usize = 18;
 pub const GDT_ENTRIES: usize = 20;
@@ -29,7 +29,7 @@ pub const SYSCALL_FMASK: u64 = 0x47700;
 const SHADOW_FLAGS_U64: u64 = (1 << 32) | (1 << 33) | (1 << 34);
 
 /// Pack an 8-byte x86 segment/system descriptor into little-endian `u64`.
-pub const fn pack_gdt_entry(
+const fn pack_gdt_entry(
     limit_low: u16,
     base_low: u16,
     base_mid: u8,
@@ -45,7 +45,7 @@ pub const fn pack_gdt_entry(
         | ((base_high as u64) << 56)
 }
 
-pub const fn gdt_null() -> u64 {
+const fn gdt_null() -> u64 {
     0
 }
 
@@ -63,13 +63,13 @@ pub const fn gdt_segment32(is_code: bool, dpl: u8, base: u32) -> u64 {
     )
 }
 
-pub const fn gdt_segment64(dpl: u8) -> u64 {
+const fn gdt_segment64(dpl: u8) -> u64 {
     let access: u8 = 0x80 | ((dpl & 3) << 5) | 0x10 | 0x0A;
     let granularity: u8 = 0xAF;
     pack_gdt_entry(0xFFFF, 0, 0, access, granularity, 0)
 }
 
-pub const fn gdt_tss_low(base: u64, limit: u32) -> u64 {
+const fn gdt_tss_low(base: u64, limit: u32) -> u64 {
     let access: u8 = 0x89;
     let granularity: u8 = ((limit >> 16) & 0x0F) as u8;
     pack_gdt_entry(
@@ -82,7 +82,7 @@ pub const fn gdt_tss_low(base: u64, limit: u32) -> u64 {
     )
 }
 
-pub const fn gdt_espfix_ss(base: u32, limit_low: u16) -> u64 {
+const fn gdt_espfix_ss(base: u32, limit_low: u16) -> u64 {
     let access: u8 = 0x80 | (1 << 5) | 0x10 | 0x02;
     pack_gdt_entry(
         limit_low,
@@ -94,7 +94,7 @@ pub const fn gdt_espfix_ss(base: u32, limit_low: u16) -> u64 {
     )
 }
 
-pub const fn gdt_ldt_desc(base: u32, limit: u32) -> u64 {
+const fn gdt_ldt_desc(base: u32, limit: u32) -> u64 {
     let access: u8 = 0x82;
     let granularity: u8 = ((limit >> 16) & 0x0F) as u8;
     pack_gdt_entry(
@@ -107,7 +107,7 @@ pub const fn gdt_ldt_desc(base: u32, limit: u32) -> u64 {
     )
 }
 
-pub const fn gdt_tls_desc(base: u32, limit: u32, limit_in_pages: bool) -> u64 {
+const fn gdt_tls_desc(base: u32, limit: u32, limit_in_pages: bool) -> u64 {
     let limit_actual = if limit_in_pages {
         limit & 0xFFFFF
     } else if limit > 0xFFFFF {
@@ -188,7 +188,7 @@ pub fn load_ldt_core(gdt: &mut [u64; GDT_ENTRIES], base: u32, limit: u32) {
 }
 
 /// Pack a 32-bit IDT gate (8 bytes) into little-endian `u64`.
-pub const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
+const fn pack_idt32_gate(offset: u32, selector: u16, type_attr: u8) -> u64 {
     ((offset & 0xFFFF) as u64)
         | ((selector as u64) << 16)
         | ((type_attr as u64) << 40)
@@ -229,7 +229,7 @@ pub const fn build_syscall_star_core(user_cs: u16) -> u64 {
 /// - `IOPL = 1` (`CPL(3) > IOPL(1)`, so `CLI`/`STI`/`IN`/`OUT` are hardware-gated)
 /// - Shadow bits `32..34` cleared
 /// - `VIF`/`VIP` cleared when `!hardware_vif`
-pub const fn sanitize_ring3_rflags_core(mut rflags: u64, hardware_vif: bool) -> u64 {
+const fn sanitize_ring3_rflags_core(mut rflags: u64, hardware_vif: bool) -> u64 {
     if !hardware_vif {
         rflags &= !((eflags::VIF_FLAG | eflags::VIP_FLAG) as u64);
     }

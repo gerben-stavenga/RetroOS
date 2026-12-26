@@ -68,7 +68,7 @@ pub const ADDR_MASK_32: u64 = 0xFFFF_F000;
 pub const ADDR_MASK_64: u64 = 0x000F_FFFF_FFFF_F000;
 
 /// Recursive mapping base page index (`0xC000_0000 / 4096`).
-pub const PAGE_TABLE_BASE_IDX: usize = 0xC0000;
+const PAGE_TABLE_BASE_IDX: usize = 0xC0000;
 
 #[derive(Copy, Clone, Default)]
 #[repr(transparent)]
@@ -864,7 +864,7 @@ fn build_kernel_entry<E: Entry>(ppage: u64, mode: arch_abi::KernelMapMode) -> E 
 //   * stores an entry with `USER = 0`, so ring 3 cannot reach what it maps.
 
 /// One past the last `entries[]` leaf index (the low 4 GiB).
-pub const NUM_ENTRIES: usize = 0x10_0000;
+const NUM_ENTRIES: usize = 0x10_0000;
 
 /// First leaf index a kernel mapping may write: `LOW_MEM_BASE / PAGE_SIZE`.
 /// Below it lie user space, the recursive page-table window and the
@@ -874,7 +874,7 @@ const KERNEL_LEAF_FIRST: usize = arch_abi::LOW_MEM_BASE / arch_abi::PAGE_SIZE;
 /// Physical windows the ring-1 kernel may remap (`MAP_KERNEL_PHYSICAL`), as
 /// page ranges `[FIRST, END)`, derived directly from `arch_abi`.
 const LOW_WINDOW_FIRST: usize = arch_abi::LOW_MEM_BASE / arch_abi::PAGE_SIZE;
-pub const LOW_WINDOW_END: usize = LOW_WINDOW_FIRST + 0x100;
+const LOW_WINDOW_END: usize = LOW_WINDOW_FIRST + 0x100;
 const DEVICE_WINDOW_FIRST: usize = arch_abi::DEVICE_WINDOW_BASE / arch_abi::PAGE_SIZE;
 const DEVICE_WINDOW_END: usize = arch_abi::DEVICE_WINDOW_END / arch_abi::PAGE_SIZE;
 const FB_WINDOW_FIRST: usize = arch_abi::FB_WINDOW_BASE / arch_abi::PAGE_SIZE;

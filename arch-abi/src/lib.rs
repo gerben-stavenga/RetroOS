@@ -15,7 +15,7 @@ pub use trap_config::UserTrapConfig;
 
 /// Number of scalar x86 I/O ports covered by the guest TSS bitmap. Ports at
 /// and above this limit remain denied permanently.
-pub const IO_POLICY_PORTS: usize = 0x3E0;
+const IO_POLICY_PORTS: usize = 0x3E0;
 pub(crate) const IO_POLICY_BYTES: usize = IO_POLICY_PORTS / 8;
 
 /// Complete thread-derived scalar-port policy. x86 IOPB semantics are used
@@ -590,7 +590,7 @@ impl KernelEvent {
         }
     }
 
-    pub fn try_decode(event: u32, _extra: u64) -> Option<Self> {
+    fn try_decode(event: u32, _extra: u64) -> Option<Self> {
         match event & 0xFF {
             Self::IRQ       => Some(KernelEvent::Irq),
             Self::SYSCALL   => Some(KernelEvent::Syscall),

@@ -191,12 +191,12 @@ fn probe_apic_id(
 }
 
 /// Compatibility-mode FXSAVE omits XMM8..15 even for a compatibility CS.
-pub enum FxFormat {
+enum FxFormat {
     Wide,
     Sse,
     X87,
 }
-pub fn fx_format(cpu_paging: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
+fn fx_format(cpu_paging: &crate::paging::CpuPaging, cr4: u32) -> FxFormat {
     if cpu_paging.mode == crate::x86_defs::CpuMode::Compat {
         FxFormat::Wide
     } else if cr4 & crate::x86_defs::cr4::OSFXSR != 0 {
@@ -222,7 +222,7 @@ pub fn vme_enabled<H: crate::hardware::Hardware>(hw: &H) -> bool {
 }
 
 /// Save the live FPU state in the format the current mode and CR4 allow.
-pub fn save_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &mut FxState) {
+fn save_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &mut FxState) {
     match fx_format(&ctx.state.paging, cr4(&ctx.hw)) {
         FxFormat::Wide => ctx.hw.fxsave_wide(area),
         FxFormat::Sse => ctx.hw.fxsave(area),
@@ -231,7 +231,7 @@ pub fn save_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H
 }
 
 /// Load FPU state saved by [`save_fx`] under the same mode.
-pub fn restore_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &FxState) {
+fn restore_fx<H: crate::hardware::Hardware>(ctx: &mut crate::core_state::Core<H>, area: &FxState) {
     match fx_format(&ctx.state.paging, cr4(&ctx.hw)) {
         FxFormat::Wide => ctx.hw.fxrstor_wide(area),
         FxFormat::Sse => ctx.hw.fxrstor(area),
