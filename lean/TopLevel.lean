@@ -31,17 +31,122 @@ open X86.IntelCpu X86.PageWalk X86.Ring3Isolation
 namespace TopLevel
 
 -- ============================================================================
+-- 0. Trusted Boot-Entry Hardware Precondition (the ONLY boot assumption)
+--    The bootloader (`boot.asm`) enters `arch-x86-core` in 32-bit Protected
+--    Mode (`CR0.PE = 1`) with Paging OFF (`CR0.PG = 0`).
+-- ============================================================================
+
+def BootEntryPrecondition {E : Type} [EntryModel E] (hw : GenericHw E) : Prop :=
+  (hw.cr0.bv &&& 0x1#32) = 0x1#32 ∧          -- CR0.PE = 1 (Protected Mode ON)
+  (hw.cr0.bv &&& 0x8000_0000#32) = 0#32      -- CR0.PG = 0 (Paging OFF)
+
+/-- **Proved Boot Step 1 (`boot_paging.enable_legacy_hw`)**:
+    From `BootEntryPrecondition` (`PE=1, PG=0`), `enable_legacy_hw` sets `CR3 := root_phys`
+    and turns on `CR0.PG = 1` and `CR0.WP = 1` (while keeping `CR0.PE = 1` and flushing TLB)! -/
+theorem enable_legacy_hw_spec
+    (hw : GenericHw arch_x86_core.paging.Entry32) (root_phys : Std.U32)
+    (hpre : BootEntryPrecondition hw) :
+    ∃ hw',
+      arch_x86_core.boot_paging.enable_legacy_hw
+        (GenericHw.hardwareInst arch_x86_core.paging.Entry32) hw root_phys = ok hw' ∧
+      hw'.cr3 = root_phys ∧
+      (hw'.cr0.bv &&& 0x1#32) = 0x1#32 ∧
+      (hw'.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+      (hw'.cr0.bv &&& 0x0001_0000#32) = 0x0001_0000#32 := by
+  have hpg : (1#u32 <<< 31#i32 : Result Std.U32) = ok 0x8000_0000#u32 := by
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  have hwp : (1#u32 <<< 16#i32 : Result Std.U32) = ok 0x0001_0000#u32 := by
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  unfold arch_x86_core.boot_paging.enable_legacy_hw
+         arch_x86_core.x86_defs.cr0.PG arch_x86_core.x86_defs.cr0.WP
+  simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift, hpg, hwp]
+  refine ⟨_, rfl, rfl, ?_, ?_, ?_⟩
+  · have hpe := hpre.1
+    change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 1#32) = 1#32
+    generalize hw.cr0.bv = c at hpe ⊢; clear * - hpe; bv_decide
+  · change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 0x8000_0000#32) = 0x8000_0000#32
+    generalize hw.cr0.bv = c; clear * -; bv_decide
+  · change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 0x0001_0000#32) = 0x0001_0000#32
+    generalize hw.cr0.bv = c; clear * -; bv_decide
+
+/-- **Proved Boot Step 2 (`boot_paging.enable_pae_hw`)**:
+    From `BootEntryPrecondition` (`PE=1, PG=0`), `enable_pae_hw` enables `CR4.PAE = 1`,
+    loads `CR3 := hw_pdpt_phys`, and turns on `CR0.PG = 1` and `CR0.WP = 1`! -/
+theorem enable_pae_hw_spec
+    (hw : GenericHw arch_x86_core.paging.Entry64) (hw_pdpt_phys : Std.U32)
+    (hpre : BootEntryPrecondition hw) :
+    ∃ hw',
+      arch_x86_core.boot_paging.enable_pae_hw
+        (GenericHw.hardwareInst arch_x86_core.paging.Entry64) hw hw_pdpt_phys = ok hw' ∧
+      hw'.cr3 = hw_pdpt_phys ∧
+      (hw'.cr4.bv &&& 0x20#32) = 0x20#32 ∧
+      (hw'.cr0.bv &&& 0x1#32) = 0x1#32 ∧
+      (hw'.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+      (hw'.cr0.bv &&& 0x0001_0000#32) = 0x0001_0000#32 := by
+  have hcr4_val : ∃ c4 : Std.U32,
+      arch_x86_core.cpu.cr4 (GenericHw.hardwareInst arch_x86_core.paging.Entry64) hw = ok c4 := by
+    unfold arch_x86_core.cpu.cr4 arch_x86_core.cpu.CpuCapabilities.cr4
+    simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift]
+    cases hb : ((hw.machine.caps.features &&& 1#u32) != 0#u32)
+    · exact ⟨0#u32, by simp [hb]⟩
+    · exact ⟨hw.cr4, by simp [hb]⟩
+  rcases hcr4_val with ⟨c4, hc4⟩
+  unfold arch_x86_core.boot_paging.enable_pae_hw
+         arch_x86_core.x86_defs.cr4.PAE
+         arch_x86_core.x86_defs.cr0.PG arch_x86_core.x86_defs.cr0.WP
+  have hpae : (1#u32 <<< 5#i32 : Result Std.U32) = ok 0x20#u32 := by
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  have hpg : (1#u32 <<< 31#i32 : Result Std.U32) = ok 0x8000_0000#u32 := by
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  have hwp : (1#u32 <<< 16#i32 : Result Std.U32) = ok 0x0001_0000#u32 := by
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  rw [hc4, Std.bind_ok]
+  simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift, hpae, hpg, hwp]
+  refine ⟨_, rfl, rfl, ?_, ?_, ?_, ?_⟩
+  · change ((c4.bv ||| 0x20#32) &&& 0x20#32) = 0x20#32
+    generalize c4.bv = v; clear * -; bv_decide
+  · have hpe := hpre.1
+    change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 1#32) = 1#32
+    generalize hw.cr0.bv = c at hpe ⊢; clear * - hpe; bv_decide
+  · change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 0x8000_0000#32) = 0x8000_0000#32
+    generalize hw.cr0.bv = c; clear * -; bv_decide
+  · change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 0x0001_0000#32) = 0x0001_0000#32
+    generalize hw.cr0.bv = c; clear * -; bv_decide
+
+-- ============================================================================
 -- 1. Explicit Remaining Obligations (`axiom todo_*`)
 --    Every item here shows up by name in `#print axioms arch_x86_refines_arch_abi`.
 --    Delete each axiom as its proof is completed!
 -- ============================================================================
 
-/-- TODO 1: Boot paging (`boot_paging.*`) + `segments.setup_descriptor_tables`
-    establishes `GenericInv` and `GdtSafe` from initial machine state. -/
+/-- TODO 1: Real boot sequence starting from `BootEntryPrecondition` (`CR0.PE=1, CR0.PG=0`):
+    `enable_legacy_hw`/`enable_pae_hw` → `finish_setup_legacy`/`finish_setup_pae` →
+    `segments.setup_descriptor_tables` establishes `GenericInv ∧ GdtSafe ∧ CR0.PG=1 ∧ CR0.WP=1`! -/
 axiom todo_boot_establishes_inv :
-  ∀ (E : Type) [EntryModel E],
-    ∃ (ctx : arch_x86_core.core_state.Core (GenericHw E)),
-      GenericInv ctx.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx.state.gdt.val)
+  (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry32))
+     (root_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
+     BootEntryPrecondition ctx.hw →
+     ∃ hw1 ctx2 ctx3,
+       arch_x86_core.boot_paging.enable_legacy_hw
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx.hw root_phys = ok hw1 ∧
+       arch_x86_core.boot_paging.finish_setup_legacy
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry32) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
+       arch_x86_core.segments.setup_descriptor_tables
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx2 stack = ok ctx3 ∧
+       (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+       GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val)) ∧
+  (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+     (pdpt_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
+     BootEntryPrecondition ctx.hw →
+     ∃ hw1 ctx2 ctx3,
+       arch_x86_core.boot_paging.enable_pae_hw
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx.hw pdpt_phys = ok hw1 ∧
+       arch_x86_core.boot_paging.finish_setup_pae
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry64) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
+       arch_x86_core.segments.setup_descriptor_tables
+         (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx2 stack = ok ctx3 ∧
+       (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+       GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val))
 
 /-- TODO 2: Discharge `paging.prepare_tables` (all-modes intermediate table allocation)
     so `dispatch_kernel_replace_refines` needs no `hprep` hypothesis. -/
@@ -129,11 +234,34 @@ axiom todo_write_user_bytes_slow_and_isr_ring1 :
     `arch-x86-core` refines `ArchAbiSpec` across all 3 x86 paging modes
     (`Entry32` Legacy, `Entry64` PAE, `Entry64` Compat/Long). -/
 structure ArchX86RefinesArchAbi : Prop where
-  /-- 1. Boot establishes the concrete invariant `GenericInv ∧ GdtSafe`. -/
+  /-- 1. Boot sequence from `BootEntryPrecondition` (`CR0.PE=1, CR0.PG=0`):
+      `enable_*_hw` → `finish_setup_*` → `segments.setup_descriptor_tables`
+      establishes `CR0.PG=1 ∧ GenericInv ∧ GdtSafe` (uses `todo_boot_establishes_inv`). -/
   boot_init :
-    ∀ (E : Type) [EntryModel E],
-      ∃ (ctx : arch_x86_core.core_state.Core (GenericHw E)),
-        GenericInv ctx.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx.state.gdt.val)
+    (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry32))
+       (root_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
+       BootEntryPrecondition ctx.hw →
+       ∃ hw1 ctx2 ctx3,
+         arch_x86_core.boot_paging.enable_legacy_hw
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx.hw root_phys = ok hw1 ∧
+         arch_x86_core.boot_paging.finish_setup_legacy
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
+         arch_x86_core.segments.setup_descriptor_tables
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx2 stack = ok ctx3 ∧
+         (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+         GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val)) ∧
+    (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+       (pdpt_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
+       BootEntryPrecondition ctx.hw →
+       ∃ hw1 ctx2 ctx3,
+         arch_x86_core.boot_paging.enable_pae_hw
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx.hw pdpt_phys = ok hw1 ∧
+         arch_x86_core.boot_paging.finish_setup_pae
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
+         arch_x86_core.segments.setup_descriptor_tables
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx2 stack = ok ctx3 ∧
+         (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
+         GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val))
 
   /-- 2. `dispatch.dispatch` ALWAYS enforces Ring-3 `IOPL = 1 < CPL = 3` and `IF = 1`
       on every Ring-3 / VM86 exit (PROVED, 0 `todo_*` axioms). -/
@@ -275,7 +403,7 @@ structure ArchX86RefinesArchAbi : Prop where
 -- ============================================================================
 
 theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
-  boot_init := fun E _ => todo_boot_establishes_inv E
+  boot_init := todo_boot_establishes_inv
   dispatch_ring3_rflags := fun HI EI ctx regs fp w req t64 ctx' regs' req' hrun hr3 =>
     dispatch_always_sanitizes_ring3_rflags HI EI ctx regs fp w req t64 ctx' regs' req' hrun hr3
   gdt_ldt_tls_safe :=

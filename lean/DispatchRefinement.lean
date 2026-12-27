@@ -886,4 +886,37 @@ abbrev dispatch_kernel_replace_legacy :=
 abbrev dispatch_kernel_replace_pae_and_long4 :=
   @dispatch_kernel_replace_refines arch_x86_core.paging.Entry64 _
 
+-- ============================================================================
+-- 5. Discharging Helper Obligations (`sync_pae_hw_pdpt_core`, `prepare_table`)
+-- ============================================================================
+
+/-- **Theorem 11 (`paging.sync_pae_hw_pdpt_core` on Legacy `Entry32`)**:
+    In Legacy 32-bit mode (`is_pae = false`), `sync_pae_hw_pdpt_core` is ALWAYS an
+    unconditional no-op returning `ok (true, ctx)` — zero hypotheses required! -/
+theorem sync_pae_hw_pdpt_core_legacy {H G F : Type}
+    (HI : arch_x86_core.hardware.Hardware H arch_x86_core.paging.Entry32 G F)
+    (ctx : arch_x86_core.core_state.Core H) (phys_bits : Std.U32) :
+    arch_x86_core.paging.sync_pae_hw_pdpt_core
+      EntryModel.inst HI ctx phys_bits = ok (true, ctx) := by
+  unfold arch_x86_core.paging.sync_pae_hw_pdpt_core
+  rw [EntryModel.is_pae_eq (E := arch_x86_core.paging.Entry32), Std.bind_ok]
+  rfl
+
+/-- **Theorem 12 (`paging.prepare_table` Present+Writable Fast Path, Polymorphic in `E`)**:
+    For ANY mode `E` (`Entry32` or `Entry64`), whenever the intermediate table slot
+    is already present and hardware-writable, `prepare_table` returns `ok (true, ctx)`
+    without allocating or modifying any state! -/
+theorem prepare_table_present_writable {E : Type} [EntryModel E] {H G F : Type}
+    (HI : arch_x86_core.hardware.Hardware H E G F)
+    (ctx : arch_x86_core.core_state.Core H)
+    (slot : Std.Usize) (user : Bool) (zero_page : Std.U64) (e : E)
+    (hload : arch_x86_core.live_paging.load_entry HI ctx.hw slot = ok e)
+    (hpres : EntryModel.inst.present e = ok true)
+    (hwr : EntryModel.inst.hw_writable e = ok true) :
+    arch_x86_core.paging.prepare_table EntryModel.inst HI ctx slot user zero_page =
+      ok (true, ctx) := by
+  unfold arch_x86_core.paging.prepare_table
+  rw [hload, Std.bind_ok, hpres, Std.bind_ok]
+  simp only [↓reduceIte, Std.bind_ok, hload, hwr]
+
 end DispatchRefinement
