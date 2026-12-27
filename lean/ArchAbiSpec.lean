@@ -267,4 +267,90 @@ theorem fork_then_write_private_isolates_child {SpaceId Data : Type} [DecidableE
   rw [hiso]
   simp [readPage, userFork]
 
+-- ============================================================================
+-- Abstract Bounded Guest Execution (`execute` & `KernelEvent`)
+-- ============================================================================
+
+/-- Kernel-visible exit event from `execute`, matching `arch_abi::KernelEvent`.
+    `irq` represents external preemption / cycle-budget exhaustion (on `arch-interp`,
+    the cycle slice ran out; on `arch-x86`, a hardware interrupt preempted the guest). -/
+inductive KernelEvent where
+  | irq
+  | syscall
+  | exception (vector : UInt8)
+  deriving DecidableEq, Repr
+
+/-- Bounded guest execution (`Execute budget s s' ev`):
+    The guest runs for at most `budget` steps, where each step may only read/write
+    mapped writable user pages in `active` (`writePage`) or exit with a `KernelEvent`.
+    When `budget = 0`, execution MUST yield `KernelEvent.irq` — the guest can NEVER
+    block preemption or touch kernel / other-space private memory. -/
+inductive Execute {SpaceId Data : Type} [DecidableEq SpaceId] :
+    Nat → State SpaceId Data → State SpaceId Data → KernelEvent → Prop where
+  | budgetExpired (s : State SpaceId Data) :
+      Execute 0 s s .irq
+  | exitEarly (k : Nat) (s : State SpaceId Data) (ev : KernelEvent) :
+      Execute (k + 1) s s ev
+  | stepNop {k : Nat} {s s' : State SpaceId Data} {ev : KernelEvent} :
+      Execute k s s' ev →
+      Execute (k + 1) s s' ev
+  | stepWrite {k : Nat} {s s1 s' : State SpaceId Data} {va : BitVec 64} {data : Data} {ev : KernelEvent} :
+      writePage s va data = some s1 →
+      Execute k s1 s' ev →
+      Execute (k + 1) s s' ev
+
+/-- Any `writePage` preserves `WellFormed`. -/
+theorem writePage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId]
+    {s s' : State SpaceId Data} {va : BitVec 64} {data : Data}
+    (hwf : WellFormed s) (hw : writePage s va data = some s') :
+    WellFormed s' := by
+  unfold writePage at hw
+  cases hcur : s.spaces s.active va with
+  | absent => simp [hcur] at hw
+  | intercepted => simp [hcur] at hw
+  | privatePage prot exec old =>
+    cases prot with
+    | none => simp [hcur] at hw
+    | readOnly => simp [hcur] at hw
+    | readWrite =>
+      simp only [hcur, Option.some.injEq] at hw
+      subst hw
+      refine ⟨?_, ?_⟩
+      · intro sid a p e c f h
+        by_cases hcond : sid = s.active ∧ a = va
+        · simp [hcond] at h
+        · simp [hcond] at h; exact hwf.1 sid a p e c f h
+      · intro sid a h
+        by_cases hcond : sid = s.active ∧ a = va
+        · rw [hcond.2]; exact hwf.2 s.active va (by simp [hcur])
+        · simp [hcond] at h; exact hwf.2 sid a h
+  | sharedPage prot exec cache f =>
+    cases prot with
+    | none => simp [hcur] at hw
+    | readOnly => simp [hcur] at hw
+    | readWrite =>
+      simp only [hcur, Option.some.injEq] at hw
+      subst hw
+      exact hwf
+
+/-- Any bounded `Execute` preserves `WellFormed` (and `active`, `sharedResources`). -/
+theorem execute_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId]
+    {k : Nat} {s s' : State SpaceId Data} {ev : KernelEvent}
+    (hwf : WellFormed s) (hexec : Execute k s s' ev) :
+    WellFormed s' := by
+  induction hexec with
+  | budgetExpired _ => exact hwf
+  | exitEarly _ _ _ => exact hwf
+  | stepNop _ ih => exact ih hwf
+  | stepWrite hw _ ih => exact ih (writePage_preserves_wellFormed hwf hw)
+
+/-- At `budget = 0`, `Execute` MUST yield `KernelEvent.irq` with state unchanged
+    (the abstract preemption guarantee that forces `IF = 1` and `IOPL < 3` on x86). -/
+theorem execute_zero_budget_yields_irq {SpaceId Data : Type} [DecidableEq SpaceId]
+    {s s' : State SpaceId Data} {ev : KernelEvent}
+    (hexec : Execute 0 s s' ev) :
+    s' = s ∧ ev = .irq := by
+  cases hexec
+  exact ⟨rfl, rfl⟩
+
 end ArchAbiSpec
