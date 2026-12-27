@@ -1,6 +1,6 @@
 name = "retroos_arch"
 packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
-defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging"]
+defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging", "DispatchRefinement"]
 
 [[require]]
 name = "aeneas"
@@ -59,3 +59,6 @@ name = "LegacyHardwareModel"
 
 [[lean_lib]]
 name = "GenericPaging"
+
+[[lean_lib]]
+name = "DispatchRefinement"
