@@ -19,9 +19,15 @@ open X86.Ring3Isolation
 
 namespace Witness
 
-/-- A concrete `GenericHw E` with empty user page tables (`ram = 0`), for any `Machine`. -/
+/-- A concrete `GenericHw E` with empty user page tables (and self-recursive root slot:
+    `rootFrame[768]` for Legacy `Entry32`, `rootFrame[3]` for PAE/Long `Entry64`),
+    for any `Machine` (setting `physical_bits := 36`). -/
 def emptyGenericHw (E : Type) [EntryModel E] (m : arch_x86_core.core_state.Machine) : GenericHw E where
-  ram             := fun _ _ => 0#64
+  ram             := fun f i =>
+    if EntryModel.isPae (E := E) then
+      if (f == 0x100#64) && (i == 3) then 0x100003#64 else 0#64
+    else
+      if (f == 0x100#64) && (i == 768) then 0x100003#64 else 0#64
   rootFrame       := 0x100#64
   cr0             := 0x8000_0001#u32
   cr2             := 0#u64
@@ -32,25 +38,51 @@ def emptyGenericHw (E : Type) [EntryModel E] (m : arch_x86_core.core_state.Machi
   zeroFrame       := 0x200#64
   isShared        := fun _ => false
   sharedResources := fun _ => False
-  machine         := m
+  machine         := { m with caps := { m.caps with physical_bits := 36#u32 } }
 
 /-- **Witness 1 (`GenericInv` is satisfiable for ALL `E`: Legacy `Entry32` AND PAE/Long4 `Entry64`)**: -/
 theorem emptyGenericHw_satisfies_inv (E : Type) [EntryModel E] (m : arch_x86_core.core_state.Machine) :
     GenericInv (emptyGenericHw E m) := by
-  have hp0 : ∀ idx, EntryModel.isPresent (userPde (emptyGenericHw E m) idx) = false := by
-    intro idx
+  have hp0 : ∀ idx, idx < 786432 → EntryModel.isPresent (userPde (emptyGenericHw E m) idx) = false := by
+    intro idx hidx
     unfold userPde emptyGenericHw EntryModel.isPresent
-    cases EntryModel.isPae (E := E) <;> simp
+    cases hp : EntryModel.isPae (E := E)
+    · have hk : idx / 1024 ≠ 768 := by omega
+      simp [hk]
+    · have hk : idx / 262144 ≠ 3 := by omega
+      simp [hk, X86.PageWalk.frame64]
   exact {
-    walk_leaf_slot := fun idx _ _ hp _ _ => by rw [hp0 idx] at hp; cases hp
-    ram_hi_zero    := fun _ _ _ => by simp [emptyGenericHw]
-    pt_not_root    := fun idx _ hp => by rw [hp0 idx] at hp; cases hp
-    pt_not_pd      := fun idx _ _ hp _ _ => by rw [hp0 idx] at hp; cases hp
-    pt_not_zero    := fun idx _ hp => by rw [hp0 idx] at hp; cases hp
-    pt_not_shared  := fun idx _ hp => by rw [hp0 idx] at hp; cases hp
-    pt_not_data    := fun idx _ _ _ hp _ => by rw [hp0 idx] at hp; cases hp
-    pt_unique      := fun idx _ _ _ _ hp _ => by rw [hp0 idx] at hp; cases hp
-    refs_lt_max    := fun _ => by simp [emptyGenericHw]
+    walk_leaf_slot   := fun idx _ hidx hp _ _ => by rw [hp0 idx hidx] at hp; cases hp
+    ram_hi_zero      := fun hp f i => by
+      simp only [emptyGenericHw, hp, Bool.false_eq_true, ↓reduceIte]
+      split_ifs <;> decide
+    pt_not_root      := fun idx hidx hp => by rw [hp0 idx hidx] at hp; cases hp
+    pt_not_pd        := fun idx _ hidx hp _ _ => by rw [hp0 idx hidx] at hp; cases hp
+    pt_not_zero      := fun idx hidx hp => by rw [hp0 idx hidx] at hp; cases hp
+    pt_not_shared    := fun idx hidx hp => by rw [hp0 idx hidx] at hp; cases hp
+    pt_not_data      := fun idx _ hidx _ hp _ => by rw [hp0 idx hidx] at hp; cases hp
+    pt_unique        := fun idx _ hidx _ _ hp _ => by rw [hp0 idx hidx] at hp; cases hp
+    refs_lt_max      := fun _ => by simp [emptyGenericHw]
+    root_not_zero    := by simp [emptyGenericHw]
+    root_not_shared  := by simp [emptyGenericHw]
+    root_not_data    := fun idx hidx hp => by rw [hp0 idx hidx] at hp; cases hp
+    legacy_root_self := fun hp => by
+      simp only [emptyGenericHw, hp, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Bool.and_self]
+      exact ⟨by decide, by decide, by decide⟩
+    pae_root_self    := fun hp => by
+      simp only [emptyGenericHw, hp, ↓reduceIte, beq_self_eq_true, Bool.and_self]
+      exact ⟨by decide, by decide, by decide⟩
+    pae_pd_not_root  := fun hp k hk => by
+      have hne3 : k ≠ 3 := by omega
+      simp only [emptyGenericHw, hp, ↓reduceIte, beq_self_eq_true, Bool.true_and, hne3,
+                 beq_iff_eq]
+      decide
+    pae_phys_bits    := fun hp => by
+      refine ⟨by simp [emptyGenericHw], by simp [emptyGenericHw], fun k hk => ?_⟩
+      simp only [emptyGenericHw, hp, ↓reduceIte, beq_self_eq_true, Bool.true_and]
+      by_cases h3 : k = 3
+      · subst h3; decide
+      · simp [h3]
   }
 
 /-- Instantiated for Legacy 2-level (`Entry32`) and PAE / Long4 (`Entry64`): -/

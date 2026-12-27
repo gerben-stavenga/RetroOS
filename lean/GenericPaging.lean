@@ -638,8 +638,9 @@ def decodeLeafPte {E : Type} [EntryModel E] (hw : GenericHw E) (pte : BitVec 64)
   if EntryModel.isPresent pte then
     if (pte &&& 0x200#64) != 0#64 then mkState .readOnly
     else mkState .readWrite
+  else if pte == 0#64 then .privatePage .readWrite true (hw.ram hw.zeroFrame)
   else if (pte &&& 0x400#64) != 0#64 then mkState .none
-  else if pte == 0#64 then .absent
+  else if (pte &&& 0x200#64) != 0#64 then .absent
   else .intercepted
 
 /-- Mode-parametric observable user page state at `va`. -/
@@ -697,6 +698,28 @@ structure GenericInv {E : Type} [EntryModel E] (hw : GenericHw E) : Prop where
     EntryModel.isPresent (userPde hw j) = true →
     ¬ (leafPtFrame hw j = leafPtFrame hw idx ∧ leafPtIdx E j = leafPtIdx E idx)
   refs_lt_max   : ∀ f, hw.refs f < 2 ^ 32
+  /-- Root page table frame is disjoint from `zeroFrame`, shared frames, and user data frames. -/
+  root_not_zero   : hw.rootFrame ≠ hw.zeroFrame
+  root_not_shared : hw.isShared hw.rootFrame = false
+  root_not_data   : ∀ idx, idx < 786432 → EntryModel.isPresent (userPde hw idx) = true →
+    EntryModel.frameOf E (hw.ram (leafPtFrame hw idx) (leafPtIdx E idx)) ≠ hw.rootFrame
+  /-- For `Entry32` (Legacy 2-level), `rootFrame[768]` is self-recursive (P + W + frame = `rootFrame`). -/
+  legacy_root_self : EntryModel.isPae (E := E) = false →
+    present32 (BitVec.setWidth 32 (hw.ram hw.rootFrame 768)) = true ∧
+    (hw.ram hw.rootFrame 768 &&& 0x2#64) ≠ 0#64 ∧
+    BitVec.setWidth 64 (frame32 (BitVec.setWidth 32 (hw.ram hw.rootFrame 768))) = hw.rootFrame
+  /-- For `Entry64` (PAE / Compat), `rootFrame[3]` is self-recursive (P + W + frame = `rootFrame`)
+      and all 4 root entries fit within `machine.caps.physical_bits ∈ [32, 52]`. -/
+  pae_root_self   : EntryModel.isPae (E := E) = true →
+    present64 (hw.ram hw.rootFrame 3) = true ∧
+    (hw.ram hw.rootFrame 3 &&& 0x2#64) ≠ 0#64 ∧
+    frame64 (hw.ram hw.rootFrame 3) = hw.rootFrame
+  pae_pd_not_root : EntryModel.isPae (E := E) = true → ∀ k : Nat, k < 3 →
+    frame64 (hw.ram hw.rootFrame k) ≠ hw.rootFrame
+  pae_phys_bits   : EntryModel.isPae (E := E) = true →
+    32 ≤ hw.machine.caps.physical_bits.val ∧ hw.machine.caps.physical_bits.val ≤ 52 ∧
+    ∀ k : Nat, k < 4 →
+      (hw.ram hw.rootFrame k &&& 0x000F_FFFF_FFFF_F000#64) < (1#64 <<< hw.machine.caps.physical_bits.val)
 
 -- ============================================================================
 -- 5. Generic Recursive `load_entry` & `swap_entry` (Proved ONCE for ALL `E`!)
@@ -1251,6 +1274,14 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
     ∃ ctx_final,
       arch_x86_core.mapping.replace_low_page EntryModel.inst (GenericHw.hardwareInst E) ctx page entry =
         ok (core.result.Result.Ok (), ctx_final) ∧
+      (ctx_final.hw.ram =
+        (fun f i => if f = leafPtFrame ctx1.hw index.val ∧ i = leafPtIdx E index.val
+                    then EntryModel.toRaw newE else ctx1.hw.ram f i) ∧
+       ctx_final.hw.rootFrame = ctx1.hw.rootFrame ∧
+       ctx_final.hw.zeroFrame = ctx1.hw.zeroFrame ∧
+       ctx_final.hw.isShared = ctx1.hw.isShared ∧
+       ctx_final.hw.sharedResources = ctx1.hw.sharedResources ∧
+       ctx_final.hw.machine = ctx1.hw.machine) ∧
       (absGenericHw ctx_final.hw).spaces () (BitVec.ofNat 64 (index.val * 4096)) =
         decodeLeafPte ctx1.hw (EntryModel.toRaw newE) ∧
       ∀ va : BitVec 64, va ≠ BitVec.ofNat 64 (index.val * 4096) →
@@ -1384,7 +1415,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
     · -- A1: outgoing owned (`refs > 1`)
       have hgt : hw_sw.refs oldF > 1 := hout_refs hout
       let hw_fin : GenericHw E := { hw_sw with refs := fun f => if f = oldF then ctx1.hw.refs f - 1 else ctx1.hw.refs f }
-      refine ⟨{ ctx1 with hw := hw_fin }, ?_, habs_update hw_fin rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_fin }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_fin rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1397,7 +1428,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
       simp [hown_out, hout, hpage_out, arch_x86_core.paging.release_page,
             GenericHw.hardwareInst, GenericHw.frameRefsInst, hgt, hw_fin, hw_sw, ptF, ptI, oldF, oldRaw, newRaw]
     · -- A2: outgoing unowned
-      refine ⟨{ ctx1 with hw := hw_sw }, ?_, habs_update hw_sw rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_sw }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_sw rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1423,7 +1454,14 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
         refs_lt_max    := fun f => by
           dsimp only [hw_ret]; split_ifs
           · exact hrefs_room f
-          · exact hinv.refs_lt_max f }
+          · exact hinv.refs_lt_max f
+        root_not_zero   := hinv.root_not_zero
+        root_not_shared := hinv.root_not_shared
+        root_not_data   := hinv.root_not_data
+        legacy_root_self := hinv.legacy_root_self
+        pae_root_self   := hinv.pae_root_self
+        pae_pd_not_root := hinv.pae_pd_not_root
+        pae_phys_bits   := hinv.pae_phys_bits }
     have hsw := swap_leaf_entry_generic hw_ret index newE hinv_ret hidx hpde_p hpde_w
     let hw_sw : GenericHw E :=
       { hw_ret with ram := fun f i => if f = ptF ∧ i = ptI then newRaw else ctx1.hw.ram f i }
@@ -1434,7 +1472,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
         have h0 := hout_refs hout
         dsimp only [hw_sw, hw_ret, oldF, oldRaw, ptF, ptI]; split_ifs <;> omega
       let hw_fin : GenericHw E := { hw_sw with refs := fun f => if f = oldF then hw_sw.refs f - 1 else hw_sw.refs f }
-      refine ⟨{ ctx1 with hw := hw_fin }, ?_, habs_update hw_fin rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_fin }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_fin rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1452,7 +1490,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
       simp [hown_out, hout, hpage_out, arch_x86_core.paging.release_page,
             GenericHw.hardwareInst, GenericHw.frameRefsInst, hgt, hw_fin, hw_sw, hptF_ret, ptF, ptI, oldF, oldRaw, newRaw]; rfl
     · -- B2: incoming owned, outgoing unowned
-      refine ⟨{ ctx1 with hw := hw_sw }, ?_, habs_update hw_sw rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_sw }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_sw rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]

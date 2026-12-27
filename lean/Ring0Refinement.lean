@@ -302,4 +302,222 @@ theorem edit_range_single_refines
                   hsetExec_exec]
           · simp [h])
 
+/-- **Theorem (`arch_ring0.mapping.edit_range` Single-Page Refinement for ANY Concrete Backend `S`)**:
+    Generalizes `edit_range_single_refines` from `Ring0State` to ANY concrete supervisor state `S`
+    (such as `arch_x86_core.core_state.Core (GenericHw E)`), preserving an arbitrary invariant `P : S → Prop`! -/
+theorem edit_range_single_generic
+    {S Data : Type}
+    (P : S → Prop)
+    (abs : S → ArchAbiSpec.State Unit Data)
+    (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
+    (attrExec  : arch_abi.mapping.Attributes → Bool)
+    (ram : BitVec 64 → Data) (zeroFrame : BitVec 64)
+    (s : S) (va : BitVec 64)
+    (start : arch_abi.mapping.UserPage)
+    (zero : arch_abi.mapping.PhysicalFrame)
+    (op : arch_abi.mapping.Edit)
+    (defaultAttr : arch_abi.mapping.Attributes)
+    (setExec : arch_abi.mapping.Attributes → Bool → arch_abi.mapping.Attributes)
+    (curPe : arch_ring0.page_entry.PageEntry)
+    (hP : P s)
+    (hzeroVal : frameVal zero = zeroFrame)
+    (hcurAbs : (abs s).spaces () va =
+      abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData curPe)
+    (hframeEq : ∀ f1 f2,
+      arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
+      ok (decide (frameVal f1 = frameVal f2)))
+    (hprotEq : ∀ p1 p2,
+      arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq p1 p2 =
+      ok (decide (abstractProt p1 = abstractProt p2)))
+    (hdefAttr : arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok defaultAttr)
+    (hwithExec : ∀ a e, arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
+    (hsetExec_exec  : ∀ a e, attrExec (setExec a e) = e)
+    (hsetExec_cache : ∀ a e, attrCache (setExec a e) = attrCache a)
+    (hoff0 : arch_abi.mapping.UserPage.offset start 0#usize = ok (core.result.Result.Ok start))
+    (hnoCowShared : ∀ m, curPe = .CopyOnWrite m →
+      ∀ f, m.backing = .Borrowed f → frameVal f = zeroFrame)
+    (inst : arch_ring0.mapping.EditMappings S)
+    (hread : inst.read_run s start 1#usize = ok (core.result.Result.Ok (curPe, 1#usize), s))
+    (hfill : ∀ pe, ∃ s',
+      inst.fill s start 1#usize pe = ok (core.result.Result.Ok (), s') ∧
+      P s' ∧
+      abs s' = { abs s with
+        spaces := fun sid a =>
+          if sid = () ∧ a = va then
+            abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+          else (abs s).spaces sid a }) :
+    ∃ s',
+      arch_ring0.mapping.edit_range inst s start 1#usize op zero =
+        ok (core.result.Result.Ok (), s') ∧
+      P s' ∧
+      abs s' = ArchAbiSpec.editPage (abs s) va (abstractEdit op) := by
+  have hsub11 : (1#usize - 1#usize : Result Std.Usize) = ok 0#usize := by
+    simp only [HSub.hSub, Sub.sub, UScalar.sub]
+    split_ifs with h
+    · exfalso; scalar_tac
+    · exact congrArg ok (UScalar.eq_of_val_eq (by
+        rcases System.Platform.numBits_eq with hnb | hnb <;> simp [UScalar.val, hnb]))
+  have hsub10 : (1#usize - 0#usize : Result Std.Usize) = ok 1#usize := by
+    simp only [HSub.hSub, Sub.sub, UScalar.sub]
+    split_ifs with h
+    · exfalso; scalar_tac
+    · exact congrArg ok (UScalar.eq_of_val_eq (by
+        rcases System.Platform.numBits_eq with hnb | hnb <;> simp [UScalar.val, hnb]))
+  have hadd01 : (0#usize + 1#usize : Result Std.Usize) = ok 1#usize := by
+    simp only [HAdd.hAdd, Add.add, UScalar.add, UScalar.tryMk, UScalar.tryMkOpt,
+               UScalar.check_bounds]
+    split_ifs with h
+    · exact congrArg ok (UScalar.eq_of_val_eq (by simp))
+    · exfalso; apply h
+      have hnb := System.Platform.numBits_eq
+      rcases hnb with hnb | hnb <;> simp [UScalarTy.numBits, hnb]
+  have hne10 : (1#usize : Std.Usize) ≠ 0#usize := by
+    intro h; have := congrArg UScalar.val h; scalar_tac
+  have hlt01 : (0#usize : Std.Usize) < 1#usize := by
+    change (0#usize).val < (1#usize).val; scalar_tac
+  have hassert : arch_ring0.mapping.assert_user_range start 1#usize = ok () := by
+    unfold arch_ring0.mapping.assert_user_range
+    simp [hne10, hsub11, hoff0, core.result.Result.is_ok, massert]
+  have hloop_done : ∀ s1,
+      arch_ring0.mapping.edit_loop_loop inst s1 start 1#usize op zero 1#usize =
+      ok (core.result.Result.Ok (), s1) := by
+    intro s1; rw [arch_ring0.mapping.edit_loop_loop]; simp
+  have hact : (abs s).active = () := rfl
+  have habs_eq : ∀ pe,
+      abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe =
+        ArchAbiSpec.applyEdit (abs s).zeroData (abstractEdit op) ((abs s).spaces () va) →
+      { abs s with spaces := fun sid a =>
+          if sid = () ∧ a = va then
+            abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+          else (abs s).spaces sid a } =
+      ArchAbiSpec.editPage (abs s) va (abstractEdit op) := by
+    intro pe hpe
+    unfold ArchAbiSpec.editPage; dsimp only
+    congr 1; funext sid a; cases sid
+    by_cases h : a = va
+    · subst h; simp [hact, hpe]
+    · simp [hact, h]
+  have hnoop : ∀ (hfix : ArchAbiSpec.applyEdit (abs s).zeroData (abstractEdit op) ((abs s).spaces () va) =
+      (abs s).spaces () va),
+      abs s = ArchAbiSpec.editPage (abs s) va (abstractEdit op) := by
+    intro hfix
+    unfold ArchAbiSpec.editPage
+    generalize abs s = st at hfix ⊢
+    rcases st with ⟨act, sp, sr, sh, zd⟩
+    cases act
+    congr 1; funext sid a; cases sid
+    by_cases h : a = va
+    · subst h; simp [hfix]
+    · simp [h]
+  let fillNext (pe : arch_ring0.page_entry.PageEntry) : S := Classical.choose (hfill pe)
+  have hfill_eq : ∀ pe, inst.fill s start 1#usize pe = ok (core.result.Result.Ok (), fillNext pe) :=
+    fun pe => (Classical.choose_spec (hfill pe)).1
+  have hfill_P : ∀ pe, P (fillNext pe) :=
+    fun pe => (Classical.choose_spec (hfill pe)).2.1
+  have hfill_abs : ∀ pe, abs (fillNext pe) = { abs s with
+      spaces := fun sid a =>
+        if sid = () ∧ a = va then
+          abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+        else (abs s).spaces sid a } :=
+    fun pe => (Classical.choose_spec (hfill pe)).2.2
+  cases op with
+  | ReserveZero p e =>
+    cases p <;> (
+      unfold arch_ring0.mapping.edit_range
+      simp only [hassert, hne10, ↓reduceIte, hdefAttr, hwithExec, hfill_eq, Std.bind_ok]
+      refine ⟨_, rfl, hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+      simp [abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit, hzeroVal, hsetExec_exec])
+  | Intercept =>
+    unfold arch_ring0.mapping.edit_range
+    simp only [hassert, hne10, ↓reduceIte, hfill_eq, Std.bind_ok]
+    refine ⟨_, rfl, hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+    simp [abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit]
+  | Unmap =>
+    unfold arch_ring0.mapping.edit_range
+    simp only [hassert, hne10, ↓reduceIte, hfill_eq, Std.bind_ok]
+    refine ⟨_, rfl, hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+    simp [abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit]
+  | Discard =>
+    cases hcur : curPe with
+    | Absent | Intercepted =>
+      refine ⟨s, ?_, hP, hnoop (by simp [hcurAbs, hcur, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit])⟩
+      unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+      rw [arch_ring0.mapping.edit_loop_loop]
+      simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur, arch_ring0.mapping.mapped, hloop_done]
+    | NoAccess m | ReadOnly m | Writable m | CopyOnWrite m =>
+      unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+      rw [arch_ring0.mapping.edit_loop_loop]
+      simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur,
+            arch_ring0.mapping.mapped, hfill_eq, hloop_done]
+      refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+      rw [hcurAbs, hcur]
+      cases hm : m.backing with
+      | Owned f => simp [hm, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit, hzeroVal]
+      | Borrowed f =>
+        by_cases hfz : frameVal f = zeroFrame <;>
+          simp [hm, hfz, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit, hzeroVal]
+  | Protect p e =>
+    cases hcur : curPe with
+    | Absent | Intercepted =>
+      refine ⟨s, ?_, hP, hnoop (by simp [hcurAbs, hcur, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit])⟩
+      unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+      rw [arch_ring0.mapping.edit_loop_loop]
+      simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur, arch_ring0.mapping.mapped, hloop_done]
+    | NoAccess m | ReadOnly m | Writable m =>
+      cases hb : m.backing with
+      | Owned f =>
+        cases p <;> by_cases hfz : frameVal f = zeroFrame <;> (
+          unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+          rw [arch_ring0.mapping.edit_loop_loop]
+          simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur,
+                arch_ring0.mapping.mapped, hwithExec, hb, hfz,
+                arch_ring0.page_entry.Backing.frame, hframeEq, hzeroVal,
+                core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, hprotEq,
+                abstractProt, hfill_eq, hloop_done]
+          refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+          rw [hcurAbs, hcur]
+          simp [hb, hfz, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit,
+                hsetExec_exec])
+      | Borrowed f =>
+        cases p <;> by_cases hfz : frameVal f = zeroFrame <;> (
+          unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+          rw [arch_ring0.mapping.edit_loop_loop]
+          simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur,
+                arch_ring0.mapping.mapped, hwithExec, hb, hfz,
+                arch_ring0.page_entry.Backing.frame, hframeEq, hzeroVal,
+                core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, hprotEq,
+                abstractProt, hfill_eq, hloop_done]
+          refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+          rw [hcurAbs, hcur]
+          simp [hb, hfz, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit,
+                hsetExec_exec, hsetExec_cache])
+    | CopyOnWrite m =>
+      cases hb : m.backing with
+      | Owned f =>
+        cases p <;> (
+          unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+          rw [arch_ring0.mapping.edit_loop_loop]
+          simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur,
+                arch_ring0.mapping.mapped, hwithExec, hb,
+                core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, hprotEq,
+                abstractProt, hfill_eq, hloop_done]
+          refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+          rw [hcurAbs, hcur]
+          simp [hb, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit,
+                hsetExec_exec])
+      | Borrowed f =>
+        have hfz : frameVal f = zeroFrame := hnoCowShared m hcur f hb
+        cases p <;> (
+          unfold arch_ring0.mapping.edit_range arch_ring0.mapping.edit_loop
+          rw [arch_ring0.mapping.edit_loop_loop]
+          simp [hassert, hne10, hlt01, hoff0, hsub10, hadd01, hread, hcur,
+                arch_ring0.mapping.mapped, hwithExec, hb, hfz, hframeEq, hzeroVal,
+                core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, hprotEq,
+                abstractProt, hfill_eq, hloop_done]
+          refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
+          rw [hcurAbs, hcur]
+          simp [hb, hfz, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit,
+                hsetExec_exec])
+
 end Ring0Refinement
