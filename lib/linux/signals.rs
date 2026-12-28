@@ -13,7 +13,7 @@ use crate::{
     EFAULT, EINVAL, ENOMEM, EPERM, IPC_STATUS_OFF, SYS_LINUX_EVENT_SYNC,
 };
 #[cfg(target_arch = "x86_64")]
-use crate::{IPC_VA, SYS_LINUX_EVENT_POLL, SYS_LINUX_EVENT_STOP, SYS_LINUX_EXIT};
+use crate::{ipc_va, SYS_LINUX_EVENT_POLL, SYS_LINUX_EVENT_STOP, SYS_LINUX_EXIT};
 
 const UNBLOCKABLE: u64 = (1 << 8) | (1 << 18); // SIGKILL (9), SIGSTOP (19)
 const DEFAULT_IGNORED: u64 = (1 << 16) | (1 << 17) | (1 << 22) | (1 << 27); // CHLD, CONT, URG, WINCH
@@ -978,7 +978,7 @@ pub extern "C" fn linux_sigtrap_dispatch() -> ! {
         let tctx = &mut *linux_trap_ctx_ptr();
         crate::linux_uaccess_copy(
             (tctx as *mut TrapContext) as *mut u8,
-            IPC_VA as *const u8,
+            ipc_va() as *const u8,
             core::mem::size_of::<TrapContext>(),
         );
 

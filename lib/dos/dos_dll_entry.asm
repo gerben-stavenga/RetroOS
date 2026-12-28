@@ -44,6 +44,7 @@ extern _dos_enter_rom_vm86
 extern _PF_STACK
 extern _IRQ_STACK
 extern _MAIN_STACK
+extern _arch_ipc_page
 extern _arch_regs_page
 extern _arch_regs_resume32
 extern _DOS_VCPU
@@ -259,13 +260,13 @@ L_dpmi_vec_fallback_pop_body:
     movzx eax, sp
 .v32:
     mov edx, dword [ss:eax + 40]
-    mov dword [gs:0xBFFF8FD0], edx
+    mov dword [gs:_arch_ipc_page + 0xFD0], edx
     mov edx, dword [ss:eax + 44]
-    mov dword [gs:0xBFFF8FD4], edx
+    mov dword [gs:_arch_ipc_page + 0xFD4], edx
     mov edx, dword [ss:eax + 48]
-    mov dword [gs:0xBFFF8FD8], edx
+    mov dword [gs:_arch_ipc_page + 0xFD8], edx
     mov edx, dword [ss:eax + 52]
-    mov dword [gs:0xBFFF8FDC], edx
+    mov dword [gs:_arch_ipc_page + 0xFDC], edx
     o16 pop gs
     o16 pop fs
     o16 pop es
@@ -284,7 +285,7 @@ L_dpmi_chain_fallback_pop_body:
     movzx eax, sp
 .c32:
     mov edx, dword [ss:eax + 40]
-    mov dword [gs:0xBFFF8FD0], edx
+    mov dword [gs:_arch_ipc_page + 0xFD0], edx
     o16 pop gs
     o16 pop fs
     o16 pop es
@@ -308,6 +309,7 @@ times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
     dd _PM_VECTORS_DATA
     dd _dos_trap_entry
     dd _arch_regs_page
+    dd _arch_ipc_page
 
 ; 0x0FD0: Ring-0 -> Ring-3 IRQ delivery / continuation entry (CS = USER_CS).
 times (0x0FD0 - ($ - _dpmi_vec_table)) db 0x90
@@ -461,13 +463,13 @@ _dpmi_vec_common:
     cmp eax, 0x1A
     je .to_rust
     mov edx, dword [ss:ebp + 20]
-    mov dword [gs:0xBFFF8FD0], edx
+    mov dword [gs:_arch_ipc_page + 0xFD0], edx
     mov edx, dword [ss:ebp + 24]
-    mov dword [gs:0xBFFF8FD4], edx
+    mov dword [gs:_arch_ipc_page + 0xFD4], edx
     mov edx, dword [ss:ebp + 28]
-    mov dword [gs:0xBFFF8FD8], edx
+    mov dword [gs:_arch_ipc_page + 0xFD8], edx
     mov edx, dword [ss:ebp + 32]
-    mov dword [gs:0xBFFF8FDC], edx
+    mov dword [gs:_arch_ipc_page + 0xFDC], edx
     pop eax
     mov gs, ax
     pop ebp

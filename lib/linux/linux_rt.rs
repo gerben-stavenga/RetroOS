@@ -2,12 +2,19 @@
 //!
 //! Runs in Ring-3 on a dedicated runtime stack inside the vDSO mapping,
 //! marshals user buffers directly without kernel `GuestBytes`, and calls
-//! `os_syscall` (`int3`) via `IPC_VA` for kernel primitives.
+//! `os_syscall` (`int3`) via `ipc_va()` for kernel primitives.
 #![no_std]
 
 mod signals;
 
-const IPC_VA: usize = 0xBFFF_8000;
+unsafe extern "C" {
+    static mut linux_ipc_page: [u8; 4096];
+}
+
+#[inline(always)]
+pub(crate) fn ipc_va() -> usize {
+    (&raw mut linux_ipc_page) as usize
+}
 const USER_LIMIT: usize = 0xC000_0000;
 #[cfg(target_arch = "x86_64")]
 const HIGH_START: usize = 1 << 39;
@@ -269,22 +276,22 @@ unsafe fn read_u64(src: usize) -> u64 {
 
 #[inline]
 fn ipc_read_u64(off: usize) -> u64 {
-    unsafe { core::ptr::read_unaligned((IPC_VA + off) as *const u64) }
+    unsafe { core::ptr::read_unaligned((ipc_va() + off) as *const u64) }
 }
 
 #[inline]
 fn ipc_read_u32(off: usize) -> u32 {
-    unsafe { core::ptr::read_unaligned((IPC_VA + off) as *const u32) }
+    unsafe { core::ptr::read_unaligned((ipc_va() + off) as *const u32) }
 }
 
 #[inline]
 fn ipc_write_u32(off: usize, val: u32) {
-    unsafe { core::ptr::write_unaligned((IPC_VA + off) as *mut u32, val); }
+    unsafe { core::ptr::write_unaligned((ipc_va() + off) as *mut u32, val); }
 }
 
 #[inline]
 fn ipc_write_u64(off: usize, val: u64) {
-    unsafe { core::ptr::write_unaligned((IPC_VA + off) as *mut u64, val); }
+    unsafe { core::ptr::write_unaligned((ipc_va() + off) as *mut u64, val); }
 }
 
 fn sys_uname(buf: usize, arch: &[u8]) -> i64 {
@@ -408,7 +415,7 @@ fn sys_statfs(path_or_fd: usize, arg1: usize, arg2: usize, wide: bool, is_fd: bo
     let rc = if is_fd {
         unsafe { linux_os_syscall(SYS_LINUX_STATFS, 1, path_or_fd as u32, 0, 0, 0) }
     } else {
-        let len = cstr_from_user(IPC_VA as *mut u8, path_or_fd, 512);
+        let len = cstr_from_user(ipc_va() as *mut u8, path_or_fd, 512);
         if len < 0 {
             return -EFAULT;
         }
@@ -666,7 +673,7 @@ fn sys_getrandom(buf: usize, len: usize, flags: u64) -> i64 {
             return if done > 0 { done as i64 } else { rc as i64 };
         }
         let got = (rc as usize).min(chunk);
-        let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+        let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, got) };
         if !copy_to_user(buf + done, src) {
             return if done > 0 { done as i64 } else { -EFAULT };
         }
@@ -813,7 +820,7 @@ fn sys_pread64(fd: u32, buf: usize, len: usize, offset: u64) -> i64 {
         }
         let got = (rc as usize).min(chunk);
         if got > 0 {
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, got) };
             if !copy_to_user(buf + done, src) {
                 return if done > 0 { done as i64 } else { -EFAULT };
             }
@@ -843,7 +850,7 @@ fn sys_pwrite64(fd: u32, buf: usize, len: usize, offset: u64) -> i64 {
         let Some(pos) = offset.checked_add(done as u64).filter(|&p| p <= u32::MAX as u64) else {
             return if done > 0 { done as i64 } else { -EINVAL };
         };
-        let dst = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, chunk) };
+        let dst = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, chunk) };
         if !copy_from_user(dst, buf + done) {
             return if done > 0 { done as i64 } else { -EFAULT };
         }
@@ -883,7 +890,7 @@ fn sys_writev(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
     }
     let mut total = 0usize;
     let mut buffered = 0usize;
-    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, IPC_CHUNK) };
     for i in 0..iovcnt {
         let Some(iov) = read_iovec(iov_ptr, i) else {
             return if total > 0 { total as i64 } else { -EFAULT };
@@ -976,7 +983,7 @@ fn sys_readv(fd: u32, iov_ptr: usize, iovcnt: usize) -> i64 {
     if got == 0 {
         return 0;
     }
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, got) };
     let mut off = 0usize;
     for i in 0..iovcnt {
         let Some(iov) = read_iovec(iov_ptr, i) else {
@@ -1034,7 +1041,7 @@ fn sys_read(fd: u32, buf: usize, len: usize) -> i64 {
         let more = (rc & READ_MORE_FLAG) != 0;
         let got = ((rc & !READ_MORE_FLAG) as usize).min(chunk);
         if got > 0 {
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, got) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, got) };
             if !copy_to_user(buf + done, src) {
                 return if done > 0 { done as i64 } else { -EFAULT };
             }
@@ -1058,7 +1065,7 @@ fn sys_write(fd: u32, buf: usize, len: usize) -> i64 {
     }
     let mut done = 0usize;
     let mut reserved_off: Option<u32> = None;
-    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, IPC_CHUNK) };
     while done < total {
         let chunk = (total - done).min(IPC_CHUNK);
         if !copy_from_user(&mut ipc[..chunk], buf + done) {
@@ -1234,7 +1241,7 @@ fn sendmsg_one(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
         0
     };
 
-    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+    let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, IPC_CHUNK) };
     let flush = |ipc: &mut [u8], addr: &[u8; 128], addr_len: usize, len: usize| -> i32 {
         loop {
             ipc[0..4].copy_from_slice(&(addr_len as u32).to_le_bytes());
@@ -1364,7 +1371,7 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
     let src_addr_len = ipc_read_u32(128) as usize;
     let orig_len = ipc_read_u32(132) as i64;
     let out_flags = ipc_read_u32(136);
-    let payload = unsafe { core::slice::from_raw_parts((IPC_VA + RECVMSG_HDR) as *const u8, copied) };
+    let payload = unsafe { core::slice::from_raw_parts((ipc_va() + RECVMSG_HDR) as *const u8, copied) };
     let mut off = 0usize;
     for i in 0..hdr.iovlen {
         let Some(iov) = read_iovec(hdr.iov, i) else {
@@ -1382,7 +1389,7 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
     }
     if hdr.name != 0 {
         let copy_addr = (hdr.namelen as usize).min(src_addr_len).min(128);
-        let addr_slice = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, copy_addr) };
+        let addr_slice = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, copy_addr) };
         if copy_addr > 0 && !copy_to_user(hdr.name, addr_slice) {
             return -EFAULT;
         }
@@ -1413,7 +1420,7 @@ fn sys_recvmsg(fd: u32, hdr_ptr: usize, flags: u32) -> i64 {
 
 #[inline]
 fn copy_path_to_ipc(ipc_off: usize, user_path: usize) -> Result<usize, i64> {
-    let n = cstr_from_user((IPC_VA + ipc_off) as *mut u8, user_path, PATH_KEY_MAX);
+    let n = cstr_from_user((ipc_va() + ipc_off) as *mut u8, user_path, PATH_KEY_MAX);
     if n < 0 {
         return Err(-EFAULT);
     }
@@ -1450,7 +1457,7 @@ fn sys_getcwd(buf: usize, size: usize) -> i64 {
     if size < len {
         return -ERANGE;
     }
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, len) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, len) };
     if !copy_to_user(buf, src) {
         return -EFAULT;
     }
@@ -1566,7 +1573,7 @@ fn sys_readlinkat(dirfd: u32, path_ptr: usize, buf: usize, bufsz: usize) -> i64 
         return rc as i64;
     }
     let n = (rc as usize).min(cap);
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, n) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, n) };
     if !copy_to_user(buf, src) {
         return -EFAULT;
     }
@@ -1592,7 +1599,7 @@ const VFS_DEV: u64 = (VFS_DEV_MINOR as u64 & 0xff)
 
 #[inline]
 fn zero_ipc(len: usize) {
-    let p = IPC_VA as *mut u8;
+    let p = ipc_va() as *mut u8;
     let mut i = 0;
     while i < len {
         unsafe { core::ptr::write_volatile(p.add(i), 0) };
@@ -1602,7 +1609,7 @@ fn zero_ipc(len: usize) {
 
 #[inline]
 fn ipc_write_u16(off: usize, val: u16) {
-    unsafe { core::ptr::write_unaligned((IPC_VA + off) as *mut u16, val) }
+    unsafe { core::ptr::write_unaligned((ipc_va() + off) as *mut u16, val) }
 }
 
 /// Format raw stat fields from IPC[0..36] into user buffer `buf`.
@@ -1678,7 +1685,7 @@ fn write_stat_from_ipc(buf: usize, fmt: u32) -> i64 {
             256
         }
     };
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, len) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, len) };
     if copy_to_user(buf, src) { 0 } else { -EFAULT }
 }
 
@@ -1713,7 +1720,7 @@ fn sys_getdents64(fd: u32, dirp: usize, count: usize) -> i64 {
         return rc as i64;
     }
     let n = (rc as usize).min(cap);
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, n) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, n) };
     if !copy_to_user(dirp, src) {
         return -EFAULT;
     }
@@ -1812,21 +1819,21 @@ fn sys_ioctl(fd: u32, cmd: u32, arg: usize) -> i64 {
         if rc < 0 {
             return rc as i64;
         }
-        let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 4) };
+        let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 4) };
         return if copy_to_user(arg, src) { 0 } else { -EFAULT };
     }
     if cmd == FIONBIO {
         if arg == 0 || !valid_range(arg, 4) {
             return -EFAULT;
         }
-        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, 4) };
+        let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, 4) };
         if !copy_from_user(ipc, arg) {
             return -EFAULT;
         }
         return (unsafe { linux_os_syscall(SYS_LINUX_IOCTL, fd, cmd, 1, 0, 0) }) as i64;
     }
     if matches!(cmd, TCSETS | 0x5403 | 0x5404) && arg != 0 {
-        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, 36) };
+        let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, 36) };
         if !copy_from_user(ipc, arg) {
             return -EFAULT;
         }
@@ -1837,19 +1844,19 @@ fn sys_ioctl(fd: u32, cmd: u32, arg: usize) -> i64 {
     }
     match cmd {
         TCGETS => {
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 36) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 36) };
             if !copy_to_user(arg, src) {
                 return -EFAULT;
             }
         }
         TIOCGWINSZ if arg != 0 => {
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 8) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 8) };
             if !copy_to_user(arg, src) {
                 return -EFAULT;
             }
         }
         TIOCGPGRP if arg != 0 => {
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 4) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 4) };
             if !copy_to_user(arg, src) {
                 return -EFAULT;
             }
@@ -1960,7 +1967,7 @@ fn write_sockaddr_from_ipc(addr_ptr: usize, addrlen_ptr: usize) {
     let cap = u32::from_le_bytes(cap_bytes) as usize;
     let n = cap.min(actual).min(128);
     if n > 0 {
-        let src = unsafe { core::slice::from_raw_parts((IPC_VA + 4) as *const u8, n) };
+        let src = unsafe { core::slice::from_raw_parts((ipc_va() + 4) as *const u8, n) };
         let _ = copy_to_user(addr_ptr, src);
     }
     let _ = copy_to_user(addrlen_ptr, &(actual as u32).to_le_bytes());
@@ -1992,7 +1999,7 @@ fn sys_socketpair(domain: u32, ty: u32, proto: u32, out_ptr: usize) -> i64 {
 fn sys_bind(fd: u32, addr_ptr: usize, addr_len: usize) -> i64 {
     let n = addr_len.min(128);
     if addr_ptr != 0 && n > 0 {
-        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, n) };
+        let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, n) };
         if !copy_from_user(ipc, addr_ptr) {
             return -EFAULT;
         }
@@ -2009,7 +2016,7 @@ fn sys_connect(fd: u32, addr_ptr: usize, addr_len: usize) -> i64 {
     let mut deadline_ms: Option<u64> = None;
     loop {
         if n > 0 {
-            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, n) };
+            let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, n) };
             let mut i = 0;
             while i < n {
                 ipc[i] = addr[i];
@@ -2081,7 +2088,7 @@ fn sys_setsockopt(fd: u32, level: u32, optname: u32, opt_ptr: usize, opt_len: us
     ipc_write_u32(0, optname);
     ipc_write_u32(4, n as u32);
     if opt_ptr != 0 && n > 0 {
-        let ipc = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 8) as *mut u8, n) };
+        let ipc = unsafe { core::slice::from_raw_parts_mut((ipc_va() + 8) as *mut u8, n) };
         if !copy_from_user(ipc, opt_ptr) {
             return -EFAULT;
         }
@@ -2106,7 +2113,7 @@ fn sys_getsockopt(fd: u32, level: u32, name: u32, value_ptr: usize, length_ptr: 
     }
     let count = (rc as usize).min(128);
     if count > 0 {
-        let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, count) };
+        let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, count) };
         if !copy_to_user(value_ptr, src) {
             return -EFAULT;
         }
@@ -2128,7 +2135,7 @@ fn sys_sendto(fd: u32, buf_ptr: usize, len: usize, flags: u32, addr_ptr: usize, 
     loop {
         ipc_write_u32(0, an as u32);
         if an > 0 {
-            let dst = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 4) as *mut u8, an) };
+            let dst = unsafe { core::slice::from_raw_parts_mut((ipc_va() + 4) as *mut u8, an) };
             let mut i = 0;
             while i < an {
                 dst[i] = addr[i];
@@ -2136,7 +2143,7 @@ fn sys_sendto(fd: u32, buf_ptr: usize, len: usize, flags: u32, addr_ptr: usize, 
             }
         }
         if take > 0 {
-            let dst = unsafe { core::slice::from_raw_parts_mut((IPC_VA + 132) as *mut u8, take) };
+            let dst = unsafe { core::slice::from_raw_parts_mut((ipc_va() + 132) as *mut u8, take) };
             if !copy_from_user(dst, buf_ptr) {
                 return -EFAULT;
             }
@@ -2177,7 +2184,7 @@ fn sys_recvfrom(
         }
         let n = (rc as usize).min(cap);
         if n > 0 {
-            let src = unsafe { core::slice::from_raw_parts((IPC_VA + 132) as *const u8, n) };
+            let src = unsafe { core::slice::from_raw_parts((ipc_va() + 132) as *const u8, n) };
             if !copy_to_user(buf_ptr, src) {
                 return -EFAULT;
             }
@@ -2209,7 +2216,7 @@ fn sys_prctl(option: u32, arg1: u64) -> i64 {
                 return -EFAULT;
             }
             zero_ipc(16);
-            let n = cstr_from_user(IPC_VA as *mut u8, arg1 as usize, 15);
+            let n = cstr_from_user(ipc_va() as *mut u8, arg1 as usize, 15);
             if n < 0 {
                 return -EFAULT;
             }
@@ -2223,7 +2230,7 @@ fn sys_prctl(option: u32, arg1: u64) -> i64 {
             if rc < 0 {
                 return rc as i64;
             }
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 16) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 16) };
             if !copy_to_user(arg1 as usize, src) {
                 return -EFAULT;
             }
@@ -2238,7 +2245,7 @@ fn sys_set_thread_area(u_info: usize) -> i64 {
     if u_info == 0 {
         return -EFAULT;
     }
-    let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, 16) };
+    let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, 16) };
     if !copy_from_user(ipc, u_info) {
         return -EFAULT;
     }
@@ -2287,7 +2294,7 @@ fn sys_sched_getaffinity(size: usize, mask_ptr: usize) -> i64 {
     if rc < 0 {
         return rc as i64;
     }
-    let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 8) };
+    let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 8) };
     if !copy_to_user(mask_ptr, src) {
         return -EFAULT;
     }
@@ -2310,7 +2317,7 @@ fn sys_poll(fds_ptr: usize, nfds: usize, timeout_ms: i32) -> i64 {
         while done < nfds {
             let batch = (nfds - done).min(512);
             let bytes = batch * 8;
-            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, bytes) };
+            let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, bytes) };
             if !copy_from_user(ipc, fds_ptr + done * 8) {
                 return -EFAULT;
             }
@@ -2318,7 +2325,7 @@ fn sys_poll(fds_ptr: usize, nfds: usize, timeout_ms: i32) -> i64 {
             if r < 0 {
                 return r as i64;
             }
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, bytes) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, bytes) };
             if !copy_to_user(fds_ptr + done * 8, src) {
                 return -EFAULT;
             }
@@ -2359,7 +2366,7 @@ fn sys_epoll_wait(epfd: u32, events_ptr: usize, maxevents: usize, timeout_ms: i3
         }
         if n > 0 {
             let bytes = (n as usize) * 12;
-            let src = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, bytes) };
+            let src = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, bytes) };
             if !copy_to_user(events_ptr, src) {
                 return -EFAULT;
             }
@@ -2490,7 +2497,7 @@ fn sys_pselect6(
     };
     loop {
         if size != 0 {
-            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, 384) };
+            let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, 384) };
             let mut i = 0;
             while i < size {
                 if present & 1 != 0 { ipc[i] = in_r[i]; }
@@ -2508,7 +2515,7 @@ fn sys_pselect6(
         }
         if rc > 0 {
             if size != 0 {
-                let ipc = unsafe { core::slice::from_raw_parts(IPC_VA as *const u8, 384) };
+                let ipc = unsafe { core::slice::from_raw_parts(ipc_va() as *const u8, 384) };
                 for idx in 0..3 {
                     if ptrs[idx] != 0 && !copy_to_user(ptrs[idx], &ipc[idx * 128..idx * 128 + size]) {
                         finish(has_mask);
@@ -2773,7 +2780,7 @@ fn sys_mremap(old_addr: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u
         let src = old_addr as usize;
         let dst = base as usize;
         let mut off = 0usize;
-        let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, IPC_CHUNK) };
+        let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, IPC_CHUNK) };
         while off < len {
             let chunk = (len - off).min(IPC_CHUNK);
             if !copy_from_user(&mut ipc[..chunk], src + off) {
@@ -2858,7 +2865,7 @@ fn stage_c_argv(op: u32, mut ptr: usize, budget: &mut usize) -> Result<(), i64> 
             if max_step == 0 {
                 return Err(-E2BIG);
             }
-            let ipc = unsafe { core::slice::from_raw_parts_mut(IPC_VA as *mut u8, max_step) };
+            let ipc = unsafe { core::slice::from_raw_parts_mut(ipc_va() as *mut u8, max_step) };
             let n = cstr_from_user(ipc.as_mut_ptr(), arg_ptr, max_step);
             if n < 0 {
                 return Err(-EFAULT);
@@ -3245,9 +3252,9 @@ pub extern "C" fn linux_dispatch32(frame: *mut SyscallFrame32) -> i32 {
     if let Some(v) = res {
         return v as i32;
     }
-    // Forward remaining 32-bit Linux syscalls to kernel via IPC_VA + int3.
+    // Forward remaining 32-bit Linux syscalls to kernel via ipc_va() + int3.
     unsafe {
-        let p = IPC_VA as *mut u32;
+        let p = ipc_va() as *mut u32;
         core::ptr::write_unaligned(p.add(0), f.nr);
         core::ptr::write_unaligned(p.add(1), f.a0);
         core::ptr::write_unaligned(p.add(2), f.a1);

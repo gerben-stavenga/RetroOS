@@ -3,7 +3,7 @@ extern NTSTATUS WINAPI RetroThread(ULONG,const ULONG *,ULONG *);
 extern void WINAPI RetroWineThreadStart(PRTL_THREAD_START_ROUTINE,void *);
 extern void __cdecl RetroIpcLock(void);
 extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+#define RETRO_IPC_PTR RetroIpcPage
 
 NTSTATUS WINAPI RetroNtCreateThreadEx(HANDLE *handle,ACCESS_MASK access,OBJECT_ATTRIBUTES *attr,
     HANDLE process,PRTL_THREAD_START_ROUTINE entry,void *arg,ULONG flags,SIZE_T zero_bits,

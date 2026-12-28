@@ -298,7 +298,7 @@ pub enum Personality<A: crate::Core> {
 impl<A: crate::Core> Personality<A> {
     pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
         match self {
-            Self::Dos(d) => Some(d.trap_page.regs_mut()),
+            Self::Dos(d) => Some(d.comm.trap_regs_mut()),
             Self::Linux(l) => l.trap_regs_mut(),
             Self::Windows(w) => w.trap_regs_mut(),
         }
@@ -682,7 +682,6 @@ impl<A: crate::Core> Thread<A> {
     pub fn resume(&mut self, machine: &mut A) -> Regs {
         crate::kernel::exec_ctx::verify_kernel_cpu_hash(&self.kernel, "resume");
         let _empty = machine.activate(core::mem::take(&mut self.kernel.vcpu.space));
-        crate::kernel::memory::ensure_ipc(machine);
         self.personality.on_resume(machine);
         self.kernel.vcpu.regs
     }

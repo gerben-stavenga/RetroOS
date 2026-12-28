@@ -86,28 +86,6 @@ pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
     machine.user_fork(child, &mut tables);
     drop_budget(&mut tables);
     collect(machine);
-    ensure_ipc(machine);
-}
-
-/// Kernel ↔ libOS 4 KiB syscall payload page (outside `arch-abi`'s fixed range).
-pub const IPC_VA: u64 = 0xBFFF_8000;
-
-pub fn ensure_ipc<A: Core>(machine: &mut A) {
-    let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
-    if machine.user_page_mut(page, &mut [const { None }; 4]).is_ok() {
-        return;
-    }
-    let private = |machine: &mut A| {
-        let mut budget = [const { None }; 4];
-        fill_budget(&mut budget);
-        let ok = machine.user_page_mut(page, &mut budget).is_ok();
-        drop_budget(&mut budget);
-        ok
-    };
-    if !private(machine) {
-        reset(machine, (IPC_VA as usize) / arch_abi::PAGE_SIZE, 1);
-        assert!(private(machine), "IPC page cannot be made private");
-    }
 }
 
 /// Copy `out.len()` bytes from `address` in the current address space.
@@ -148,13 +126,10 @@ pub fn write<A: Core>(machine: &mut A, address: u64, data: &[u8]) -> Result<(), 
     res
 }
 
-/// Direct kernel access to the active address space's 4 KiB IPC page (`IPC_VA`),
-/// which must already be privatized via `ensure_ipc`.
+/// Direct kernel access to the active thread's kernel-aliased 4 KiB IPC page
+/// (page 0 of its `CommPages`).
 pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {
-    let page = UserPage::new(IPC_VA).expect("IPC_VA is a user page");
-    machine
-        .user_page_mut(page, &mut [const { None }; 4])
-        .expect("memory::ipc called before ensure_ipc")
+    super::platform::active_ipc(machine)
 }
 
 /// Install a batch, chunking at 2 MiB leaf page-table boundaries.

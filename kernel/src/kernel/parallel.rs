@@ -119,13 +119,14 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
         let (entry, base, limit, pages) = loan.tls;
         if entry >= 0 { machine.set_tls_entry(entry, base, limit, pages); }
         let old = machine.activate(core::mem::take(&mut loan.space));
-        loan.linux.ensure_trap_page_mapped(&mut machine);
+        loan.linux.ensure_comm_mapped(&mut machine);
         let old_traps = machine.swap_user_trap_config(loan.linux.trap_config());
-        super::memory::ensure_ipc(&mut machine);
+        super::platform::set_active_ipc(loan.linux.ipc_ptr());
         let active = ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
         PEAK.fetch_max(active, Ordering::Relaxed);
         loan.event = run_linux(&mut machine, loan, slot);
         ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        super::platform::set_active_ipc(core::ptr::null_mut());
         let _ = machine.swap_user_trap_config(old_traps);
         loan.space = machine.activate(old);
         drop(guard);

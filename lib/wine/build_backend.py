@@ -34,20 +34,20 @@ def main():
             n = size // 4
             text += f"global {name}, _{name}@{size}\n{name}:\n_{name}@{size}:\n"
             for i in range(n):
-                text += f"    mov eax, [esp+{4 + i * 4}]\n    mov [0xBFFF8FE0 + {i * 4}], eax\n"
+                text += f"    mov eax, [esp+{4 + i * 4}]\n    mov [_RetroIpcPage + 0xFE0 + {i * 4}], eax\n"
             if name == "RetroWait":
                 text += (
                     "    push esi\n"
                     "    push edi\n"
-                    "    mov ecx, [0xBFFF8FE0]\n"
-                    "    mov esi, [0xBFFF8FE4]\n"
+                    "    mov ecx, [_RetroIpcPage + 0xFE0]\n"
+                    "    mov esi, [_RetroIpcPage + 0xFE4]\n"
                     "    test ecx, ecx\n"
                     "    jz .wait_no_copy\n"
                     "    cmp ecx, 64\n"
                     "    ja .wait_no_copy\n"
                     "    test esi, esi\n"
                     "    jz .wait_no_copy\n"
-                    "    mov edi, 0xBFFF8E40\n"
+                    "    mov edi, _RetroIpcPage + 0xE40\n"
                     "    cld\n"
                     "    rep movsd\n"
                     ".wait_no_copy:\n"
@@ -58,10 +58,10 @@ def main():
                 text += (
                     "    push esi\n"
                     "    push edi\n"
-                    "    mov esi, [0xBFFF8FE0]\n"
+                    "    mov esi, [_RetroIpcPage + 0xFE0]\n"
                     "    test esi, esi\n"
                     "    jz .restore_no_copy\n"
-                    "    mov edi, 0xBFFF8F40\n"
+                    "    mov edi, _RetroIpcPage + 0xF40\n"
                     "    mov ecx, 16\n"
                     "    cld\n"
                     "    rep movsd\n"
@@ -81,13 +81,13 @@ _RetroDispatchFaultStub:
     and esp, -16
 .have_sp:
     sub esp, 64
-    mov esi, 0xBFFF8F80
+    mov esi, _RetroIpcPage + 0xF80
     mov edi, esp
     mov ecx, 16
     cld
     rep movsd
     mov edx, esp
-    mov eax, [0xBFFF8FC0]
+    mov eax, [_RetroIpcPage + 0xFC0]
     push eax
     push edx
     call _RetroDispatchFault@8
@@ -123,7 +123,7 @@ _RetroCallbackRestore:
     mov eax,1
     jmp ecx
 """
-        messages = "section .rdata\n"
+        messages = "section .bss align=4096\nglobal _RetroIpcPage\n_RetroIpcPage:\n    resb 4096\nsection .rdata\n"
         for index, (name, size) in enumerate(contract.items()):
             if name not in IMPLEMENTED:
                 text += f"global {name}\n{name}:\npush missing_{index}\ncall RetroUnsupported\nud2\n"
@@ -132,7 +132,7 @@ _RetroCallbackRestore:
     else:
         with tempfile.TemporaryDirectory(prefix="retroos-backend-link-") as directory:
             script = Path(directory) / "backend.lnk"
-            script.write_text("format windows nt dll\noption quiet\noption modname=RETROOS\nexport RetroDispatchFault='_RetroDispatchFaultStub'\n" +
+            script.write_text("format windows nt dll\noption quiet\noption modname=RETROOS\nexport RetroDispatchFault='_RetroDispatchFaultStub'\nexport RetroIpcPage='_RetroIpcPage'\n" +
                 f"name {args.output}\nfile {args.obj}\nfile {args.server}\nlibrary {args.library}\n" +
                 "import '_RetroWineDispatchException@8' NTDLL.RetroWineDispatchException\n"
                 "import '_RetroWineThreadStart@8' NTDLL.RetroWineThreadStart\n"

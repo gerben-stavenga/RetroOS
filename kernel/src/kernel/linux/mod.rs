@@ -160,9 +160,10 @@ pub struct LinuxState {
     pub vdso_size: usize,
     /// The 32-bit vDSO's ring-3 trap handler; `None` for 64-bit processes.
     trap32: Option<(u32, u32)>,
-    /// Kernel-aliased page backing `linux-vdso32.so`'s `_arch_regs_page`.
-    trap_page: Option<crate::kernel::platform::TrapRegsPage>,
-    trap_page_needs_map: bool,
+    /// Kernel-aliased 2-page communication buffer backing the vDSO IPC page
+    /// (page 0) and 32-bit trap regs stack page (page 1).
+    comm: Option<crate::kernel::platform::CommPages>,
+    comm_needs_map: bool,
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
     shared_mappings: shared_mapping::State,
@@ -212,8 +213,8 @@ impl LinuxState {
             vdso_base: 0,
             vdso_size: 0,
             trap32: None,
-            trap_page: None,
-            trap_page_needs_map: false,
+            comm: None,
+            comm_needs_map: false,
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
             shared_mappings: shared_mapping::State::default(),
@@ -309,15 +310,27 @@ impl LinuxState {
     }
 
     pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
-        self.trap_page.as_mut().map(|p| p.regs_mut())
+        if self.trap32.is_some() {
+            self.comm.as_mut().map(|c| c.trap_regs_mut())
+        } else {
+            None
+        }
     }
 
-    pub fn ensure_trap_page_mapped<A: crate::Core>(&mut self, machine: &mut A) {
-        if self.trap_page_needs_map {
-            if let (Some((_, stack_page)), Some(tp)) = (self.trap32, &self.trap_page) {
-                tp.map(machine, (stack_page as usize) >> 12);
+    pub fn ipc_ptr(&self) -> *mut [u8; arch_abi::PAGE_SIZE] {
+        self.comm.as_ref().map_or(core::ptr::null_mut(), |c| c.ipc_ptr())
+    }
+
+    pub fn ensure_comm_mapped<A: crate::Core>(&mut self, machine: &mut A) {
+        if self.comm_needs_map {
+            if let Some(comm) = &self.comm {
+                if self.trap32.is_some() {
+                    comm.map_both(machine, vdso::ipc_page32(self.vdso_base) >> 12);
+                } else if self.vdso_base != 0 {
+                    comm.map_ipc(machine, vdso::ipc_page64(self.vdso_base) >> 12);
+                }
             }
-            self.trap_page_needs_map = false;
+            self.comm_needs_map = false;
         }
     }
 
@@ -327,7 +340,8 @@ impl LinuxState {
         // Linux uses no LDT descriptors; load an empty one so the previous
         // thread's never stays visible.
         machine.load_ldt(&[0]);
-        self.ensure_trap_page_mapped(machine);
+        self.ensure_comm_mapped(machine);
+        crate::kernel::platform::set_active_ipc(self.ipc_ptr());
         let _ = machine.swap_user_trap_config(self.trap_config());
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
@@ -2657,12 +2671,16 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         l.vdso_base = vdso_base;
         l.vdso_size = vdso_size;
         l.trap32 = (!want_64 && vdso_base != 0).then(|| vdso::trap_handler32(vdso_base));
-        l.trap_page = l.trap32.map(|(_, stack_page)| {
-            let tp = crate::kernel::platform::TrapRegsPage::allocate();
-            tp.map(machine, (stack_page as usize) >> 12);
-            tp
+        l.comm = (vdso_base != 0).then(|| {
+            let c = crate::kernel::platform::CommPages::allocate();
+            if !want_64 {
+                c.map_both(machine, vdso::ipc_page32(vdso_base) >> 12);
+            } else {
+                c.map_ipc(machine, vdso::ipc_page64(vdso_base) >> 12);
+            }
+            c
         });
-        l.trap_page_needs_map = false;
+        l.comm_needs_map = false;
         l.on_resume(machine);
         l.high_mappings = high_memory::State::new();
         let canonical = vfs::canonical_path(path);
@@ -2791,15 +2809,15 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.vdso_size = pl.vdso_size;
         cl.trap32 = pl.trap32;
         if shared_until_exec {
-            cl.trap_page = pl.trap_page.take();
-            cl.trap_page_needs_map = pl.trap_page_needs_map;
-            pl.trap_page_needs_map = false;
-        } else if pl.trap32.is_some() {
-            cl.trap_page = Some(crate::kernel::platform::TrapRegsPage::allocate());
-            cl.trap_page_needs_map = true;
+            cl.comm = pl.comm.take();
+            cl.comm_needs_map = pl.comm_needs_map;
+            pl.comm_needs_map = false;
+        } else if pl.vdso_base != 0 {
+            cl.comm = Some(crate::kernel::platform::CommPages::allocate());
+            cl.comm_needs_map = true;
         } else {
-            cl.trap_page = None;
-            cl.trap_page_needs_map = false;
+            cl.comm = None;
+            cl.comm_needs_map = false;
         }
         cl.high_mappings = pl.high_mappings.clone();
         cl.occupied_ranges = pl.occupied_ranges.clone();
@@ -2853,9 +2871,9 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
         pl.vdso_base = cl.vdso_base;
         pl.vdso_size = cl.vdso_size;
         pl.trap32 = cl.trap32;
-        pl.trap_page = cl.trap_page.take();
-        pl.trap_page_needs_map = cl.trap_page_needs_map;
-        cl.trap_page_needs_map = false;
+        pl.comm = cl.comm.take();
+        pl.comm_needs_map = cl.comm_needs_map;
+        cl.comm_needs_map = false;
         pl.high_mappings = cl.high_mappings.clone();
         pl.occupied_ranges = cl.occupied_ranges.clone();
         let mappings = cl.shared_mappings.fork();
@@ -3466,7 +3484,6 @@ pub(crate) fn handle_wait<A: crate::Core>(
     let (child_tid, exit_code) = thread::waitpid(threads, machine, tid, pid);
 
     if child_tid >= 0 {
-        crate::kernel::memory::ensure_ipc(machine);
         crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&exit_code.to_le_bytes());
         vcpu.rax = child_tid as i64 as u64;
         return None;

@@ -21,6 +21,9 @@ linux32_clock_data:
 ; (`UserTrapConfig::handler32` stack page). 32-bit Linux processes are
 ; single-threaded, so one page per process suffices.
 section .bss align=4096
+global linux_ipc_page:data hidden
+linux_ipc_page:
+    resb 4096
 global linux32_regs_page
 linux32_regs_page:
     resb 4096
@@ -28,7 +31,6 @@ linux32_regs_page:
 section .text
 extern linux_dispatch32
 
-%define IPC_VA          0xBFFF8000
 %define SYS_LINUX_TRAP  62
 %define INT80_GP_ERR    (0x80 * 8 + 2)
 %define CLEAR_ENTRY_FLAGS ((1 << 8) | (1 << 14) | (1 << 16)) ; TF | NT | RF
@@ -115,7 +117,7 @@ linux32_trap_entry:
 .forward:
     ; The kernel finishes it: copy the dump to the IPC page and call in.
     mov esi, esp
-    mov edi, IPC_VA
+    lea edi, [edx + (linux_ipc_page - .pc)]
     mov ecx, REGS_SIZE / 4
     rep movsd
     mov eax, SYS_LINUX_TRAP

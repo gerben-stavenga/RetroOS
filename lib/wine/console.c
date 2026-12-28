@@ -5,7 +5,7 @@ extern ULONG WINAPI RetroFileKind(ULONG);
 extern NTSTATUS WINAPI RetroNtDelayExecution(BOOLEAN,const LARGE_INTEGER *);
 extern void __cdecl RetroIpcLock(void);
 extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+#define RETRO_IPC_PTR RetroIpcPage
 
 static NTSTATUS call_retro_console(ULONG op, const ULONG p[8], const void *in_buf, ULONG in_bytes,
     void *out_buf, ULONG out_bytes, ULONG count, ULONG *out_count)

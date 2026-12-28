@@ -161,6 +161,10 @@ pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
     }
 }
 
+pub(crate) fn dos_dll_ipc_page() -> u32 {
+    dosabi::dos_dll_header().ipc_page
+}
+
 /// Kernel-set configuration of a DOS process's `DosRuntimePage`. The page is
 /// ordinary memory of the process at `DOS_RUNTIME_VA` (fork copies it); the
 /// kernel reaches it only while the process is current. Settings made while
@@ -290,7 +294,7 @@ pub struct DosState<A: crate::Core> {
     /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
     pub low_mem: crate::kernel::platform::SharedPages,
     /// Kernel-aliased page backing `DOS.DLL`'s `_arch_regs_page` (`trap_stack_page`).
-    pub trap_page: crate::kernel::platform::TrapRegsPage,
+    pub comm: crate::kernel::platform::CommPages,
     /// Optional 3-page RO custom codepage font mapped at `0xFC000..0xFF000`.
     pub custom_font: Option<crate::kernel::platform::SharedPages>,
     /// Staged DOS boot image (`DOS_BOOT_IMAGE_BASE`) kept alive while mapped.
@@ -376,12 +380,12 @@ impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let runtime = DosRuntime::allocate(machine);
         DosRuntime::set_fallback_now(machine, machine.now());
-        let (low_mem, custom_font, trap_page) = dos::setup_instance_mem(machine);
+        let (low_mem, custom_font, comm) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             runtime,
             low_mem,
-            trap_page,
+            comm,
             custom_font,
             boot_image: None,
             boot_meta: None,
@@ -423,8 +427,8 @@ impl<A: crate::Core> DosState<A> {
         }
         low_mem.map(machine, 0, low_pages, true);
         low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
-        let trap_page = crate::kernel::platform::TrapRegsPage::allocate();
-        trap_page.map(machine, (dos::dos_dll_header().trap_stack_page as usize) >> 12);
+        let comm = crate::kernel::platform::CommPages::allocate();
+        comm.map_both(machine, (dos::dos_dll_header().ipc_page as usize) >> 12);
         let mut ldt = fresh_ldt();
         ldt.copy_from_slice(&self.ldt[..]);
         let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
@@ -443,7 +447,7 @@ impl<A: crate::Core> DosState<A> {
         let mut child = Box::init(init!(Self {
             runtime,
             low_mem,
-            trap_page,
+            comm,
             custom_font: self.custom_font.clone(),
             boot_image: None,
             boot_meta: None,
@@ -503,6 +507,7 @@ impl<A: crate::Core> DosState<A> {
     /// Keeps the LDT layout private to the dos
     /// module — external code never touches `self.ldt`.
     pub fn on_resume(&mut self, machine: &mut A) {
+        crate::kernel::platform::set_active_ipc(self.comm.ipc_ptr());
         self.pc.audio.lock().sb.sb_resume(machine, &mut self.pc.dma);
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
@@ -511,7 +516,6 @@ impl<A: crate::Core> DosState<A> {
         self.runtime.set_last_child_status(self.last_child_exit_status);
         self.runtime.publish(machine);
         if self.reap_child.is_some() {
-            crate::kernel::memory::ensure_ipc(machine);
             crate::kernel::memory::ipc(machine)[0..4].copy_from_slice(&self.wait_exit_code.to_le_bytes());
         }
     }

@@ -559,7 +559,7 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
 ) -> (
     crate::kernel::platform::SharedPages,
     Option<crate::kernel::platform::SharedPages>,
-    crate::kernel::platform::TrapRegsPage,
+    crate::kernel::platform::CommPages,
 ) {
     let dll = shared_dos_dll();
     for seg in &dll.rw {
@@ -571,8 +571,9 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
     low_mem.map(machine, 0, LOW_MEM_PAGES, true);
     low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
-    let trap_page = crate::kernel::platform::TrapRegsPage::allocate();
-    trap_page.map(machine, (dll.header.trap_stack_page as usize) >> 12);
+    let comm = crate::kernel::platform::CommPages::allocate();
+    debug_assert_eq!(dll.header.trap_stack_page, dll.header.ipc_page + 4096);
+    comm.map_both(machine, (dll.header.ipc_page as usize) >> 12);
 
     let hdr = &dll.header;
     let d = |off: usize| hdr.data + off as u32;
@@ -616,7 +617,7 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
 
     let mut custom_font = None;
     crate::kernel::dos::bios::install(machine, &low_mem, &mut custom_font);
-    (low_mem, custom_font, trap_page)
+    (low_mem, custom_font, comm)
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into

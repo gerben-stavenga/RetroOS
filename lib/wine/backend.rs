@@ -35,9 +35,16 @@ pub extern "system" fn RetroNtYieldExecution() -> u32 {
     0
 }
 
-// Per-process lock guarding the shared 4 KiB `IPC_VA` page (`0xBFFF_8000`)
+// Per-process lock guarding the shared 4 KiB `ipc_va()` page (`ipc_va()`)
 // across synchronous `RETROOS.DLL` -> kernel `INT 83h` calls.
-const IPC_VA: usize = 0xBFFF_8000;
+unsafe extern "C" {
+    static mut RetroIpcPage: [u8; 4096];
+}
+
+#[inline(always)]
+fn ipc_va() -> usize {
+    (&raw mut RetroIpcPage) as usize
+}
 static IPC_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
@@ -182,7 +189,7 @@ pub unsafe extern "system" fn RetroGraphics(
         let status = unsafe { RetroGraphicsIpc(0, core::ptr::null(), core::ptr::null_mut()) };
         if status == 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(IPC_VA as *const u32, out, 3);
+                core::ptr::copy_nonoverlapping(ipc_va() as *const u32, out, 3);
             }
         }
         RetroIpcUnlock();
@@ -194,7 +201,7 @@ pub unsafe extern "system" fn RetroGraphics(
     if op == 2 || op == 3 {
         RetroIpcLock();
         unsafe {
-            core::ptr::copy_nonoverlapping(params, IPC_VA as *mut u32, 13);
+            core::ptr::copy_nonoverlapping(params, ipc_va() as *mut u32, 13);
         }
         let status = unsafe { RetroGraphicsIpc(op, core::ptr::null(), core::ptr::null_mut()) };
         RetroIpcUnlock();
@@ -212,18 +219,18 @@ pub unsafe extern "system" fn RetroGraphics(
     let bits = p[5] as *const u8;
     RetroIpcLock();
     unsafe {
-        core::ptr::copy_nonoverlapping(p.as_ptr(), IPC_VA as *mut u32, 13);
+        core::ptr::copy_nonoverlapping(p.as_ptr(), ipc_va() as *mut u32, 13);
     }
     let status = unsafe { RetroGraphicsIpc(1, core::ptr::null(), core::ptr::null_mut()) };
     if status != 0 {
         RetroIpcUnlock();
         return status;
     }
-    let hwnd = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) };
-    let left = unsafe { core::ptr::read_unaligned((IPC_VA + 4) as *const u32) as usize };
-    let top = unsafe { core::ptr::read_unaligned((IPC_VA + 8) as *const u32) as usize };
-    let right = unsafe { core::ptr::read_unaligned((IPC_VA + 12) as *const u32) as usize };
-    let bottom = unsafe { core::ptr::read_unaligned((IPC_VA + 16) as *const u32) as usize };
+    let hwnd = unsafe { core::ptr::read_unaligned(ipc_va() as *const u32) };
+    let left = unsafe { core::ptr::read_unaligned((ipc_va() + 4) as *const u32) as usize };
+    let top = unsafe { core::ptr::read_unaligned((ipc_va() + 8) as *const u32) as usize };
+    let right = unsafe { core::ptr::read_unaligned((ipc_va() + 12) as *const u32) as usize };
+    let bottom = unsafe { core::ptr::read_unaligned((ipc_va() + 16) as *const u32) as usize };
     const MAX_PIXELS: usize = 3584 / 4; // 896 pixels per chunk
     let span = right.saturating_sub(left);
     if span > 0 && bottom > top {
@@ -235,14 +242,14 @@ pub unsafe extern "system" fn RetroGraphics(
             while y < bottom {
                 let rc = (bottom - y).min(rows_per_call);
                 unsafe {
-                    core::ptr::write_unaligned(IPC_VA as *mut u32, hwnd);
-                    core::ptr::write_unaligned((IPC_VA + 4) as *mut u32, y as u32);
-                    core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, x as u32);
-                    core::ptr::write_unaligned((IPC_VA + 12) as *mut u32, chunk_w as u32);
-                    core::ptr::write_unaligned((IPC_VA + 16) as *mut u32, rc as u32);
+                    core::ptr::write_unaligned(ipc_va() as *mut u32, hwnd);
+                    core::ptr::write_unaligned((ipc_va() + 4) as *mut u32, y as u32);
+                    core::ptr::write_unaligned((ipc_va() + 8) as *mut u32, x as u32);
+                    core::ptr::write_unaligned((ipc_va() + 12) as *mut u32, chunk_w as u32);
+                    core::ptr::write_unaligned((ipc_va() + 16) as *mut u32, rc as u32);
                     for r in 0..rc {
                         let src = bits.add(((y + r) * stride + x) * 4);
-                        let dst = (IPC_VA + 64 + r * chunk_w * 4) as *mut u8;
+                        let dst = (ipc_va() + 64 + r * chunk_w * 4) as *mut u8;
                         core::ptr::copy_nonoverlapping(src, dst, chunk_w * 4);
                     }
                 }
@@ -275,11 +282,11 @@ pub unsafe extern "system" fn RetroWriteFile(
         let chunk = (total - done).min(3648);
         RetroIpcLock();
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.add(done), IPC_VA as *mut u8, chunk);
+            core::ptr::copy_nonoverlapping(bytes.add(done), ipc_va() as *mut u8, chunk);
         }
         let ok = unsafe { RetroWriteFileIpc(handle, core::ptr::null(), chunk as u32, 1 as *mut u32, 0) };
         let n = if ok != 0 {
-            unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) as usize }
+            unsafe { core::ptr::read_unaligned(ipc_va() as *const u32) as usize }
         } else {
             0
         };
@@ -460,8 +467,8 @@ pub unsafe extern "system" fn RetroNtQueryInformationProcess(
         let status=unsafe {RetroChild(2,process,core::ptr::null(),core::ptr::null_mut())};
         if status==0 {
             unsafe {
-                info[0]=core::ptr::read_unaligned(IPC_VA as *const u32);
-                info[1]=core::ptr::read_unaligned((IPC_VA+4) as *const u32);
+                info[0]=core::ptr::read_unaligned(ipc_va() as *const u32);
+                info[1]=core::ptr::read_unaligned((ipc_va()+4) as *const u32);
             }
         }
         RetroIpcUnlock();
@@ -534,13 +541,13 @@ unsafe fn map_nls(name: &[u8], address: *mut u32, size: *mut u32) -> u32 {
     }
     RetroIpcLock();
     for (i, value) in prefix.iter().chain(name).chain(b".nls").enumerate() {
-        unsafe { core::ptr::write_unaligned((IPC_VA + i) as *mut u8, *value); }
+        unsafe { core::ptr::write_unaligned((ipc_va() + i) as *mut u8, *value); }
     }
     let status = unsafe { RetroMapFile(len as u32, core::ptr::null_mut(), core::ptr::null_mut()) };
     if status == 0 {
         unsafe {
-            *address = core::ptr::read_unaligned(IPC_VA as *const u32);
-            *size = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            *address = core::ptr::read_unaligned(ipc_va() as *const u32);
+            *size = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
         }
     }
     RetroIpcUnlock();
@@ -676,13 +683,13 @@ unsafe fn call_retro_registry(
     unsafe {
         if !info.is_empty() {
             let n = info.len().min(8);
-            core::ptr::copy_nonoverlapping(info.as_ptr() as *const u8, IPC_VA as *mut u8, n * 4);
+            core::ptr::copy_nonoverlapping(info.as_ptr() as *const u8, ipc_va() as *mut u8, n * 4);
         }
         if name_len != 0 && name_or_idx != 0 {
-            core::ptr::copy_nonoverlapping(name_or_idx as *const u8, (IPC_VA + NAME_OFF) as *mut u8, name_len as usize);
+            core::ptr::copy_nonoverlapping(name_or_idx as *const u8, (ipc_va() + NAME_OFF) as *mut u8, name_len as usize);
         }
         if copy_data_in && eff_size != 0 && data_or_flags != 0 {
-            core::ptr::copy_nonoverlapping(data_or_flags as *const u8, (IPC_VA + DATA_OFF) as *mut u8, eff_size as usize);
+            core::ptr::copy_nonoverlapping(data_or_flags as *const u8, (ipc_va() + DATA_OFF) as *mut u8, eff_size as usize);
         }
     }
     let arg2 = if name_len == 0 { name_or_idx } else { 0 };
@@ -691,10 +698,10 @@ unsafe fn call_retro_registry(
     unsafe {
         if !info.is_empty() {
             let n = info.len().min(8);
-            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, n * 4);
+            core::ptr::copy_nonoverlapping(ipc_va() as *const u8, info.as_mut_ptr() as *mut u8, n * 4);
         }
         if copy_data_out && (status == 0 || status == 0x80000005) && eff_size != 0 && data_or_flags != 0 {
-            core::ptr::copy_nonoverlapping((IPC_VA + DATA_OFF) as *const u8, data_or_flags as *mut u8, eff_size as usize);
+            core::ptr::copy_nonoverlapping((ipc_va() + DATA_OFF) as *const u8, data_or_flags as *mut u8, eff_size as usize);
         }
     }
     RetroIpcUnlock();
@@ -971,7 +978,7 @@ fn call_retro_clock(clock: &mut [u64; 3]) -> u32 {
     let status = unsafe { RetroClock(core::ptr::null_mut()) };
     if status == 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, clock.as_mut_ptr() as *mut u8, 20);
+            core::ptr::copy_nonoverlapping(ipc_va() as *const u8, clock.as_mut_ptr() as *mut u8, 20);
         }
     }
     RetroIpcUnlock();
@@ -982,7 +989,7 @@ fn call_retro_system_info(memory: &mut [u32; 4]) -> u32 {
     let status = unsafe { RetroSystemInfo(core::ptr::null_mut()) };
     if status == 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, memory.as_mut_ptr() as *mut u8, 16);
+            core::ptr::copy_nonoverlapping(ipc_va() as *const u8, memory.as_mut_ptr() as *mut u8, 16);
         }
     }
     RetroIpcUnlock();
@@ -1229,9 +1236,9 @@ pub unsafe extern "system" fn RetroNtSetInformationThread(
         RetroIpcLock();
         let status = unsafe { RetroClearTls(index) };
         if status == 0 {
-            let count = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) as usize }.min(900);
+            let count = unsafe { core::ptr::read_unaligned(ipc_va() as *const u32) as usize }.min(900);
             for i in 0..count {
-                let base = unsafe { core::ptr::read_unaligned((IPC_VA + 4 + i * 4) as *const u32) };
+                let base = unsafe { core::ptr::read_unaligned((ipc_va() + 4 + i * 4) as *const u32) };
                 if index < 64 {
                     unsafe {
                         core::ptr::write_unaligned((base + 0xe10 + index * 4) as *mut u32, 0);
@@ -1356,7 +1363,7 @@ pub unsafe extern "system" fn RetroNtCreateEvent(
         )
     };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -1369,7 +1376,7 @@ pub unsafe extern "system" fn RetroNtSetEvent(handle: u32, previous: *mut u32) -
     let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
     let status = unsafe { RetroEvent(1, handle, 0, out_flag) };
     if status == 0 && !previous.is_null() {
-        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *previous = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -1382,7 +1389,7 @@ pub unsafe extern "system" fn RetroNtResetEvent(handle: u32, previous: *mut u32)
     let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
     let status = unsafe { RetroEvent(2, handle, 0, out_flag) };
     if status == 0 && !previous.is_null() {
-        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *previous = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -1419,7 +1426,7 @@ pub unsafe extern "system" fn RetroNtQueryEvent(
     RetroIpcLock();
     let status = unsafe { RetroEvent(4, handle, 0, 1 as *mut u32) };
     let flags = if status == 0 {
-        unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) }
+        unsafe { core::ptr::read_unaligned(ipc_va() as *const u32) }
     } else {
         0
     };
@@ -1486,7 +1493,7 @@ unsafe fn open_native(
     RetroIpcLock();
     if path_len != 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, IPC_VA as *mut u8, path_len as usize);
+            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, ipc_va() as *mut u8, path_len as usize);
         }
     }
     let status = unsafe {
@@ -1502,8 +1509,8 @@ unsafe fn open_native(
     };
     if status == 0 {
         unsafe {
-            info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
-            info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            info[0] = core::ptr::read_unaligned(ipc_va() as *const u32);
+            info[1] = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
         }
     }
     RetroIpcUnlock();
@@ -1627,7 +1634,7 @@ unsafe fn native_file_io(
         RetroIpcLock();
         if write && chunk != 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(buffer.add(count as usize), IPC_VA as *mut u8, chunk as usize);
+                core::ptr::copy_nonoverlapping(buffer.add(count as usize), ipc_va() as *mut u8, chunk as usize);
             }
         }
         let st = unsafe {
@@ -1642,10 +1649,10 @@ unsafe fn native_file_io(
             )
         };
         let n = if st == 0 {
-            let n = unsafe { core::ptr::read_unaligned(IPC_VA as *const u32) };
+            let n = unsafe { core::ptr::read_unaligned(ipc_va() as *const u32) };
             if !write && n != 0 {
                 unsafe {
-                    core::ptr::copy_nonoverlapping((IPC_VA + 4) as *const u8, buffer.add(count as usize), n as usize);
+                    core::ptr::copy_nonoverlapping((ipc_va() + 4) as *const u8, buffer.add(count as usize), n as usize);
                 }
             }
             n
@@ -1703,7 +1710,7 @@ pub unsafe extern "system" fn RetroNtQueryInformationFile(
     let status = unsafe { RetroFile(3, handle & 65535, 0, 0, 0, 0, core::ptr::null_mut()) };
     if status == 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, 12);
+            core::ptr::copy_nonoverlapping(ipc_va() as *const u8, info.as_mut_ptr() as *mut u8, 12);
         }
     }
     RetroIpcUnlock();
@@ -1777,7 +1784,7 @@ pub unsafe extern "system" fn RetroNtOpenSection(
     RetroIpcLock();
     let status = unsafe { RetroSession(0, 0, 0, 0, 0, core::ptr::null_mut()) };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(0xBFFF_8000 as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -1816,17 +1823,17 @@ pub unsafe extern "system" fn RetroNtMapViewOfSection(
     let status = unsafe {
         if named_handle(handle) {
             RetroIpcLock();
-            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            core::ptr::write_unaligned(ipc_va() as *mut u32, info[0]);
             let st = RetroNamed(21, handle, start as u32, *size, protection, 1 as *mut u32);
             if (st as i32) >= 0 {
-                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
-                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+                info[0] = core::ptr::read_unaligned(ipc_va() as *const u32);
+                info[1] = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
             }
             RetroIpcUnlock();
             st
         } else if handle & 0xff000000 == 0x76000000 {
             RetroIpcLock();
-            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            core::ptr::write_unaligned(ipc_va() as *mut u32, info[0]);
             let st = RetroSection(
                 1,
                 handle,
@@ -1836,18 +1843,18 @@ pub unsafe extern "system" fn RetroNtMapViewOfSection(
                 core::ptr::null_mut(),
             );
             if (st as i32) >= 0 {
-                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
-                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+                info[0] = core::ptr::read_unaligned(ipc_va() as *const u32);
+                info[1] = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
             }
             RetroIpcUnlock();
             st
         } else {
             RetroIpcLock();
-            core::ptr::write_unaligned(IPC_VA as *mut u32, info[0]);
+            core::ptr::write_unaligned(ipc_va() as *mut u32, info[0]);
             let st = RetroSession(1, handle, start as u32, *size, protection, core::ptr::null_mut());
             if (st as i32) >= 0 {
-                info[0] = core::ptr::read_unaligned(IPC_VA as *const u32);
-                info[1] = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+                info[0] = core::ptr::read_unaligned(ipc_va() as *const u32);
+                info[1] = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
             }
             RetroIpcUnlock();
             st
@@ -1938,11 +1945,11 @@ unsafe fn atom_name(op: u32, name: *const u16, length: u32, out: *mut u16) -> u3
     let mut info = [0u32; 131];
     RetroIpcLock();
     if !name.is_null() && length != 0 {
-        unsafe { core::ptr::copy_nonoverlapping(name as *const u8, IPC_VA as *mut u8, length as usize); }
+        unsafe { core::ptr::copy_nonoverlapping(name as *const u8, ipc_va() as *mut u8, length as usize); }
     }
     let status = unsafe { RetroAtom(op, 0, core::ptr::null(), length, core::ptr::null_mut()) };
     if status == 0 {
-        unsafe { core::ptr::copy_nonoverlapping((IPC_VA + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
+        unsafe { core::ptr::copy_nonoverlapping((ipc_va() + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
     }
     RetroIpcUnlock();
     if status == 0 {
@@ -2016,7 +2023,7 @@ pub unsafe extern "system" fn RetroNtQueryInformationAtom(
         let status =
             unsafe { RetroAtom(3, u32::from(atom), core::ptr::null(), 0, core::ptr::null_mut()) };
         if status == 0 {
-            unsafe { core::ptr::copy_nonoverlapping((IPC_VA + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
+            unsafe { core::ptr::copy_nonoverlapping((ipc_va() + 512) as *const u8, info.as_mut_ptr() as *mut u8, 524); }
         }
         RetroIpcUnlock();
         if status != 0 {
@@ -2069,7 +2076,7 @@ unsafe fn query_attributes(attr: *const ObjectAttributes, out: *mut u8, full: bo
     RetroIpcLock();
     if path_len != 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, IPC_VA as *mut u8, path_len as usize);
+            core::ptr::copy_nonoverlapping(name.buffer.add(4) as *const u8, ipc_va() as *mut u8, path_len as usize);
         }
     }
     let status = unsafe {
@@ -2085,7 +2092,7 @@ unsafe fn query_attributes(attr: *const ObjectAttributes, out: *mut u8, full: bo
     };
     if status == 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(IPC_VA as *const u8, info.as_mut_ptr() as *mut u8, 12);
+            core::ptr::copy_nonoverlapping(ipc_va() as *const u8, info.as_mut_ptr() as *mut u8, 12);
         }
     }
     RetroIpcUnlock();
@@ -2191,7 +2198,7 @@ pub unsafe extern "system" fn RetroNtCreateSection(
         )
     };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2229,7 +2236,7 @@ pub unsafe extern "system" fn RetroNtQueryVirtualMemory(
     RetroIpcLock();
     let status = unsafe { RetroMemoryQuery(address, core::ptr::null_mut()) };
     if status == 0 {
-        unsafe { core::ptr::copy_nonoverlapping(IPC_VA as *const u8, out, 28); }
+        unsafe { core::ptr::copy_nonoverlapping(ipc_va() as *const u8, out, 28); }
     }
     RetroIpcUnlock();
     status
@@ -2383,7 +2390,7 @@ pub unsafe extern "system" fn RetroNtQuerySection(
     RetroIpcLock();
     let status = unsafe { RetroSection(4, handle, 0, 0, 0, core::ptr::null_mut()) };
     if status == 0 {
-        unsafe { core::ptr::copy_nonoverlapping(IPC_VA as *const u8, out, 48); }
+        unsafe { core::ptr::copy_nonoverlapping(ipc_va() as *const u8, out, 48); }
     }
     RetroIpcUnlock();
     status
@@ -2463,7 +2470,7 @@ unsafe extern "system" {
 }
 unsafe fn pack_object_attributes(attr: *const ObjectAttributes) -> u32 {
     if attr.is_null() {
-        unsafe { core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, 0); }
+        unsafe { core::ptr::write_unaligned((ipc_va() + 8) as *mut u32, 0); }
         return 0;
     }
     let a = unsafe { &*attr };
@@ -2471,12 +2478,12 @@ unsafe fn pack_object_attributes(attr: *const ObjectAttributes) -> u32 {
         return INVALID_PARAMETER;
     }
     unsafe {
-        core::ptr::write_unaligned((IPC_VA + 8) as *mut u32, 1);
-        core::ptr::write_unaligned((IPC_VA + 12) as *mut u32, a.root);
-        core::ptr::write_unaligned((IPC_VA + 16) as *mut u32, a.attributes);
+        core::ptr::write_unaligned((ipc_va() + 8) as *mut u32, 1);
+        core::ptr::write_unaligned((ipc_va() + 12) as *mut u32, a.root);
+        core::ptr::write_unaligned((ipc_va() + 16) as *mut u32, a.attributes);
     }
     if a.name.is_null() {
-        unsafe { core::ptr::write_unaligned((IPC_VA + 20) as *mut u32, u32::MAX); }
+        unsafe { core::ptr::write_unaligned((ipc_va() + 20) as *mut u32, u32::MAX); }
         return 0;
     }
     let u = unsafe { &*a.name };
@@ -2485,9 +2492,9 @@ unsafe fn pack_object_attributes(attr: *const ObjectAttributes) -> u32 {
         return INVALID_PARAMETER;
     }
     unsafe {
-        core::ptr::write_unaligned((IPC_VA + 20) as *mut u32, len as u32);
+        core::ptr::write_unaligned((ipc_va() + 20) as *mut u32, len as u32);
         if len != 0 {
-            core::ptr::copy_nonoverlapping(u.buffer as *const u8, (IPC_VA + 24) as *mut u8, len);
+            core::ptr::copy_nonoverlapping(u.buffer as *const u8, (ipc_va() + 24) as *mut u8, len);
         }
     }
     0
@@ -2504,7 +2511,7 @@ unsafe fn retro_named_attr(op: u32, attr: *const ObjectAttributes, b: u32, c: u3
     }
     let status = unsafe { RetroNamed(op, 0, 0, b, c, 1 as *mut u32) };
     if (status as i32) >= 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2514,7 +2521,7 @@ unsafe fn retro_named_out1(op: u32, handle: u32, a: u32, out: *mut u32) -> u32 {
     let out_flag = if out.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
     let status = unsafe { RetroNamed(op, handle, a, 0, 0, out_flag) };
     if (status as i32) >= 0 && !out.is_null() {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2524,8 +2531,8 @@ unsafe fn retro_named_out2(op: u32, handle: u32, out: *mut u32) -> u32 {
     let status = unsafe { RetroNamed(op, handle, 0, 0, 0, 1 as *mut u32) };
     if (status as i32) >= 0 {
         unsafe {
-            *out = core::ptr::read_unaligned(IPC_VA as *const u32);
-            *out.add(1) = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            *out = core::ptr::read_unaligned(ipc_va() as *const u32);
+            *out.add(1) = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
         }
     }
     RetroIpcUnlock();
@@ -2568,7 +2575,7 @@ pub unsafe extern "system" fn RetroNtCreateSemaphore(
     RetroIpcLock();
     let status = unsafe { RetroSync(0, 0, initial as u32, maximum as u32, 1 as *mut u32, 0) };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2593,7 +2600,7 @@ pub unsafe extern "system" fn RetroNtCreateMutant(
     RetroIpcLock();
     let status = unsafe { RetroSync(1, 0, (initial != 0) as u32, 0, 1 as *mut u32, 0) };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2612,7 +2619,7 @@ pub unsafe extern "system" fn RetroNtReleaseSemaphore(
     let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
     let status = unsafe { RetroSync(2, handle, count as u32, 0, out_flag, 0) };
     if status == 0 && !previous.is_null() {
-        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *previous = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2625,7 +2632,7 @@ pub unsafe extern "system" fn RetroNtReleaseMutant(handle: u32, previous: *mut u
     let out_flag = if previous.is_null() { core::ptr::null_mut() } else { 1 as *mut u32 };
     let status = unsafe { RetroSync(3, handle, 0, 0, out_flag, 0) };
     if status == 0 && !previous.is_null() {
-        unsafe { *previous = core::ptr::read_unaligned(IPC_VA as *const u32); }
+        unsafe { *previous = core::ptr::read_unaligned(ipc_va() as *const u32); }
     }
     RetroIpcUnlock();
     status
@@ -2657,8 +2664,8 @@ unsafe fn query_sync(
     let status = unsafe { RetroSync(op, handle, 0, 0, 1 as *mut u32, 0) };
     if status == 0 {
         unsafe {
-            *out = core::ptr::read_unaligned(IPC_VA as *const u32);
-            *out.add(1) = core::ptr::read_unaligned((IPC_VA + 4) as *const u32);
+            *out = core::ptr::read_unaligned(ipc_va() as *const u32);
+            *out.add(1) = core::ptr::read_unaligned((ipc_va() + 4) as *const u32);
         }
     }
     RetroIpcUnlock();
@@ -2914,7 +2921,7 @@ pub unsafe extern "system" fn RetroNtAllocateLocallyUniqueId(out: *mut u64) -> u
     RetroIpcLock();
     let status = unsafe { RetroUniqueId(core::ptr::null_mut()) };
     if status == 0 {
-        unsafe { *out = core::ptr::read_unaligned(IPC_VA as *const u64); }
+        unsafe { *out = core::ptr::read_unaligned(ipc_va() as *const u64); }
     }
     RetroIpcUnlock();
     status

@@ -235,7 +235,7 @@ impl<A: crate::Core> WindowsProcess<A> {
     pub(crate) fn needs_io_poll(&self) -> bool { threads::needs_io_poll(&self.state.threads) }
 
     pub fn trap_regs_mut(&mut self) -> Option<&mut Regs> {
-        self.dos.as_mut().map(|d| d.trap_page.regs_mut())
+        self.dos.as_mut().map(|d| d.comm.trap_regs_mut())
     }
 
     pub fn on_resume(&mut self, machine: &mut A) {
@@ -335,6 +335,7 @@ pub struct WindowsState {
     win16_mode: bool,
     process_data_page: Option<crate::kernel::memory::SharedPages>,
     ldt_copy_page: Option<crate::kernel::memory::SharedPages>,
+    comm: crate::kernel::platform::CommPages,
 }
 
 impl WindowsState {
@@ -398,6 +399,7 @@ impl WindowsState {
             win16_mode: false,
             process_data_page: None,
             ldt_copy_page: None,
+            comm: crate::kernel::platform::CommPages::allocate(),
         }
     }
     pub fn cwd_str(&self) -> &[u8] {
@@ -408,6 +410,7 @@ impl WindowsState {
     }
     pub fn ldt(&self) -> &[u64] { &self.ldt }
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
+        crate::kernel::platform::set_active_ipc(self.comm.ipc_ptr());
         machine.load_ldt(&self.ldt);
     }
     pub fn repaint_osd(&mut self) {
@@ -925,7 +928,7 @@ fn load_library<A: crate::Core>(machine: &mut A, state: &mut WindowsState, name:
                 false,
             );
             protect_module(machine, module).map_err(|_| 8u32)?;
-            register_module_gates(module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi).map_err(|e| e as u32)?;
+            register_module_gates(machine, module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi, &state.comm).map_err(|e| e as u32)?;
         }
         let dlls = dll_initializers(&state.modules, start).map_err(|e| e as u32)?;
         Ok((base,dlls))
@@ -1021,17 +1024,25 @@ const API_SPECS: &[(&[u8], &[u8], Api, u32)] = &[
 
 /// Real DLL functions execute as guest code. Only explicit INT 3 exports
 /// register kernel gates, identically for startup imports and LoadLibrary.
-fn register_module_gates(
+fn register_module_gates<A: crate::Core>(
+    machine: &mut A,
     module: &Module,
     gates: &mut Vec<Gate>,
     stub_lo: &mut u32,
     stub_hi: &mut u32,
+    comm: &crate::kernel::platform::CommPages,
 ) -> Result<(), i32> {
     // Only RETROOS.DLL defines kernel gates; other DLL exports are guest code.
     if !module.name.eq_ignore_ascii_case(b"RETROOS.DLL") { return Ok(()); }
     let image = pe::Image::parse(&module.data).map_err(|_| 8)?;
     let dll_name = module.name.strip_suffix(b".DLL").unwrap_or(&module.name);
     for export in image.exports().map_err(|_| 8)? {
+        if export.name == b"RetroIpcPage" {
+            let va = module.base.checked_add(export.rva).ok_or(8)? as usize;
+            assert!(va & 0xfff == 0, "RetroIpcPage must be page-aligned");
+            comm.map_ipc(machine, va >> 12);
+            continue;
+        }
         let Some((_, spec_name, api, arg_bytes)) = API_SPECS.iter().find(|(dll, name, _, _)|
             dll_name.eq_ignore_ascii_case(dll) && export.name == *name)
         else { continue; };
@@ -1363,6 +1374,7 @@ fn exec_pe_common<A: crate::Core>(
     state.tid = tid as u32 + 1;
     state.environment = environment::windows_environment(parent_env);
     if let Some(ref mut d) = dos {
+        state.comm.map_ipc(machine, (crate::kernel::dos::dos_dll_ipc_page() as usize) >> 12);
         state.ldt = d.ldt[..32].to_vec();
         let teb_idx = state.ldt.len();
         state.ldt.push(descriptor(TEB_BASE, 4095));
@@ -1383,7 +1395,7 @@ fn exec_pe_common<A: crate::Core>(
     state.cwd[..state.cwd_len].copy_from_slice(&cwd[..state.cwd_len]);
 
     for module in &modules {
-        register_module_gates(module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi)?;
+        register_module_gates(machine, module, &mut state.gates, &mut state.gate_stub_lo, &mut state.gate_stub_hi, &state.comm)?;
     }
     state.callback_return = export_address(&modules, b"USER32", b"RetroWndProcReturn").unwrap_or(0);
     if state.callback_return == 0 {

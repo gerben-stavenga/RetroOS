@@ -3,7 +3,7 @@ extern LONG WINAPI RetroSpawnProcess(const ULONG *);
 extern NTSTATUS WINAPI RetroChild(ULONG,ULONG,const ULONG *,ULONG *);
 extern void __cdecl RetroIpcLock(void);
 extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+#define RETRO_IPC_PTR RetroIpcPage
 static int utf16_to_utf8(const WCHAR *src, SIZE_T units, unsigned char *dst, SIZE_T cap, SIZE_T *out_len)
 {
     SIZE_T i = 0, n = 0;

@@ -19,6 +19,15 @@ pub(super) fn trap_handler32(base: usize) -> (u32, u32) {
     ((base + LINUX32_TRAP_ENTRY) as u32, (base + LINUX32_REGS_PAGE) as u32)
 }
 
+pub(super) fn ipc_page64(base: usize) -> usize {
+    base + LINUX_IPC_PAGE
+}
+
+pub(super) fn ipc_page32(base: usize) -> usize {
+    debug_assert_eq!(LINUX32_REGS_PAGE, LINUX32_IPC_PAGE + PAGE);
+    base + LINUX32_IPC_PAGE
+}
+
 pub(super) const IMAGE32_SIZE: usize = if IMAGE32.len() > LINUX32_IMAGE_END {
     IMAGE32.len().next_multiple_of(PAGE)
 } else {

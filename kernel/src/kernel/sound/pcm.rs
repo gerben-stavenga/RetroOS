@@ -3,7 +3,6 @@ use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
 use crate::kernel::channel::{Direction, SharedChannel};
 use crate::kernel::media::Shared;
-use crate::kernel::memory;
 
 const CAPACITY: usize = 32768;
 const RING_DATA_WORD_OFF: usize = dos_abi::PCM_RING_DATA_OFF / 4;
@@ -86,7 +85,6 @@ impl Handles {
             child.0[idx] = Some(stream);
         }
         *child_space = machine.activate(parent_space);
-        memory::ensure_ipc(machine);
         child
     }
 

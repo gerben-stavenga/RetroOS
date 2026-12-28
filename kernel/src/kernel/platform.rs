@@ -966,39 +966,62 @@ impl SharedPages {
     }
 }
 
-/// Uniquely owned 4 KiB kernel-aliased page backing a process's Ring-3 trap
-/// handler stack (`_arch_regs_page`). Ring 1 holds exclusive `&mut Regs`
-/// ownership of the top `REGS_FRAME_STACK_SIZE` slot and passes it to
-/// `Core::execute` so Ring 0 can write reflected frames without touching user
-/// memory.
-pub struct TrapRegsPage {
+/// Uniquely owned 8 KiB (2-page) kernel-aliased communication buffer for a
+/// process:
+/// - Page 0 (`base + 0..4096`): Ring-1 ↔ Ring-3 IPC transfer buffer.
+/// - Page 1 (`base + 4096..8192`): Ring-3 trap handler stack + top `Regs` slot.
+///
+/// Mapped at whatever page-aligned VA each Ring-3 runtime exports (no fixed VA).
+pub struct CommPages {
     base: core::ptr::NonNull<u8>,
 }
 
-unsafe impl Send for TrapRegsPage {}
-unsafe impl Sync for TrapRegsPage {}
+unsafe impl Send for CommPages {}
+unsafe impl Sync for CommPages {}
 
-impl TrapRegsPage {
+impl CommPages {
     pub(crate) fn allocate() -> Self {
-        let base = super::phys_mm::alloc_shared_pages(1);
-        unsafe { core::ptr::write_bytes(base.as_ptr(), 0, crate::PAGE_SIZE); }
+        let base = super::phys_mm::alloc_shared_pages(2);
+        unsafe { core::ptr::write_bytes(base.as_ptr(), 0, 2 * crate::PAGE_SIZE); }
         Self { base }
     }
 
-    pub(crate) fn map(&self, machine: &mut impl Core, vpage: usize) {
+    pub(crate) fn map_both(&self, machine: &mut impl Core, vpage: usize) {
+        unsafe { map_shared_pages(machine, vpage, self.base, 2); }
+    }
+
+    pub(crate) fn map_ipc(&self, machine: &mut impl Core, vpage: usize) {
         unsafe { map_shared_pages(machine, vpage, self.base, 1); }
     }
 
-    pub(crate) fn regs_mut(&mut self) -> &mut arch_abi::Regs {
-        let off = crate::PAGE_SIZE - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
+    pub(crate) fn ipc_ptr(&self) -> *mut [u8; crate::PAGE_SIZE] {
+        self.base.as_ptr().cast()
+    }
+
+    pub(crate) fn trap_regs_mut(&mut self) -> &mut arch_abi::Regs {
+        let off = crate::PAGE_SIZE + crate::PAGE_SIZE - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
         unsafe { &mut *(self.base.as_ptr().add(off).cast::<arch_abi::Regs>()) }
     }
 }
 
-impl Drop for TrapRegsPage {
+impl Drop for CommPages {
     fn drop(&mut self) {
-        unsafe { super::phys_mm::free_shared_pages(self.base, 1); }
+        unsafe { super::phys_mm::free_shared_pages(self.base, 2); }
     }
+}
+
+#[thread_local]
+static ACTIVE_IPC: core::cell::Cell<*mut [u8; crate::PAGE_SIZE]> =
+    core::cell::Cell::new(core::ptr::null_mut());
+
+pub(crate) fn set_active_ipc(ptr: *mut [u8; crate::PAGE_SIZE]) -> *mut [u8; crate::PAGE_SIZE] {
+    ACTIVE_IPC.replace(ptr)
+}
+
+pub(crate) fn active_ipc<A: Core>(_machine: &mut A) -> &mut [u8; crate::PAGE_SIZE] {
+    let ptr = ACTIVE_IPC.get();
+    assert!(!ptr.is_null(), "memory::ipc called with no active CommPages");
+    unsafe { &mut *ptr }
 }
 
 /// Borrow shared allocation pages into a user view. Ownership remains with the

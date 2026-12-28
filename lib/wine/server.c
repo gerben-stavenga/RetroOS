@@ -48,7 +48,8 @@ extern void WINAPI RetroUnsupported(const char *);
 
 extern void __cdecl RetroIpcLock(void);
 extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+extern unsigned char RetroIpcPage[4096];
+#define RETRO_IPC_PTR RetroIpcPage
 
 static NTSTATUS call_retro_queue(ULONG op, const ULONG params[10], ULONG result[12], const void *keystate)
 {
@@ -1029,7 +1030,7 @@ NTSTATUS WINAPI RetroNtQueryDirectoryFile(HANDLE handle,HANDLE event,PIO_APC_ROU
         RetroIpcLock();
         status=RetroFile(5,fd,0,0,search->index,0,NULL);
         if(!status) {
-            for(i=0;i<sizeof(entry);i++) ((BYTE *)&entry)[i]=((const volatile BYTE *)0xBFFF8000u)[i];
+            for(i=0;i<sizeof(entry);i++) ((BYTE *)&entry)[i]=((const volatile BYTE *)RETRO_IPC_PTR)[i];
         }
         RetroIpcUnlock();
         if(status) { if(status==STATUS_NO_MORE_FILES && first) status=STATUS_NO_SUCH_FILE; break; }

@@ -7,7 +7,7 @@ extern NTSTATUS WINAPI RetroPcm(ULONG,ULONG,const void *,ULONG,ULONG,void *);
 extern NTSTATUS WINAPI RetroNtDelayExecution(BOOLEAN,const LARGE_INTEGER *);
 extern void __cdecl RetroIpcLock(void);
 extern void __cdecl RetroIpcUnlock(void);
-#define RETRO_IPC_PTR ((unsigned char *)0xBFFF8000u)
+#define RETRO_IPC_PTR RetroIpcPage
 static NTSTATUS pcm_open(const ULONG format[3], ULONG *out_handle)
 {
     NTSTATUS status;

@@ -8,8 +8,6 @@
 BITS 64
 DEFAULT REL
 
-%define IPC_VA 0xBFFF8000
-
 section .data
 align 16
 global linux_clock_data
@@ -25,7 +23,10 @@ linux_rt_data:
     dq 0        ; +16: reserved
     dq 0        ; +24: reserved
 
-section .bss
+section .bss align=4096
+global linux_ipc_page:data hidden
+linux_ipc_page:
+    resb 4096
 align 16
 global linux_trap_ctx:data hidden
 linux_trap_ctx:
@@ -148,7 +149,7 @@ linux_syscall64_entry:
     ; from IPC_VA onto our Ring-3 runtime stack so IPC_VA is immediately free
     ; for int3 os_syscall calls.
     sub rsp, 96
-    mov eax, IPC_VA
+    lea rax, [rel linux_ipc_page]
     mov rcx, [rax + 0]
     mov [rsp + 0], rcx
     mov rcx, [rax + 8]
@@ -176,9 +177,9 @@ linux_syscall64_entry:
     mov rdi, rsp
     call linux_dispatch64
 
-    ; Single Ring-3 exit-to-app gate: check kernel event_pending flag at IPC_VA + 4032.
+    ; Single Ring-3 exit-to-app gate: check kernel event_pending flag at IPC page + 4032.
     ; Fast path (99.99%): 0 -> return directly to user RIP without trapping to Ring 0.
-    mov ecx, IPC_VA
+    lea rcx, [rel linux_ipc_page]
     cmp dword [rcx + 4032], 0
     jne .check_events
 .fast_return:

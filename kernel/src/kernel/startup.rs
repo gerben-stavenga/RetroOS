@@ -1977,7 +1977,6 @@ fn event_loop<A: crate::Core>(
             ctx.device_cycles = 0;
             if !scheduled {
                 parallel.schedule(machine, threads, &mut ctx, loan_deadline.unwrap());
-                super::memory::ensure_ipc(machine);
                 scheduled = true;
             }
             let kevent = if let Some(event) = threads[ctx.tid].kernel.pending_event.take() {

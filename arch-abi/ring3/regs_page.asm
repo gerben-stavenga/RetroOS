@@ -14,10 +14,13 @@ bits 32
 
 %include "arch-abi/ring3/regs_frame.inc"
 
+global _arch_ipc_page
 global _arch_regs_page
 global _arch_regs_resume32
 
 section .bss align=4096
+_arch_ipc_page:
+    resb 4096
 _arch_regs_page:
     resb 4096
 

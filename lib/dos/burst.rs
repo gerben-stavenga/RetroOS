@@ -9,7 +9,7 @@ use dos_abi::{
     USER_CS, USER_DS,
     VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
-const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= dos_abi::IPC_VA as u64);
+const _: () = assert!((VGA_USER_REGS_BASE as u64) + 4096 <= 0xC000_0000);
 
 use crate::irq::{USER_PF_CTX_DATA, dos_runtime, fallback_now_ns};
 
