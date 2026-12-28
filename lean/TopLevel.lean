@@ -412,41 +412,74 @@ structure ArchX86RefinesArchAbi : Prop where
           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) addr wr ex ctx = ok (opt, ctx') ∧
         GenericInv ctx'.hw
 
-  /-- 10. Ring-3 trap reflection writes ONLY to Ring 1's kernel-aliased `Request.TrapRegs`
-      (never touching `ctx` or user memory) + `isr_handler_ring1` HW IRQ routing
+  /-- 10. Flat 32-bit Ring-3 trap reflection writes ONLY to Ring 1's kernel-aliased
+      `Request.Trap` (never touching `ctx` or user memory), escalates on nested
+      handler-stack faults or missing `UserTrap`, + `isr_handler_ring1` HW IRQ routing
       (PROVED, 0 `todo_*` axioms!). -/
   reflect_and_isr_ring1 :
     (∀ {H E G F : Type} (HI : arch_x86_core.hardware.Hardware H E G F) (EI : arch_x86_core.paging.Entry E)
-      (ctx : arch_x86_core.core_state.Core H) (regs dst : arch_x86_core.arch_abi.Regs)
-      (vector : Std.U8) (error_code : Std.U32) (cr2 entry_rip stack_page fsz clr : Std.U64),
-      arch_x86_core.arch_abi.Regs.mode
+      (ctx : arch_x86_core.core_state.Core H) (regs : arch_x86_core.arch_abi.Regs)
+      (trap : arch_x86_core.arch_abi.trap_config.UserTrap)
+      (vector : Std.U8) (error_code : Std.U32) (cr2 fsz clr : Std.U64) (iff fone : Std.U32),
+      arch_x86_core.arch_abi.trap_config.UserTrap.assert_well_formed trap = ok (trap, id) →
+      ((arch_x86_core.arch_abi.Regs.is_vm86
         { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                    err_code := core.convert.num.FromU64U32.from error_code } =
-        ok arch_x86_core.arch_abi.UserMode.Mode64 →
-      ctx.state.user_trap_config.handler64 = some (entry_rip, stack_page) →
-      arch_x86_core.arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page = ok false →
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok true) ∨
+       (arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok false ∧
+        UScalar.cast .U16 regs.frame.ss ≠ arch_x86_core.arch_abi.USER_DS) ∨
+       (arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok false ∧
+        UScalar.cast .U16 regs.frame.ss = arch_x86_core.arch_abi.USER_DS ∧
+        arch_x86_core.arch_abi.trap_config.in_stack_page
+          (regs.frame.rsp &&& 4294967295#u64) (core.convert.num.FromU64U32.from trap.stack_page) = ok false)) →
       arch_x86_core.arch_abi.trap_config.REGS_FRAME_STACK_SIZE = ok fsz →
       arch_x86_core.dispatch.CLEAR_EXC_RFLAGS = ok clr →
+      arch_x86_core.arch_abi.eflags.IF_FLAG = ok iff →
+      arch_x86_core.arch_abi.eflags.FIXED_ONE = ok fone →
       let regs_dumped := { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
                                      err_code := core.convert.num.FromU64U32.from error_code }
-      let frame_va := core.num.U64.wrapping_sub (core.num.U64.wrapping_add stack_page 4096#u64) fsz
+      let frame_va := core.num.U32.wrapping_sub (core.num.U32.wrapping_add trap.stack_page 4096#u32) (UScalar.cast .U32 fsz)
+      let flat_ds := UScalar.cast .U64 arch_x86_core.arch_abi.USER_DS
       arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
-        (arch_x86_core.call.Request.TrapRegs dst) vector error_code cr2 =
+        (arch_x86_core.call.Request.Trap trap) vector error_code cr2 =
         ok (none, ctx,
             { regs with
-              rdi := frame_va,
-              rsi := core.convert.num.FromU64U8.from vector,
+              gs := flat_ds,
+              fs := flat_ds,
+              es := flat_ds,
+              ds := flat_ds,
+              rax := core.convert.num.FromU64U8.from vector,
               cr2 := cr2,
               int_num := core.convert.num.FromU64U8.from vector,
               err_code := core.convert.num.FromU64U32.from error_code,
               frame := {
-                rip := entry_rip,
-                cs := UScalar.cast .U64 arch_x86_core.arch_abi.USER_CS64,
-                rflags := regs.frame.rflags &&& (~~~ clr),
-                rsp := frame_va,
-                ss := UScalar.cast .U64 arch_x86_core.arch_abi.USER_DS
+                rip := core.convert.num.FromU64U32.from trap.entry,
+                cs := UScalar.cast .U64 arch_x86_core.arch_abi.USER_CS,
+                rflags := (regs.frame.rflags &&& (~~~ clr)) ||| core.convert.num.FromU64U32.from (iff ||| fone),
+                rsp := core.convert.num.FromU64U32.from frame_va,
+                ss := flat_ds
               } },
-            arch_x86_core.call.Request.TrapRegs regs_dumped)) ∧
+            arch_x86_core.call.Request.Trap { trap with regs := regs_dumped })) ∧
+    (∀ {H E G F : Type} (HI : arch_x86_core.hardware.Hardware H E G F) (EI : arch_x86_core.paging.Entry E)
+      (ctx : arch_x86_core.core_state.Core H) (regs : arch_x86_core.arch_abi.Regs)
+      (trap : arch_x86_core.arch_abi.trap_config.UserTrap)
+      (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64),
+      arch_x86_core.arch_abi.trap_config.UserTrap.assert_well_formed trap = ok (trap, id) →
+      arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok false →
+      UScalar.cast .U16 regs.frame.ss = arch_x86_core.arch_abi.USER_DS →
+      arch_x86_core.arch_abi.trap_config.in_stack_page
+        (regs.frame.rsp &&& 4294967295#u64) (core.convert.num.FromU64U32.from trap.stack_page) = ok true →
+      arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
+        (arch_x86_core.call.Request.Trap trap) vector error_code cr2 =
+        ok (some (arch_x86_core.arch_abi.KernelEvent.Exception vector), ctx,
+            { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                        err_code := core.convert.num.FromU64U32.from error_code },
+            arch_x86_core.call.Request.Trap trap)) ∧
     (∀ {H E G F : Type} (HI : arch_x86_core.hardware.Hardware H E G F) (EI : arch_x86_core.paging.Entry E)
       (ctx : arch_x86_core.core_state.Core H) (regs : arch_x86_core.arch_abi.Regs)
       (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64),
@@ -538,8 +571,10 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
   high_paging_64 := fun ctx addr wr ex hinv htlb hdisj hpres hnofor =>
     resolve_high_pf_core_preserves_inv ctx addr wr ex hinv htlb hdisj hpres hnofor
   reflect_and_isr_ring1 :=
-    ⟨fun HI EI ctx regs dst vec err cr2 rip sp fsz clr hm hcfg hoff hfsz hclr =>
-       reflect_or_escalate_64_reflects HI EI ctx regs dst vec err cr2 rip sp fsz clr hm hcfg hoff hfsz hclr,
+    ⟨fun HI EI ctx regs trap vec err cr2 fsz clr iff fone hwf hoff hfsz hclr hiff hfone =>
+       reflect_or_escalate_reflects HI EI ctx regs trap vec err cr2 fsz clr iff fone hwf hoff hfsz hclr hiff hfone,
+     fun HI EI ctx regs trap vec err cr2 hwf hvm hss hon =>
+       reflect_or_escalate_on_stack_escalates HI EI ctx regs trap vec err cr2 hwf hvm hss hon,
      fun HI EI ctx regs vec err cr2 =>
        reflect_or_escalate_no_trap_regs_escalates HI EI ctx regs vec err cr2,
      fun HI EI ctx regs req hno hirq => isr_handler_ring1_hw_irq_routes HI EI ctx regs req hno hirq⟩

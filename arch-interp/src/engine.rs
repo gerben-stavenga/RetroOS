@@ -15,9 +15,9 @@
 #[cfg(feature = "tcg")]
 mod imp {
     pub use crate::cpu::invalidate_code_range;
-    pub fn execute(fx: &mut crate::machine::FxState, trap_regs: Option<&mut arch_abi::Regs>, max_time: core::time::Duration) -> arch_abi::KernelEvent {
+    pub fn execute(fx: &mut crate::machine::FxState, trap: Option<arch_abi::UserTrap<'_>>, max_time: core::time::Duration) -> arch_abi::KernelEvent {
         crate::cpu::fx_switch(fx);
-        let ev = crate::cpu::execute(trap_regs, max_time);
+        let ev = crate::cpu::execute(trap, max_time);
         crate::cpu::fx_switch(fx);
         ev
     }
@@ -34,8 +34,8 @@ mod imp {
 
 #[cfg(feature = "kvm")]
 mod imp {
-    pub fn execute(fx: &mut crate::machine::FxState, trap_regs: Option<&mut arch_abi::Regs>, max_time: core::time::Duration) -> arch_abi::KernelEvent {
-        crate::kvm::execute(fx, trap_regs, max_time)
+    pub fn execute(fx: &mut crate::machine::FxState, trap: Option<arch_abi::UserTrap<'_>>, max_time: core::time::Duration) -> arch_abi::KernelEvent {
+        crate::kvm::execute(fx, trap, max_time)
     }
 }
 

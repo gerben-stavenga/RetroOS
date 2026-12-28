@@ -166,10 +166,10 @@ fn return_to_kernel<H: Hardware>(ctx: &mut Core<H>, regs: &mut Regs, event: KE) 
     regs.rcx = extra >> 32;
 }
 
-/// Reflect a user exception directly to Ring 3 via `UserTrapConfig`, or return
-/// `Some(KE::Exception(vector))` to escalate to Ring 1.
+/// Reflect a user exception directly to flat 32-bit Ring 3 via `UserTrap`, or
+/// return `Some(KE::Exception(vector))` to escalate to Ring 1.
 fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
-    ctx: &mut Core<H>,
+    _ctx: &mut Core<H>,
     regs: &mut Regs,
     request: Request<'_, E>,
     vector: u8,
@@ -179,34 +179,17 @@ fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
     regs.int_num = u64::from(vector);
     regs.err_code = u64::from(error_code);
     regs.cr2 = cr2;
-    let Request::TrapRegs(dst) = request else { return Some(KE::Exception(vector)); };
-    let cfg = ctx.state.user_trap_config;
-    if regs.mode() == UserMode::Mode64 {
-        let Some((entry_rip, stack_page)) = cfg.handler64 else { return Some(KE::Exception(vector)); };
-        if arch_abi::trap_config::in_stack_page(regs.frame.rsp, stack_page) {
-            return Some(KE::Exception(vector));
-        }
-        let frame_va = stack_page.wrapping_add(4096).wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE);
-        *dst = *regs;
-        regs.frame.cs = arch_abi::USER_CS64 as u64;
-        regs.frame.rip = entry_rip;
-        regs.frame.ss = arch_abi::USER_DS as u64;
-        regs.frame.rsp = frame_va;
-        regs.rdi = frame_va;
-        regs.rsi = u64::from(vector);
-        regs.frame.rflags &= !CLEAR_EXC_RFLAGS;
-        return None;
-    }
-    let Some((entry_eip, stack_page)) = cfg.handler32 else { return Some(KE::Exception(vector)); };
+    let Request::Trap(mut trap) = request else { return Some(KE::Exception(vector)); };
+    trap.assert_well_formed();
     let on_stack = !regs.is_vm86()
         && regs.frame.ss as u16 == arch_abi::USER_DS
-        && arch_abi::trap_config::in_stack_page(regs.frame.rsp & 0xFFFF_FFFF, u64::from(stack_page));
+        && arch_abi::trap_config::in_stack_page(regs.frame.rsp & 0xFFFF_FFFF, u64::from(trap.stack_page));
     if on_stack { return Some(KE::Exception(vector)); }
-    let frame_va = stack_page.wrapping_add(4096).wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
-    *dst = *regs;
+    let frame_va = trap.stack_page.wrapping_add(4096).wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
+    *trap.regs = *regs;
     let flat_ds = arch_abi::USER_DS as u64;
     regs.frame.cs = arch_abi::USER_CS as u64;
-    regs.frame.rip = u64::from(entry_eip);
+    regs.frame.rip = u64::from(trap.entry);
     regs.frame.ss = flat_ds;
     regs.frame.rsp = u64::from(frame_va);
     regs.ds = flat_ds;
@@ -334,11 +317,7 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
         }
         Request::Activate(root) => paging::swap_and_activate(ctx, root),
         Request::Fork(root) => paging::fork_current(ctx, root),
-        Request::TrapConfig(cfg) => {
-            cfg.assert_well_formed();
-            core::mem::swap(&mut ctx.state.user_trap_config, cfg);
-        }
-        Request::TrapRegs(_) => unreachable!(),
+        Request::Trap(_) => unreachable!(),
         Request::Registers => match regs.rax {
             arch_call::REFRESH_KERNEL => {
                 paging::refresh_kernel_mappings_for(ctx);

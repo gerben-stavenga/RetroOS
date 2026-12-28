@@ -47,7 +47,6 @@ const _: () = {
 /// Core call numbers (ring-1 kernel → ring-0, via `int3` with EAX=call#)
 pub mod arch_call {
     pub const SUPPLY_PAGES: u64 = 0x138;
-    pub const SET_USER_TRAP_CONFIG: u64 = 0x13C;
     pub const EDIT_MAPPINGS: u64 = 0x135;
     pub const REPLACE_MAPPINGS: u64 = 0x12F;
     pub const REFRESH_KERNEL: u64 = 0x12C;
@@ -88,7 +87,6 @@ pub enum Request<'a, E> {
     Activate(SavedRoot<'a, E>),
     Fork(SavedRoot<'a, E>),
     Frame(&'a mut crate::frames::Request),
-    TrapConfig(&'a mut arch_abi::UserTrapConfig),
-    TrapRegs(&'a mut arch_abi::Regs),
+    Trap(arch_abi::UserTrap<'a>),
     Registers,
 }

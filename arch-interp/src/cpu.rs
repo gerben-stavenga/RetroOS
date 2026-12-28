@@ -88,16 +88,6 @@ thread_local! {
     /// The single software CPU. Built lazily on first `execute()`; persists
     /// (with its hooks) across slices and address spaces.
     static MACHINE: RefCell<Option<Unicorn<'static, Ctx>>> = const { RefCell::new(None) };
-    static USER_TRAP_CONFIG: core::cell::Cell<arch_abi::UserTrapConfig> =
-        const { core::cell::Cell::new(arch_abi::UserTrapConfig {
-            handler32: None,
-            handler64: None,
-        }) };
-}
-
-pub(crate) fn swap_user_trap_config(cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
-    cfg.assert_well_formed();
-    USER_TRAP_CONFIG.with(|c| c.replace(cfg))
 }
 
 /// Real-mode `INT`/fault reflection done *in place* on the live Unicorn state:
@@ -377,7 +367,7 @@ pub fn fx_switch(fx: &mut crate::machine::FxState) {
 // `&mut *(&raw mut REGS)` is the `&raw`-first form that avoids a
 // `static_mut_refs` reference; clippy's `deref_addrof` rewrite would reintroduce it.
 #[allow(clippy::deref_addrof)]
-pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration) -> KernelEvent {
+pub fn execute(mut trap: Option<arch_abi::UserTrap<'_>>, max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
     let deadline = crate::machine::now().saturating_add(max_time.as_nanos().min(u64::MAX as u128) as u64);
     let input_sequence = crate::machine::input_sequence();
@@ -475,7 +465,7 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
             uc.get_data_mut().pending_intr = None;
             vcpu.regs.cr2 = cr2 as u64;
             let err = vcpu.regs.err_code as u32;
-            if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 14, err) {
+            if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 14, err) {
                 return ev;
             }
             continue;
@@ -506,17 +496,17 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
                             vcpu.regs.frame.rip = rip;
                             vcpu.int_num = 13;
                             vcpu.err_code = 0;
-                            user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 13, 0);
+                            user_exception(&mut vcpu.regs, trap.as_mut(), 13, 0);
                             continue;
                         }
                         PendingEvent::PageFault { addr } => {
                             vcpu.regs.cr2 = addr;
-                            user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 14, 0);
+                            user_exception(&mut vcpu.regs, trap.as_mut(), 14, 0);
                             continue;
                         }
                     }
                 }
-                user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 1, DR6_BS);
+                user_exception(&mut vcpu.regs, trap.as_mut(), 1, DR6_BS);
                 continue;
             }
             // A VM86 or 32-bit #GP (error code 0): metal's register-only route
@@ -526,7 +516,7 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
                 if !crate::phys::can_fault() { return KernelEvent::Irq; }
                 vcpu.int_num = 13;
                 vcpu.err_code = 0;
-                if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 13, 0) {
+                if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 13, 0) {
                     return ev;
                 }
                 continue;
@@ -534,7 +524,7 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
             if mode == UserMode::VM86 {
                 // A VM86 `int3` is the program's own breakpoint, not the
                 // kernel call: reflected like any other exception.
-                if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), n, 0) {
+                if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), n, 0) {
                     return ev;
                 }
                 continue;
@@ -554,19 +544,19 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
                     let err = u32::from(n) * 8 + 2;
                     vcpu.int_num = 13;
                     vcpu.err_code = u64::from(err);
-                    if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 13, err) {
+                    if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 13, err) {
                         return ev;
                     }
                     continue;
                 }
-                if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), n, 0) {
+                if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), n, 0) {
                     return ev;
                 }
                 continue;
             }
             let err = uc.get_data().pending_err;
             vcpu.err_code = u64::from(err);
-            if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), n, u32::from(err)) {
+            if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), n, u32::from(err)) {
                 return ev;
             }
             continue;
@@ -577,14 +567,14 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
                     vcpu.regs.frame.rip = rip;
                     vcpu.int_num = 13;
                     vcpu.err_code = 0;
-                    if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 13, 0) {
+                    if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 13, 0) {
                         return ev;
                     }
                     continue;
                 }
                 PendingEvent::PageFault { addr } => {
                     vcpu.regs.cr2 = addr;
-                    if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 14, 0) {
+                    if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 14, 0) {
                         return ev;
                     }
                     continue;
@@ -595,7 +585,7 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
             Ok(()) => return KernelEvent::Irq,
             Err(uc_error::INSN_INVALID) => {
                 vcpu.err_code = 0;
-                if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 6, 0) {
+                if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 6, 0) {
                     return ev;
                 }
                 continue;
@@ -603,7 +593,7 @@ pub fn execute(mut trap_regs: Option<&mut Regs>, max_time: core::time::Duration)
             Err(_) => {
                 vcpu.int_num = 13;
                 vcpu.err_code = 0;
-                if let Some(ev) = user_exception(&mut vcpu.regs, trap_regs.as_deref_mut(), 13, 0) {
+                if let Some(ev) = user_exception(&mut vcpu.regs, trap.as_mut(), 13, 0) {
                     return ev;
                 }
                 continue;
@@ -780,36 +770,30 @@ fn pm_hardware_flags(r: &Regs) -> u32 {
 /// DR6.BS: the `#DB` was a single step.
 const DR6_BS: u32 = 1 << 14;
 
-/// Metal's `traps::user_exception`: reflect to registered Ring-3 `handler32`/`handler64`
+/// Metal's `traps::user_exception`: reflect to registered flat 32-bit Ring-3 handler
 /// (or return `Some(KernelEvent::Exception(vector))` if unset / already on handler stack).
-fn user_exception(regs: &mut Regs, trap_regs: Option<&mut Regs>, vector: u8, detail: u32) -> Option<KernelEvent> {
-    let cfg = USER_TRAP_CONFIG.with(|c| c.get());
+fn user_exception(regs: &mut Regs, trap: Option<&mut arch_abi::UserTrap<'_>>, vector: u8, detail: u32) -> Option<KernelEvent> {
     regs.int_num = u64::from(vector);
     regs.err_code = u64::from(detail);
-    let Some(dst) = trap_regs else {
+    let Some(trap) = trap else {
         return Some(KernelEvent::Exception(vector));
     };
-    if regs.mode() == UserMode::Mode64 {
-        return Some(KernelEvent::Exception(vector));
-    }
-    let Some((entry_eip, stack_page)) = cfg.handler32 else {
-        return Some(KernelEvent::Exception(vector));
-    };
+    trap.assert_well_formed();
     let on_stack = !regs.is_vm86()
         && regs.stack_seg() == arch_abi::USER_DS
-        && arch_abi::trap_config::in_stack_page(u64::from(regs.sp32()), u64::from(stack_page));
+        && arch_abi::trap_config::in_stack_page(u64::from(regs.sp32()), u64::from(trap.stack_page));
     if on_stack {
         return Some(KernelEvent::Exception(vector));
     }
-    let frame_va = stack_page
+    let frame_va = trap.stack_page
         .wrapping_add(4096)
         .wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
-    *dst = *regs;
+    *trap.regs = *regs;
     const CLEAR: u64 = (eflags::TF_FLAG | eflags::DF_FLAG | eflags::NT_FLAG | eflags::RF_FLAG
         | eflags::AC_FLAG | eflags::VM_FLAG) as u64;
     let flat = u64::from(arch_abi::USER_DS);
     regs.frame.cs = u64::from(arch_abi::USER_CS);
-    regs.frame.rip = u64::from(entry_eip);
+    regs.frame.rip = u64::from(trap.entry);
     regs.frame.ss = flat;
     regs.frame.rsp = u64::from(frame_va);
     regs.ds = flat;

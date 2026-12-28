@@ -410,17 +410,13 @@ lemma return_to_kernel_generic {E : Type} [EntryModel E]
     1. Syscall (`int_num = SYSCALL`, or `int_num = VEC_BREAKPOINT` in non-VM86 mode),
     2. Unhandled Exception escalation (`int_num ≤ LAST_EXCEPTION`, not `#PF`, and the
        active user-mode trap handler is `none`, including VM86 `VEC_BREAKPOINT`). -/
-def GuestTrapSpec {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
+def GuestTrapSpec {E : Type} [EntryModel E] (_ctx : arch_x86_core.core_state.Core (GenericHw E))
     (regs : arch_x86_core.arch_abi.Regs) : Prop :=
   (regs.int_num = arch_x86_core.trap.SYSCALL) ∨
-  (regs.int_num = arch_x86_core.trap.VEC_BREAKPOINT ∧
-    (arch_x86_core.arch_abi.Regs.mode regs ≠ ok arch_x86_core.arch_abi.UserMode.VM86 ∨
-     ctx.state.user_trap_config.handler32 = none)) ∨
+  (regs.int_num = arch_x86_core.trap.VEC_BREAKPOINT) ∨
   (regs.int_num ≤ arch_x86_core.trap.LAST_EXCEPTION ∧
     regs.int_num ≠ arch_x86_core.trap.VEC_PF ∧
-    regs.int_num ≠ arch_x86_core.trap.VEC_BREAKPOINT ∧
-    ctx.state.user_trap_config.handler64 = none ∧
-    ctx.state.user_trap_config.handler32 = none)
+    regs.int_num ≠ arch_x86_core.trap.VEC_BREAKPOINT)
 
 private lemma regs_mode_ok (regs : arch_x86_core.arch_abi.Regs) :
     ∃ um, arch_x86_core.arch_abi.Regs.mode regs = ok um := by
@@ -467,7 +463,7 @@ lemma guest_trap_generic {E : Type} [EntryModel E]
         ctx regs arch_x86_core.call.Request.Registers =
         ok (some ev, ctx, regs', arch_x86_core.call.Request.Registers) := by
   unfold arch_x86_core.dispatch.guest_trap
-  rcases htrap with hsys | ⟨hbp, hbp_cond⟩ | ⟨hle, hnpf, hnbp, hh64, hh32⟩
+  rcases htrap with hsys | hbp | ⟨hle, hnpf, hnbp⟩
   · -- Case 1: SYSCALL (256)
     have hirq : arch_x86_core.trap.is_hw_irq regs.int_num = ok false := by
       rw [hsys]; exact is_hw_irq_false arch_x86_core.trap.SYSCALL (Or.inr (by

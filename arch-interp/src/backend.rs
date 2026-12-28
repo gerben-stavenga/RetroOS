@@ -39,10 +39,6 @@ impl X86 for Interp {
         cfg!(feature = "kvm")
     }
 
-    fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
-        crate::cpu::swap_user_trap_config(cfg)
-    }
-
     fn load_ldt(&mut self, ldt: &[u64]) { crate::calls::arch_load_ldt(ldt) }
 
     fn set_tls_entry(&mut self, index: i32, base: u32, limit: u32, limit_in_pages: bool) -> i32 {
@@ -162,7 +158,7 @@ impl Memory for Interp {
 
 impl Core for Interp {
     #[allow(clippy::deref_addrof)]
-    fn execute(&mut self, regs: &mut Regs, fx: &mut arch_abi::FxState, trap_regs: Option<&mut Regs>, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+    fn execute(&mut self, regs: &mut Regs, fx: &mut arch_abi::FxState, trap: Option<arch_abi::UserTrap<'_>>, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
         crate::suite_control::gate();
         let mut guest_fx = if arch_ring0::fx_is_initialized(fx) {
             crate::machine::FxState(*arch_ring0::fx_bytes(fx))
@@ -171,7 +167,7 @@ impl Core for Interp {
         };
         let live = unsafe { &mut *(&raw mut vcpu::REGS) };
         core::mem::swap(&mut live.regs, regs);
-        let ev = crate::engine::execute(&mut guest_fx, trap_regs, max_time);
+        let ev = crate::engine::execute(&mut guest_fx, trap, max_time);
         *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
         arch_ring0::fx_set_initialized(fx);
         core::mem::swap(&mut live.regs, regs);

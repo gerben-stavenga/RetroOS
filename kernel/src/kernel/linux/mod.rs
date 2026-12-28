@@ -305,16 +305,10 @@ impl LinuxState {
     }
 
     /// The ring-3 trap reflection this process runs with, on any core.
-    pub fn trap_config(&self) -> arch_abi::UserTrapConfig {
-        arch_abi::UserTrapConfig { handler32: self.trap32, ..Default::default() }
-    }
-
-    pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
-        if self.trap32.is_some() {
-            self.comm.as_mut().map(|c| c.trap_regs_mut())
-        } else {
-            None
-        }
+    pub fn user_trap(&mut self) -> Option<arch_abi::UserTrap<'_>> {
+        let (entry, stack_page) = self.trap32?;
+        let regs = self.comm.as_mut()?.trap_regs_mut();
+        Some(arch_abi::UserTrap { entry, stack_page, regs })
     }
 
     pub fn ipc_ptr(&self) -> *mut [u8; arch_abi::PAGE_SIZE] {
@@ -342,7 +336,6 @@ impl LinuxState {
         machine.load_ldt(&[0]);
         self.ensure_comm_mapped(machine);
         crate::kernel::platform::set_active_ipc(self.ipc_ptr());
-        let _ = machine.swap_user_trap_config(self.trap_config());
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
                 self.tls_entry, self.tls_base,

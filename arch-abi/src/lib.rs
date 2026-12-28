@@ -10,7 +10,7 @@
 pub mod mapping;
 pub mod page_supply;
 pub use mapping::{MappingError, UserPage};
-pub use trap_config::UserTrapConfig;
+pub use trap_config::UserTrap;
 
 
 /// Number of scalar x86 I/O ports covered by the guest TSS bitmap. Ports at
@@ -453,15 +453,14 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
     /// exception, or monitored instruction), and return that event with the
     /// post-run registers and page-supply status.
     ///
-    /// When Ring-3 trap reflection is active (`UserTrapConfig`), `trap_regs`
-    /// points to Ring 1's kernel-aliased `Regs` slot inside the handler's stack
-    /// page so Ring 0 can write the reflected frame through a normal `&mut Regs`
-    /// without ever touching user memory.
+    /// When Ring-3 trap reflection is active, `trap` supplies the handler
+    /// entry/stack-page config together with Ring 1's kernel-aliased `&mut Regs`
+    /// slot so Ring 0 can write the reflected frame without touching user memory.
     fn execute(
         &mut self,
         regs: &mut Regs,
         fx: &mut FxState,
-        trap_regs: Option<&mut Regs>,
+        trap: Option<UserTrap<'_>>,
         io: &IoPolicy,
         max_time: core::time::Duration,
     ) -> (KernelEvent, page_supply::SupplyStatus);
@@ -502,10 +501,6 @@ pub trait X86 {
 
     /// Whether this CPU/backend supports executing 64-bit user code.
     fn user_64_supported(&self) -> bool;
-
-    /// Install the Ring-3 trap reflection (`handler32`, `handler64`) for what
-    /// runs next on this CPU, and hand back the one it replaces.
-    fn swap_user_trap_config(&mut self, cfg: UserTrapConfig) -> UserTrapConfig;
 }
 
 /// User address spaces, their mappings and supplied backing storage.
@@ -617,21 +612,22 @@ impl KernelEvent {
 pub mod trap_config {
     use crate::{PAGE_SIZE, Regs};
 
-    /// Optional Ring-3 trap reflection configuration for the active address space.
-    #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-    pub struct UserTrapConfig {
-        pub handler32: Option<(u32, u32)>,
-        pub handler64: Option<(u64, u64)>,
+    /// Optional flat 32-bit Ring-3 trap reflection target and kernel-aliased
+    /// `Regs` destination for a single `Core::execute` call.
+    #[derive(Debug)]
+    pub struct UserTrap<'a> {
+        pub entry: u32,
+        pub stack_page: u32,
+        pub regs: &'a mut Regs,
     }
 
-    impl UserTrapConfig {
-        pub fn assert_well_formed(&self) {
-            if let Some((_, page)) = self.handler32 {
-                assert!(u64::from(page) % PAGE_SIZE as u64 == 0, "handler32 stack page {page:#x} not page-aligned");
-            }
-            if let Some((_, page)) = self.handler64 {
-                assert!(page % PAGE_SIZE as u64 == 0, "handler64 stack page {page:#x} not page-aligned");
-            }
+    impl UserTrap<'_> {
+        pub fn assert_well_formed(&mut self) {
+            assert!(
+                u64::from(self.stack_page) % PAGE_SIZE as u64 == 0,
+                "handler stack page {:#x} not page-aligned",
+                self.stack_page,
+            );
         }
     }
 

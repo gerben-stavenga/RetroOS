@@ -32,10 +32,6 @@ impl Metal {
 }
 
 impl X86 for Metal {
-    fn swap_user_trap_config(&mut self, mut cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
-        unsafe { invoke(crate::arch_call::SET_USER_TRAP_CONFIG, &mut cfg); }
-        cfg
-    }
     fn inb(&mut self, port: u16) -> u8 { crate::x86::cpu().inb(port) }
 
     fn inw(&mut self, port: u16) -> u16 { crate::x86::cpu().inw(port) }
@@ -160,7 +156,7 @@ impl Core for Metal {
     }
 
     #[allow(clippy::deref_addrof)]
-    fn execute(&mut self, regs: &mut Regs, fx: &mut FxState, trap_regs: Option<&mut Regs>, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+    fn execute(&mut self, regs: &mut Regs, fx: &mut FxState, trap: Option<arch_abi::UserTrap<'_>>, io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
         let max_ns = max_time.as_nanos().min(u64::MAX as u128) as u64;
         if arch_x86::traps::has_pending_irqs() || !crate::irq::prepare_execute(max_ns) {
             return (KernelEvent::Irq, crate::memory::supply_status());
@@ -173,7 +169,7 @@ impl Core for Metal {
         crate::descriptors::install_io_policy(io);
         crate::exec_profile::time(ExecutionProfileStage::PolicyInstall);
         crate::exec_profile::time(ExecutionProfileStage::BridgeIn);
-        let (event, irq_vec) = calls::do_arch_execute_raw(regs, &mut guest_fx, trap_regs);
+        let (event, irq_vec) = calls::do_arch_execute_raw(regs, &mut guest_fx, trap);
         *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
         arch_ring0::fx_set_initialized(fx);
         crate::exec_profile::time(ExecutionProfileStage::BridgeOut);

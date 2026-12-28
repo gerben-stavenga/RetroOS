@@ -1996,7 +1996,7 @@ fn event_loop<A: crate::Core>(
                 let (event, supply) = machine.execute(
                     &mut ctx.regs,
                     &mut thread_mut.kernel.fx_state,
-                    thread_mut.personality.trap_regs_mut(),
+                    thread_mut.personality.user_trap(),
                     &ctx.io_policy,
                     core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())),
                 );

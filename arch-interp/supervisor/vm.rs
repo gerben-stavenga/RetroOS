@@ -127,7 +127,7 @@ fn ring1_loop() -> ! {
             // No physical device passthrough in this VM; all guest ports trap.
             descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
             let mut fx = arch_x86::x86::FxState(message.fx);
-            let trap_regs = if message.args[0] != 0 {
+            let trap = if message.args[0] != 0 {
                 let pa = message.args[0];
                 let pfn = pa / 4096;
                 let off = (pa & 4095) as usize;
@@ -140,11 +140,15 @@ fn ring1_loop() -> ! {
                     );
                     mapped_trap_pfn = pfn;
                 }
-                Some(unsafe { &mut *((TRAP_ALIAS_VA + off) as *mut arch_abi::Regs) })
+                Some(arch_abi::UserTrap {
+                    entry: message.args[1] as u32,
+                    stack_page: message.args[2] as u32,
+                    regs: unsafe { &mut *((TRAP_ALIAS_VA + off) as *mut arch_abi::Regs) },
+                })
             } else {
                 None
             };
-            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs, &mut fx, trap_regs);
+            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs, &mut fx, trap);
             message.fx = fx.0;
             message.result = [event as u64, extra, 0];
             continue;
@@ -177,14 +181,6 @@ fn operation(message: &mut Exchange) {
     let a = message.args;
     let count = a[1] as usize;
     match message.operation {
-        op::SET_USER_TRAP_CONFIG => {
-            let flags = a[0];
-            let mut cfg = arch_abi::UserTrapConfig {
-                handler32: (flags & 1 != 0).then_some((a[1] as u32, (a[1] >> 32) as u32)),
-                handler64: (flags & 2 != 0).then_some((a[2], a[3])),
-            };
-            call(arch_call::SET_USER_TRAP_CONFIG, &mut cfg);
-        }
         op::RESOLVE_USER_PAGE => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,

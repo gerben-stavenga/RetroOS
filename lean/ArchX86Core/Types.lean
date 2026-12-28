@@ -93,7 +93,7 @@ structure arch_abi.Regs where
   frame : arch_abi.Frame64
 
 /-- [arch_abi::KernelEvent]
-    Source: 'arch-abi/src/lib.rs', lines 579:0-579:20
+    Source: 'arch-abi/src/lib.rs', lines 574:0-574:20
     Name pattern: [arch_abi::KernelEvent]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::KernelEvent"]
@@ -102,17 +102,18 @@ inductive arch_abi.KernelEvent where
 | Syscall : arch_abi.KernelEvent
 | Exception : Std.U8 → arch_abi.KernelEvent
 
-/-- [arch_abi::trap_config::UserTrapConfig]
-    Source: 'arch-abi/src/lib.rs', lines 622:4-622:29
-    Name pattern: [arch_abi::trap_config::UserTrapConfig]
+/-- [arch_abi::trap_config::UserTrap]
+    Source: 'arch-abi/src/lib.rs', lines 618:4-618:27
+    Name pattern: [arch_abi::trap_config::UserTrap]
     Visibility: public -/
-@[rust_type "arch_abi::trap_config::UserTrapConfig"]
-structure arch_abi.trap_config.UserTrapConfig where
-  handler32 : Option (Std.U32 × Std.U32)
-  handler64 : Option (Std.U64 × Std.U64)
+@[rust_type "arch_abi::trap_config::UserTrap" (mutRegions := #[0])]
+structure arch_abi.trap_config.UserTrap where
+  entry : Std.U32
+  stack_page : Std.U32
+  regs : arch_abi.Regs
 
 /-- [arch_abi::ExecutionProfile]
-    Source: 'arch-abi/src/lib.rs', lines 654:0-654:27
+    Source: 'arch-abi/src/lib.rs', lines 650:0-650:27
     Name pattern: [arch_abi::ExecutionProfile]
     Visibility: public -/
 @[rust_type "arch_abi::ExecutionProfile"]
@@ -137,7 +138,7 @@ structure arch_abi.ExecutionProfile where
   kernel_fault_cycles : Std.U64
 
 /-- [arch_abi::ExecutionProfileStage]
-    Source: 'arch-abi/src/lib.rs', lines 694:0-694:30
+    Source: 'arch-abi/src/lib.rs', lines 690:0-690:30
     Name pattern: [arch_abi::ExecutionProfileStage]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::ExecutionProfileStage"]
@@ -615,14 +616,13 @@ structure x86_defs.Tss where
   iopb : Array Std.U8 125#usize
 
 /-- [arch_x86_core::core_state::CoreState]
-    Source: 'arch-x86/core/src/core_state.rs', lines 60:0-75:1
+    Source: 'arch-x86/core/src/core_state.rs', lines 60:0-74:1
     Visibility: public -/
 structure core_state.CoreState where
   paging : paging.CpuPaging
   supply : arch_ring0.PageSupply
   input : arch_abi.page_supply.PageInput
   ring1_regs : arch_abi.Regs
-  user_trap_config : arch_abi.trap_config.UserTrapConfig
   apic_id : Option Std.U32
   clean_fx : x86_defs.FxState
   gdt : Array Std.U64 20#usize
@@ -665,7 +665,7 @@ inductive call.CallOutcome where
 | Execute : call.CallOutcome
 
 /-- [arch_x86_core::call::SavedRoot]
-    Source: 'arch-x86/core/src/call.rs', lines 71:0-75:1
+    Source: 'arch-x86/core/src/call.rs', lines 70:0-74:1
     Visibility: public -/
 structure call.SavedRoot (E : Type _) where
   low : Slice E
@@ -701,7 +701,7 @@ structure frames.Request where
   result : Std.U64
 
 /-- [arch_x86_core::call::Request]
-    Source: 'arch-x86/core/src/call.rs', lines 79:0-94:1
+    Source: 'arch-x86/core/src/call.rs', lines 78:0-92:1
     Visibility: public -/
 @[discriminant isize]
 inductive call.Request (E : Type _) where
@@ -716,8 +716,7 @@ inductive call.Request (E : Type _) where
 | Activate : call.SavedRoot E → call.Request E
 | Fork : call.SavedRoot E → call.Request E
 | Frame : frames.Request → call.Request E
-| TrapConfig : arch_abi.trap_config.UserTrapConfig → call.Request E
-| TrapRegs : arch_abi.Regs → call.Request E
+| Trap : arch_abi.trap_config.UserTrap → call.Request E
 | Registers : call.Request E
 
 /-- [arch_x86_core::cpu::FxFormat]
@@ -813,7 +812,7 @@ def paging.map_supervisor.closure.closure (E : Type _) (H : Type _)
   Bool
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{closure}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure (H : Type _) (E : Type _) (Clause0_Guard :
   Type _) (Clause0_FaultSample : Type _) :=

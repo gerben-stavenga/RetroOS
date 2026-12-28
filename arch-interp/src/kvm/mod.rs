@@ -409,25 +409,6 @@ fn decode_seg_base(desc: u64) -> u32 {
     (((desc >> 16) & 0xFFFF) | (((desc >> 32) & 0xFF) << 16) | (((desc >> 56) & 0xFF) << 24)) as u32
 }
 impl X86 for Interp {
-    fn swap_user_trap_config(&mut self, cfg: arch_abi::UserTrapConfig) -> arch_abi::UserTrapConfig {
-        cfg.assert_well_formed();
-        // The VM holds the live copy; the host keeps the one it last installed.
-        thread_local! {
-            static INSTALLED: std::cell::Cell<arch_abi::UserTrapConfig> =
-                std::cell::Cell::new(arch_abi::UserTrapConfig::default());
-        }
-        let mut flags = 0u64;
-        let h32 = match cfg.handler32 {
-            Some((e, s)) => { flags |= 1; u64::from(e) | (u64::from(s) << 32) }
-            None => 0,
-        };
-        let (h64_e, h64_s) = match cfg.handler64 {
-            Some((e, s)) => { flags |= 2; (e, s) }
-            None => (0, 0),
-        };
-        request(op::SET_USER_TRAP_CONFIG, [flags, h32, h64_e, h64_s, 0, 0], |_| {}, |_| {});
-        INSTALLED.with(|c| c.replace(cfg))
-    }
     fn inb(&mut self, port: u16) -> u8 { crate::machine::inb(port) }
     fn inw(&mut self, port: u16) -> u16 { crate::machine::inw(port) }
     fn inl(&mut self, port: u16) -> u32 { crate::machine::inl(port) }

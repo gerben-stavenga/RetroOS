@@ -296,11 +296,11 @@ pub enum Personality<A: crate::Core> {
 }
 
 impl<A: crate::Core> Personality<A> {
-    pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
+    pub fn user_trap(&mut self) -> Option<arch_abi::UserTrap<'_>> {
         match self {
-            Self::Dos(d) => Some(d.comm.trap_regs_mut()),
-            Self::Linux(l) => l.trap_regs_mut(),
-            Self::Windows(w) => w.trap_regs_mut(),
+            Self::Dos(d) => Some(d.user_trap()),
+            Self::Linux(l) => l.user_trap(),
+            Self::Windows(w) => w.user_trap(),
         }
     }
 

@@ -62,7 +62,6 @@ pub struct CoreState {
     pub supply: PageSupply,
     pub input: PageInput,
     pub ring1_regs: Regs,
-    pub user_trap_config: arch_abi::UserTrapConfig,
     pub apic_id: Option<u32>,
     pub clean_fx: FxState,
     pub gdt: [u64; GDT_ENTRIES],
@@ -81,10 +80,6 @@ impl CoreState {
             supply: PageSupply::new(),
             input: PageInput::new(),
             ring1_regs: Regs::empty(),
-            user_trap_config: arch_abi::UserTrapConfig {
-                handler32: None,
-                handler64: None,
-            },
             apic_id: None,
             clean_fx: FxState::zeroed(),
             gdt: [0; GDT_ENTRIES],

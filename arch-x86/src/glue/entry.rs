@@ -69,8 +69,17 @@ fn transition<E: paging::NativeEntry>(
     {
         let raw = ctx.state.ring1_regs.rbx as u32 as usize;
         if raw != 0 {
-            assert!(raw >= crate::x86_defs::KERNEL_BASE, "EXECUTE trap_regs outside kernel half");
-            crate::call::Request::TrapRegs(unsafe { &mut *(raw as *mut arch_abi::Regs) })
+            assert!(raw >= crate::x86_defs::KERNEL_BASE, "EXECUTE trap outside kernel half");
+            let trap = unsafe { &mut *(raw as *mut arch_abi::UserTrap<'_>) };
+            assert!(
+                core::ptr::from_mut(trap.regs) as usize >= crate::x86_defs::KERNEL_BASE,
+                "EXECUTE trap.regs outside kernel half"
+            );
+            crate::call::Request::Trap(arch_abi::UserTrap {
+                entry: trap.entry,
+                stack_page: trap.stack_page,
+                regs: &mut *trap.regs,
+            })
         } else {
             crate::call::Request::Registers
         }

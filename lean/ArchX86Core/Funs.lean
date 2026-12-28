@@ -381,28 +381,28 @@ def arch_abi.Regs.is_vm86 (self : arch_abi.Regs) : Result Bool := do
   arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um arch_abi.UserMode.VM86
 
 /-- [arch_abi::{arch_abi::KernelEvent}::IRQ]
-    Source: 'arch-abi/src/lib.rs', lines 586:4-586:24
+    Source: 'arch-abi/src/lib.rs', lines 581:4-581:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::IRQ] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::IRQ"]
 def arch_abi.KernelEvent.IRQ : Std.U32 := 1#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::SYSCALL]
-    Source: 'arch-abi/src/lib.rs', lines 587:4-587:24
+    Source: 'arch-abi/src/lib.rs', lines 582:4-582:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::SYSCALL] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::SYSCALL"]
 def arch_abi.KernelEvent.SYSCALL : Std.U32 := 2#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::EXCEPTION]
-    Source: 'arch-abi/src/lib.rs', lines 588:4-588:24
+    Source: 'arch-abi/src/lib.rs', lines 583:4-583:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::EXCEPTION] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::EXCEPTION"]
 def arch_abi.KernelEvent.EXCEPTION : Std.U32 := 3#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::encode]:
-    Source: 'arch-abi/src/lib.rs', lines 591:4-591:37
+    Source: 'arch-abi/src/lib.rs', lines 586:4-586:37
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::encode]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::KernelEvent}::encode"]
@@ -417,64 +417,41 @@ def arch_abi.KernelEvent.encode
     let i2 ← lift (arch_abi.KernelEvent.EXCEPTION ||| i1)
     ok (i2, 0#u64)
 
-/-- [arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed]:
-    Source: 'arch-abi/src/lib.rs', lines 628:8-628:40
-    Name pattern: [arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed]
+/-- [arch_abi::trap_config::{arch_abi::trap_config::UserTrap<'_0>}::assert_well_formed]:
+    Source: 'arch-abi/src/lib.rs', lines 625:8-625:44
+    Name pattern: [arch_abi::trap_config::{arch_abi::trap_config::UserTrap<'0>}::assert_well_formed]
     Visibility: public -/
 @[rust_fun
-  "arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed"]
-def arch_abi.trap_config.UserTrapConfig.assert_well_formed
-  (self : arch_abi.trap_config.UserTrapConfig) : Result Unit := do
-  let _ ←
-    match self.handler32 with
-    | none => ok none
-    | some p =>
-      do
-      let (_, page) := p
-      let i ← lift (core.convert.num.FromU64U32.from page)
-      let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
-      let i2 ← i % i1
-      if i2 = 0#u64
-      then ok self.handler32
-      else
-        let a ←
-          core.fmt.rt.Argument.new_lower_hex U32.Insts.CoreFmtLowerHex page
-        let _ ←
-          core.fmt.Arguments.new
-            (Array.make 46#usize [
-              21#u8, 104#u8, 97#u8, 110#u8, 100#u8, 108#u8, 101#u8, 114#u8,
-              51#u8, 50#u8, 32#u8, 115#u8, 116#u8, 97#u8, 99#u8, 107#u8, 32#u8,
-              112#u8, 97#u8, 103#u8, 101#u8, 32#u8, 193#u8, 32#u8, 0#u8,
-              128#u8, 96#u8, 17#u8, 32#u8, 110#u8, 111#u8, 116#u8, 32#u8,
-              112#u8, 97#u8, 103#u8, 101#u8, 45#u8, 97#u8, 108#u8, 105#u8,
-              103#u8, 110#u8, 101#u8, 100#u8, 0#u8
-              ]) (Array.make 1#usize [ a ])
-        fail panic
-  match self.handler64 with
-  | none => ok ()
-  | some p =>
-    let (_, page) := p
-    let i ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
-    let i1 ← page % i
-    if i1 = 0#u64
-    then ok ()
-    else
-      let a ←
-        core.fmt.rt.Argument.new_lower_hex U64.Insts.CoreFmtLowerHex page
-      let _ ←
-        core.fmt.Arguments.new
-          (Array.make 46#usize [
-            21#u8, 104#u8, 97#u8, 110#u8, 100#u8, 108#u8, 101#u8, 114#u8,
-            54#u8, 52#u8, 32#u8, 115#u8, 116#u8, 97#u8, 99#u8, 107#u8, 32#u8,
-            112#u8, 97#u8, 103#u8, 101#u8, 32#u8, 193#u8, 32#u8, 0#u8, 128#u8,
-            96#u8, 17#u8, 32#u8, 110#u8, 111#u8, 116#u8, 32#u8, 112#u8, 97#u8,
-            103#u8, 101#u8, 45#u8, 97#u8, 108#u8, 105#u8, 103#u8, 110#u8,
-            101#u8, 100#u8, 0#u8
-            ]) (Array.make 1#usize [ a ])
-      fail panic
+  "arch_abi::trap_config::{arch_abi::trap_config::UserTrap<'0>}::assert_well_formed"]
+def arch_abi.trap_config.UserTrap.assert_well_formed
+  (self : arch_abi.trap_config.UserTrap) :
+  Result (arch_abi.trap_config.UserTrap × (arch_abi.trap_config.UserTrap →
+    arch_abi.trap_config.UserTrap))
+  := do
+  let i ← lift (core.convert.num.FromU64U32.from self.stack_page)
+  let i1 ← lift (UScalar.cast .U64 arch_abi.PAGE_SIZE)
+  let i2 ← i % i1
+  if i2 = 0#u64
+  then
+    let back := fun self1 => { self with regs := self1.regs }
+    ok (self, back)
+  else
+    let a ←
+      core.fmt.rt.Argument.new_lower_hex U32.Insts.CoreFmtLowerHex
+        self.stack_page
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 44#usize [
+          19#u8, 104#u8, 97#u8, 110#u8, 100#u8, 108#u8, 101#u8, 114#u8, 32#u8,
+          115#u8, 116#u8, 97#u8, 99#u8, 107#u8, 32#u8, 112#u8, 97#u8, 103#u8,
+          101#u8, 32#u8, 193#u8, 32#u8, 0#u8, 128#u8, 96#u8, 17#u8, 32#u8,
+          110#u8, 111#u8, 116#u8, 32#u8, 112#u8, 97#u8, 103#u8, 101#u8, 45#u8,
+          97#u8, 108#u8, 105#u8, 103#u8, 110#u8, 101#u8, 100#u8, 0#u8
+          ]) (Array.make 1#usize [ a ])
+    fail panic
 
 /-- [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
-    Source: 'arch-abi/src/lib.rs', lines 639:4-639:40
+    Source: 'arch-abi/src/lib.rs', lines 635:4-635:40
     Name pattern: [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
     Visibility: public -/
 @[global_simps, irreducible, rust_const
@@ -485,7 +462,7 @@ def arch_abi.trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64 := do
   ok (i &&& i1)
 
 /-- [arch_abi::trap_config::in_stack_page]:
-    Source: 'arch-abi/src/lib.rs', lines 644:4-644:65
+    Source: 'arch-abi/src/lib.rs', lines 640:4-640:65
     Name pattern: [arch_abi::trap_config::in_stack_page]
     Visibility: public -/
 @[rust_fun "arch_abi::trap_config::in_stack_page"]
@@ -499,7 +476,7 @@ def arch_abi.trap_config.in_stack_page
   else ok false
 
 /-- [arch_abi::{impl core::default::Default for arch_abi::ExecutionProfile}::default]:
-    Source: 'arch-abi/src/lib.rs', lines 653:22-653:29
+    Source: 'arch-abi/src/lib.rs', lines 649:22-649:29
     Name pattern: [arch_abi::{core::default::Default<arch_abi::ExecutionProfile>}::default]
     Visibility: public -/
 @[rust_fun
@@ -529,7 +506,7 @@ def arch_abi.ExecutionProfile.Insts.CoreDefaultDefault.default
     }
 
 /-- [arch_abi::raw::IO_POLICY_BYTES]
-    Source: 'arch-abi/src/lib.rs', lines 723:4-723:36
+    Source: 'arch-abi/src/lib.rs', lines 719:4-719:36
     Name pattern: [arch_abi::raw::IO_POLICY_BYTES]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::raw::IO_POLICY_BYTES"]
@@ -537,7 +514,7 @@ def arch_abi.raw.IO_POLICY_BYTES : Result Std.Usize :=
   arch_abi.IO_POLICY_BYTES_INNER
 
 /-- [arch_abi::raw::io_policy_bitmap]:
-    Source: 'arch-abi/src/lib.rs', lines 725:4-725:79
+    Source: 'arch-abi/src/lib.rs', lines 721:4-721:79
     Name pattern: [arch_abi::raw::io_policy_bitmap]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::io_policy_bitmap"]
@@ -546,7 +523,7 @@ def arch_abi.raw.io_policy_bitmap
   arch_abi.IoPolicy.denied_bytes policy
 
 /-- [arch_abi::raw::owned_page]:
-    Source: 'arch-abi/src/lib.rs', lines 728:4-728:47
+    Source: 'arch-abi/src/lib.rs', lines 724:4-724:47
     Name pattern: [arch_abi::raw::owned_page]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::owned_page"]
@@ -564,7 +541,7 @@ def arch_abi.page_supply.OwnedPage.into_number
   arch_abi.page_supply.OwnedPage.number self
 
 /-- [arch_abi::raw::page_number]:
-    Source: 'arch-abi/src/lib.rs', lines 730:4-730:46
+    Source: 'arch-abi/src/lib.rs', lines 726:4-726:46
     Name pattern: [arch_abi::raw::page_number]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::page_number"]
@@ -4095,96 +4072,90 @@ def call._ : Result Unit := do
 @[global_simps, irreducible]
 def call.arch_call.SUPPLY_PAGES : Std.U64 := 312#u64
 
-/-- [arch_x86_core::call::arch_call::SET_USER_TRAP_CONFIG]
-    Source: 'arch-x86/core/src/call.rs', lines 50:4-50:48
-    Visibility: public -/
-@[global_simps, irreducible]
-def call.arch_call.SET_USER_TRAP_CONFIG : Std.U64 := 316#u64
-
 /-- [arch_x86_core::call::arch_call::EDIT_MAPPINGS]
-    Source: 'arch-x86/core/src/call.rs', lines 51:4-51:41
+    Source: 'arch-x86/core/src/call.rs', lines 50:4-50:41
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.EDIT_MAPPINGS : Std.U64 := 309#u64
 
 /-- [arch_x86_core::call::arch_call::REPLACE_MAPPINGS]
-    Source: 'arch-x86/core/src/call.rs', lines 52:4-52:44
+    Source: 'arch-x86/core/src/call.rs', lines 51:4-51:44
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.REPLACE_MAPPINGS : Std.U64 := 303#u64
 
 /-- [arch_x86_core::call::arch_call::REFRESH_KERNEL]
-    Source: 'arch-x86/core/src/call.rs', lines 53:4-53:42
+    Source: 'arch-x86/core/src/call.rs', lines 52:4-52:42
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.REFRESH_KERNEL : Std.U64 := 300#u64
 
 /-- [arch_x86_core::call::arch_call::FRAME_OPERATION]
-    Source: 'arch-x86/core/src/call.rs', lines 54:4-54:43
+    Source: 'arch-x86/core/src/call.rs', lines 53:4-53:43
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.FRAME_OPERATION : Std.U64 := 297#u64
 
 /-- [arch_x86_core::call::arch_call::EXECUTE]
-    Source: 'arch-x86/core/src/call.rs', lines 55:4-55:35
+    Source: 'arch-x86/core/src/call.rs', lines 54:4-54:35
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.EXECUTE : Std.U64 := 256#u64
 
 /-- [arch_x86_core::call::arch_call::ACTIVATE]
-    Source: 'arch-x86/core/src/call.rs', lines 56:4-56:36
+    Source: 'arch-x86/core/src/call.rs', lines 55:4-55:36
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.ACTIVATE : Std.U64 := 257#u64
 
 /-- [arch_x86_core::call::arch_call::FORK]
-    Source: 'arch-x86/core/src/call.rs', lines 57:4-57:32
+    Source: 'arch-x86/core/src/call.rs', lines 56:4-56:32
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.FORK : Std.U64 := 261#u64
 
 /-- [arch_x86_core::call::arch_call::CLEAN]
-    Source: 'arch-x86/core/src/call.rs', lines 58:4-58:33
+    Source: 'arch-x86/core/src/call.rs', lines 57:4-57:33
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.CLEAN : Std.U64 := 262#u64
 
 /-- [arch_x86_core::call::arch_call::LOAD_LDT]
-    Source: 'arch-x86/core/src/call.rs', lines 59:4-59:36
+    Source: 'arch-x86/core/src/call.rs', lines 58:4-58:36
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.LOAD_LDT : Std.U64 := 277#u64
 
 /-- [arch_x86_core::call::arch_call::MAP_KERNEL_PHYSICAL]
-    Source: 'arch-x86/core/src/call.rs', lines 60:4-60:47
+    Source: 'arch-x86/core/src/call.rs', lines 59:4-59:47
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.MAP_KERNEL_PHYSICAL : Std.U64 := 278#u64
 
 /-- [arch_x86_core::call::arch_call::SET_TLS_ENTRY]
-    Source: 'arch-x86/core/src/call.rs', lines 61:4-61:41
+    Source: 'arch-x86/core/src/call.rs', lines 60:4-60:41
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.SET_TLS_ENTRY : Std.U64 := 279#u64
 
 /-- [arch_x86_core::call::arch_call::HALT]
-    Source: 'arch-x86/core/src/call.rs', lines 62:4-62:32
+    Source: 'arch-x86/core/src/call.rs', lines 61:4-61:32
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.HALT : Std.U64 := 287#u64
 
 /-- [arch_x86_core::call::arch_call::HALT_UNTIL_IRQ]
-    Source: 'arch-x86/core/src/call.rs', lines 63:4-63:42
+    Source: 'arch-x86/core/src/call.rs', lines 62:4-62:42
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.HALT_UNTIL_IRQ : Std.U64 := 294#u64
 
 /-- [arch_x86_core::call::arch_call::RDMSR]
-    Source: 'arch-x86/core/src/call.rs', lines 64:4-64:33
+    Source: 'arch-x86/core/src/call.rs', lines 63:4-63:33
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.RDMSR : Std.U64 := 313#u64
 
 /-- [arch_x86_core::call::arch_call::WRMSR]
-    Source: 'arch-x86/core/src/call.rs', lines 65:4-65:33
+    Source: 'arch-x86/core/src/call.rs', lines 64:4-64:33
     Visibility: public -/
 @[global_simps, irreducible] def call.arch_call.WRMSR : Std.U64 := 314#u64
 
 /-- [arch_x86_core::call::arch_call::RESOLVE_USER_PAGE]
-    Source: 'arch-x86/core/src/call.rs', lines 66:4-66:45
+    Source: 'arch-x86/core/src/call.rs', lines 65:4-65:45
     Visibility: public -/
 @[global_simps, irreducible]
 def call.arch_call.RESOLVE_USER_PAGE : Std.U64 := 315#u64
@@ -4274,7 +4245,7 @@ def paging.CpuPaging.new : Result paging.CpuPaging := do
     }
 
 /-- [arch_x86_core::core_state::{arch_x86_core::core_state::CoreState}::new]:
-    Source: 'arch-x86/core/src/core_state.rs', lines 78:4-96:5
+    Source: 'arch-x86/core/src/core_state.rs', lines 77:4-91:5
     Visibility: public -/
 def core_state.CoreState.new : Result core_state.CoreState := do
   let cp ← paging.CpuPaging.new
@@ -4292,7 +4263,6 @@ def core_state.CoreState.new : Result core_state.CoreState := do
       supply := ps,
       input := pi,
       ring1_regs := r,
-      user_trap_config := { handler32 := none, handler64 := none },
       apic_id := none,
       clean_fx := fs,
       gdt := a,
@@ -4303,7 +4273,7 @@ def core_state.CoreState.new : Result core_state.CoreState := do
     }
 
 /-- [arch_x86_core::core_state::supply_pages_in]:
-    Source: 'arch-x86/core/src/core_state.rs', lines 99:0-105:1
+    Source: 'arch-x86/core/src/core_state.rs', lines 94:0-100:1
     Visibility: public -/
 def core_state.supply_pages_in
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -4319,7 +4289,7 @@ def core_state.supply_pages_in
   ok ((needed, pages1), { hw := t, state := { ctx.state with supply := ps } })
 
 /-- [arch_x86_core::core_state::physical_page_limit_for]:
-    Source: 'arch-x86/core/src/core_state.rs', lines 108:0-113:1
+    Source: 'arch-x86/core/src/core_state.rs', lines 103:0-108:1
     Visibility: public -/
 def core_state.physical_page_limit_for
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -12146,7 +12116,7 @@ def frames.handle
   | _ => ok (ctx, { request with result := 0#u64 })
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
 def
   dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12161,7 +12131,7 @@ def
   ok (tupled_args <= i1)
 
 /-- Trait implementation: [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
   : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12175,7 +12145,7 @@ def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
 }
 
 /-- [arch_x86_core::dispatch::is_allowed_ring1_msr]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 315:0-317:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 298:0-300:1 -/
 def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   let ri ← core.ops.range.RangeInclusive.new 2048#u32 2111#u32
   let b ←
@@ -12186,7 +12156,7 @@ def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   else ok (msr = 1760#u32)
 
 /-- [arch_x86_core::dispatch::arch_dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 320:0-395:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 303:0-374:1 -/
 def dispatch.arch_dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12231,13 +12201,7 @@ def dispatch.arch_dispatch
     let (ctx1, req1) ←
       frames.handle hardwareHardwareInst pagingEntryInst ctx req
     ok (call.CallOutcome.Complete, ctx1, regs, call.Request.Frame req1)
-  | call.Request.TrapConfig cfg =>
-    arch_abi.trap_config.UserTrapConfig.assert_well_formed cfg
-    let (utc, cfg1) := core.mem.swap ctx.state.user_trap_config cfg
-    ok (call.CallOutcome.Complete,
-      { ctx with state := { ctx.state with user_trap_config := utc } }, regs,
-      call.Request.TrapConfig cfg1)
-  | call.Request.TrapRegs _ => fail panic
+  | call.Request.Trap _ => fail panic
   | call.Request.Registers =>
     match regs.rax with
     | 300#uscalar =>
@@ -12385,12 +12349,12 @@ def trap.is_hw_irq (vector : Std.U64) : Result Bool := do
   else ok false
 
 /-- [arch_x86_core::dispatch::reflect_or_escalate]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 171:0-219:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 171:0-202:1 -/
 def dispatch.reflect_or_escalate
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (regs : arch_abi.Regs) (request : call.Request E)
+  (_ctx : core_state.Core H) (regs : arch_abi.Regs) (request : call.Request E)
   (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64) :
   Result ((Option arch_abi.KernelEvent) × (core_state.Core H) × arch_abi.Regs
     × (call.Request E))
@@ -12399,148 +12363,100 @@ def dispatch.reflect_or_escalate
   let i1 ← lift (core.convert.num.FromU64U32.from error_code)
   match request with
   | call.Request.Edit _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Replace _ _ _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Resolve _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Supply _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Activate _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Fork _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
   | call.Request.Frame _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, request)
-  | call.Request.TrapConfig _ =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-      { regs with cr2, int_num := i, err_code := i1 }, request)
-  | call.Request.TrapRegs _ =>
-    let um ←
-      arch_abi.Regs.mode { regs with cr2, int_num := i, err_code := i1 }
+  | call.Request.Trap ut =>
+    let (trap, assert_well_formed_back) ←
+      arch_abi.trap_config.UserTrap.assert_well_formed ut
     let b ←
-      arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um
-        arch_abi.UserMode.Mode64
-    if b
-    then
-      match ctx.state.user_trap_config.handler64 with
-      | none =>
-        ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2, int_num := i, err_code := i1 }, request)
-      | some p =>
-        let (entry_rip, stack_page) := p
-        let b1 ← arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page
-        if b1
-        then
-          ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-            { regs with cr2, int_num := i, err_code := i1 }, request)
-        else
-          let i2 ← lift (core.num.U64.wrapping_add stack_page 4096#u64)
-          let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
-          let frame_va ← lift (core.num.U64.wrapping_sub i2 i3)
-          let i4 ← lift (UScalar.cast .U64 arch_abi.USER_CS64)
-          let i5 ← lift (UScalar.cast .U64 arch_abi.USER_DS)
-          let i6 ← lift (core.convert.num.FromU64U8.from vector)
-          let i7 ← dispatch.CLEAR_EXC_RFLAGS
-          let i8 ← lift (~~~ i7)
-          let i9 ← lift (regs.frame.rflags &&& i8)
-          ok (none, ctx,
-            {
-              regs
-                with
-                rdi := frame_va,
-                rsi := i6,
-                cr2,
-                int_num := i,
-                err_code := i1,
-                frame :=
-                  {
-                    rip := entry_rip,
-                    cs := i4,
-                    rflags := i9,
-                    rsp := frame_va,
-                    ss := i5
-                  }
-            }, call.Request.TrapRegs
-            { regs with cr2, int_num := i, err_code := i1 })
-    else
-      match ctx.state.user_trap_config.handler32 with
-      | none =>
-        ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2, int_num := i, err_code := i1 }, request)
-      | some p =>
-        let (entry_eip, stack_page) := p
+      arch_abi.Regs.is_vm86 { regs with cr2, int_num := i, err_code := i1 }
+    let (f, on_stack) ←
+      if b
+      then ok (regs.frame, false)
+      else
+        do
+        let i2 ← lift (UScalar.cast .U16 regs.frame.ss)
         let b1 ←
-          arch_abi.Regs.is_vm86 { regs with cr2, int_num := i, err_code := i1 }
-        let (f, on_stack) ←
-          if b1
-          then ok (regs.frame, false)
-          else
+          if i2 = arch_abi.USER_DS
+          then
             do
-            let i2 ← lift (UScalar.cast .U16 regs.frame.ss)
-            let b2 ←
-              if i2 = arch_abi.USER_DS
-              then
-                do
-                let i3 ← lift (regs.frame.rsp &&& 4294967295#u64)
-                let i4 ← lift (core.convert.num.FromU64U32.from stack_page)
-                arch_abi.trap_config.in_stack_page i3 i4
-              else ok false
-            ok (regs.frame, b2)
-        if on_stack
-        then
-          ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-            { regs with cr2, int_num := i, err_code := i1, frame := f },
-            request)
-        else
-          let i2 ← lift (core.num.U32.wrapping_add stack_page 4096#u32)
-          let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
-          let i4 ← lift (UScalar.cast .U32 i3)
-          let frame_va ← lift (core.num.U32.wrapping_sub i2 i4)
-          let flat_ds ← lift (UScalar.cast .U64 arch_abi.USER_DS)
-          let i5 ← lift (UScalar.cast .U64 arch_abi.USER_CS)
-          let i6 ← lift (core.convert.num.FromU64U32.from entry_eip)
-          let i7 ← lift (core.convert.num.FromU64U32.from frame_va)
-          let i8 ← lift (core.convert.num.FromU64U8.from vector)
-          let i9 ← dispatch.CLEAR_EXC_RFLAGS
-          let i10 ← lift (~~~ i9)
-          let i11 ← lift (f.rflags &&& i10)
-          let i12 ← arch_abi.eflags.IF_FLAG
-          let i13 ← arch_abi.eflags.FIXED_ONE
-          let i14 ← lift (i12 ||| i13)
-          let i15 ← lift (core.convert.num.FromU64U32.from i14)
-          let i16 ← lift (i11 ||| i15)
-          ok (none, ctx,
-            {
-              regs
-                with
-                gs := flat_ds,
-                fs := flat_ds,
-                es := flat_ds,
-                ds := flat_ds,
-                cr2,
-                rax := i8,
-                int_num := i,
-                err_code := i1,
-                frame :=
-                  {
-                    rip := i6,
-                    cs := i5,
-                    rflags := i16,
-                    rsp := i7,
-                    ss := flat_ds
-                  }
-            }, call.Request.TrapRegs
-            { regs with cr2, int_num := i, err_code := i1, frame := f })
+            let i3 ← lift (regs.frame.rsp &&& 4294967295#u64)
+            let i4 ← lift (core.convert.num.FromU64U32.from trap.stack_page)
+            arch_abi.trap_config.in_stack_page i3 i4
+          else ok false
+        ok (regs.frame, b1)
+    if on_stack
+    then
+      ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
+        { regs with cr2, int_num := i, err_code := i1, frame := f },
+        call.Request.Trap
+        { ut with regs := (assert_well_formed_back trap).regs })
+    else
+      let i2 ← lift (core.num.U32.wrapping_add trap.stack_page 4096#u32)
+      let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
+      let i4 ← lift (UScalar.cast .U32 i3)
+      let frame_va ← lift (core.num.U32.wrapping_sub i2 i4)
+      let flat_ds ← lift (UScalar.cast .U64 arch_abi.USER_DS)
+      let i5 ← lift (UScalar.cast .U64 arch_abi.USER_CS)
+      let i6 ← lift (core.convert.num.FromU64U32.from trap.entry)
+      let i7 ← lift (core.convert.num.FromU64U32.from frame_va)
+      let i8 ← lift (core.convert.num.FromU64U8.from vector)
+      let i9 ← dispatch.CLEAR_EXC_RFLAGS
+      let i10 ← lift (~~~ i9)
+      let i11 ← lift (f.rflags &&& i10)
+      let i12 ← arch_abi.eflags.IF_FLAG
+      let i13 ← arch_abi.eflags.FIXED_ONE
+      let i14 ← lift (i12 ||| i13)
+      let i15 ← lift (core.convert.num.FromU64U32.from i14)
+      let i16 ← lift (i11 ||| i15)
+      ok (none, _ctx,
+        {
+          regs
+            with
+            gs := flat_ds,
+            fs := flat_ds,
+            es := flat_ds,
+            ds := flat_ds,
+            cr2,
+            rax := i8,
+            int_num := i,
+            err_code := i1,
+            frame :=
+              { rip := i6, cs := i5, rflags := i16, rsp := i7, ss := flat_ds }
+        }, call.Request.Trap
+        {
+          ut
+            with
+            regs :=
+              (assert_well_formed_back
+                {
+                  trap
+                    with
+                    regs :=
+                      { regs with cr2, int_num := i, err_code := i1, frame := f
+                      }
+                }).regs
+        })
   | call.Request.Registers =>
-    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+    ok (some (arch_abi.KernelEvent.Exception vector), _ctx,
       { regs with cr2, int_num := i, err_code := i1 }, call.Request.Registers)
 
 /-- [arch_x86_core::x86_defs::{impl core::clone::Clone for arch_x86_core::x86_defs::FxState}::clone]:
@@ -12762,7 +12678,7 @@ def dispatch.ack_and_queue_irq
   else ok hw
 
 /-- [arch_x86_core::dispatch::isr_handler_ring1]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 260:0-287:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 243:0-270:1 -/
 def dispatch.isr_handler_ring1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12940,7 +12856,7 @@ def high_paging.fault
   else ok (false, ctx)
 
 /-- [arch_x86_core::dispatch::try_handle_page_fault]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 289:0-305:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 272:0-288:1 -/
 def dispatch.try_handle_page_fault
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12985,7 +12901,7 @@ def dispatch.try_handle_page_fault
               i3 error legacy
 
 /-- [arch_x86_core::dispatch::guest_trap]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 221:0-258:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 204:0-241:1 -/
 def dispatch.guest_trap
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -13562,7 +13478,7 @@ def dispatch.dispatch
     ok (b2, ctx5, regs4, request1)
 
 /-- [arch_x86_core::dispatch::handle_ring0]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 307:0-313:1
+    Source: 'arch-x86/core/src/dispatch.rs', lines 290:0-296:1
     Visibility: public -/
 def dispatch.handle_ring0
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}

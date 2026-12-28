@@ -58,7 +58,6 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
                 root.write_bytes(0, 1);
                 Request::Fork(E::saved(&mut *root))
             }
-            SET_USER_TRAP_CONFIG => Request::TrapConfig(&mut *ptr.cast()),
             _ => Request::Registers,
         }
     }

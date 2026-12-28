@@ -234,8 +234,8 @@ impl<A: crate::Core> WindowsProcess<A> {
     }
     pub(crate) fn needs_io_poll(&self) -> bool { threads::needs_io_poll(&self.state.threads) }
 
-    pub fn trap_regs_mut(&mut self) -> Option<&mut Regs> {
-        self.dos.as_mut().map(|d| d.comm.trap_regs_mut())
+    pub fn user_trap(&mut self) -> Option<arch_abi::UserTrap<'_>> {
+        self.dos.as_mut().map(|d| d.user_trap())
     }
 
     pub fn on_resume(&mut self, machine: &mut A) {
@@ -245,11 +245,8 @@ impl<A: crate::Core> WindowsProcess<A> {
                 if src != 0 { *dst = src; }
             }
             dos.pc.vga.resume_vram(machine);
-            let _ = machine.swap_user_trap_config(crate::kernel::dos::dos_trap_config());
             crate::kernel::dos::planar::install(machine, &dos.pc.vga, &mut dos.runtime);
             dos.runtime.publish(machine);
-        } else {
-            let _ = machine.swap_user_trap_config(arch_abi::UserTrapConfig::default());
         }
     }
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs) {

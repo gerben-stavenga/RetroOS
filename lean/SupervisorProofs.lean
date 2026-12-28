@@ -121,137 +121,93 @@ theorem reflect_or_escalate_no_trap_regs_escalates {H E G F : Type}
   unfold arch_x86_core.dispatch.reflect_or_escalate
   simp only [lift, Std.bind_ok]
 
-/-- **Theorem 3b (`dispatch.reflect_or_escalate` 64-bit: No Handler → Escalates to Ring 1)**: -/
-theorem reflect_or_escalate_64_no_handler {H E G F : Type}
+/-- **Theorem 3b (`dispatch.reflect_or_escalate`: Already On Stack Page → Escalates)**:
+    Prevents infinite double-fault loops when the flat 32-bit Ring-3 handler itself faults! -/
+theorem reflect_or_escalate_on_stack_escalates {H E G F : Type}
     (HI : arch_x86_core.hardware.Hardware H E G F)
     (EI : arch_x86_core.paging.Entry E)
     (ctx : arch_x86_core.core_state.Core H)
-    (regs dst : arch_x86_core.arch_abi.Regs)
+    (regs : arch_x86_core.arch_abi.Regs)
+    (trap : arch_x86_core.arch_abi.trap_config.UserTrap)
     (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64)
-    (hmode64 : arch_x86_core.arch_abi.Regs.mode
+    (hwf : arch_x86_core.arch_abi.trap_config.UserTrap.assert_well_formed trap = ok (trap, id))
+    (hvm : arch_x86_core.arch_abi.Regs.is_vm86
       { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                  err_code := core.convert.num.FromU64U32.from error_code } =
-      ok arch_x86_core.arch_abi.UserMode.Mode64)
-    (hnone : ctx.state.user_trap_config.handler64 = none) :
+                  err_code := core.convert.num.FromU64U32.from error_code } = ok false)
+    (hss : UScalar.cast .U16 regs.frame.ss = arch_x86_core.arch_abi.USER_DS)
+    (hon : arch_x86_core.arch_abi.trap_config.in_stack_page
+      (regs.frame.rsp &&& 4294967295#u64) (core.convert.num.FromU64U32.from trap.stack_page) = ok true) :
     arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
-      (arch_x86_core.call.Request.TrapRegs dst) vector error_code cr2 =
+      (arch_x86_core.call.Request.Trap trap) vector error_code cr2 =
       ok (some (arch_x86_core.arch_abi.KernelEvent.Exception vector), ctx,
           { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
                       err_code := core.convert.num.FromU64U32.from error_code },
-          arch_x86_core.call.Request.TrapRegs dst) := by
+          arch_x86_core.call.Request.Trap trap) := by
   unfold arch_x86_core.dispatch.reflect_or_escalate
-  simp only [lift, Std.bind_ok, hmode64]
-  have heq64 : arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-      arch_x86_core.arch_abi.UserMode.Mode64 arch_x86_core.arch_abi.UserMode.Mode64 = ok true := by
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
-  rw [heq64, Std.bind_ok]
-  simp only [↓reduceIte, hnone]
+  simp [lift, hwf, hvm, hss, hon]
 
-/-- **Theorem 3c (`dispatch.reflect_or_escalate` 64-bit: Already On Stack Page → Escalates)**:
-    Prevents infinite double-fault loops when the user trap handler itself faults! -/
-theorem reflect_or_escalate_64_on_stack_escalates {H E G F : Type}
+/-- **Theorem 3c (`dispatch.reflect_or_escalate`: Successful Reflection to Flat 32-bit Ring-3 Handler)**:
+    When Ring 1 supplies `Request.Trap trap` and the interrupted guest is not already on
+    `trap.stack_page` (either VM86, non-`USER_DS` stack, or `ESP` outside `trap.stack_page`),
+    `reflect_or_escalate` writes ONLY to the kernel-aliased `trap.regs` slot (leaving `ctx`
+    and all hardware/user memory untouched!) and returns `none` (resume Ring 3) with flat
+    `USER_CS:trap.entry`, `USER_DS:frame_va`, `ds/es/fs/gs = USER_DS`, `rax = vector`, and
+    `rflags = (rflags &&& ~~~CLEAR_EXC_RFLAGS) ||| (IF_FLAG ||| FIXED_ONE)`. -/
+theorem reflect_or_escalate_reflects {H E G F : Type}
     (HI : arch_x86_core.hardware.Hardware H E G F)
     (EI : arch_x86_core.paging.Entry E)
     (ctx : arch_x86_core.core_state.Core H)
-    (regs dst : arch_x86_core.arch_abi.Regs)
-    (vector : Std.U8) (error_code : Std.U32) (cr2 entry_rip stack_page : Std.U64)
-    (hmode64 : arch_x86_core.arch_abi.Regs.mode
-      { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                  err_code := core.convert.num.FromU64U32.from error_code } =
-      ok arch_x86_core.arch_abi.UserMode.Mode64)
-    (hcfg : ctx.state.user_trap_config.handler64 = some (entry_rip, stack_page))
-    (hon : arch_x86_core.arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page = ok true) :
-    arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
-      (arch_x86_core.call.Request.TrapRegs dst) vector error_code cr2 =
-      ok (some (arch_x86_core.arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                      err_code := core.convert.num.FromU64U32.from error_code },
-          arch_x86_core.call.Request.TrapRegs dst) := by
-  unfold arch_x86_core.dispatch.reflect_or_escalate
-  simp only [lift, Std.bind_ok, hmode64]
-  have heq64 : arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-      arch_x86_core.arch_abi.UserMode.Mode64 arch_x86_core.arch_abi.UserMode.Mode64 = ok true := by
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
-  rw [heq64, Std.bind_ok]
-  simp [hcfg, hon]
-
-/-- **Theorem 3d (`dispatch.reflect_or_escalate` 64-bit: Successful Reflection to Ring-3 Handler)**:
-    When `handler64 = some (entry_rip, stack_page)`, guest is not already on `stack_page`,
-    and Ring 1 supplied `Request.TrapRegs dst`, `reflect_or_escalate` writes ONLY to the
-    kernel-aliased `TrapRegs` slot (leaving `ctx` and all hardware/user memory untouched!)
-    and returns `none` (resume Ring 3) with `rip = entry_rip`, `rsp = rdi = frame_va`,
-    `rsi = vector`, `cs = USER_CS64`, `ss = USER_DS`, and `rflags &&& ~~~CLEAR_EXC_RFLAGS`. -/
-theorem reflect_or_escalate_64_reflects {H E G F : Type}
-    (HI : arch_x86_core.hardware.Hardware H E G F)
-    (EI : arch_x86_core.paging.Entry E)
-    (ctx : arch_x86_core.core_state.Core H)
-    (regs dst : arch_x86_core.arch_abi.Regs)
-    (vector : Std.U8) (error_code : Std.U32) (cr2 entry_rip stack_page fsz clr : Std.U64)
-    (hmode64 : arch_x86_core.arch_abi.Regs.mode
-      { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                  err_code := core.convert.num.FromU64U32.from error_code } =
-      ok arch_x86_core.arch_abi.UserMode.Mode64)
-    (hcfg : ctx.state.user_trap_config.handler64 = some (entry_rip, stack_page))
-    (hoff : arch_x86_core.arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page = ok false)
+    (regs : arch_x86_core.arch_abi.Regs)
+    (trap : arch_x86_core.arch_abi.trap_config.UserTrap)
+    (vector : Std.U8) (error_code : Std.U32) (cr2 fsz clr : Std.U64) (iff fone : Std.U32)
+    (hwf : arch_x86_core.arch_abi.trap_config.UserTrap.assert_well_formed trap = ok (trap, id))
+    (hoff :
+      (arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok true) ∨
+      (arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok false ∧
+       UScalar.cast .U16 regs.frame.ss ≠ arch_x86_core.arch_abi.USER_DS) ∨
+      (arch_x86_core.arch_abi.Regs.is_vm86
+        { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
+                    err_code := core.convert.num.FromU64U32.from error_code } = ok false ∧
+       UScalar.cast .U16 regs.frame.ss = arch_x86_core.arch_abi.USER_DS ∧
+       arch_x86_core.arch_abi.trap_config.in_stack_page
+         (regs.frame.rsp &&& 4294967295#u64) (core.convert.num.FromU64U32.from trap.stack_page) = ok false))
     (hfsz : arch_x86_core.arch_abi.trap_config.REGS_FRAME_STACK_SIZE = ok fsz)
-    (hclr : arch_x86_core.dispatch.CLEAR_EXC_RFLAGS = ok clr) :
+    (hclr : arch_x86_core.dispatch.CLEAR_EXC_RFLAGS = ok clr)
+    (hiff : arch_x86_core.arch_abi.eflags.IF_FLAG = ok iff)
+    (hfone : arch_x86_core.arch_abi.eflags.FIXED_ONE = ok fone) :
     let regs_dumped := { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
                                    err_code := core.convert.num.FromU64U32.from error_code }
-    let frame_va := core.num.U64.wrapping_sub (core.num.U64.wrapping_add stack_page 4096#u64) fsz
+    let frame_va := core.num.U32.wrapping_sub (core.num.U32.wrapping_add trap.stack_page 4096#u32) (UScalar.cast .U32 fsz)
+    let flat_ds := UScalar.cast .U64 arch_x86_core.arch_abi.USER_DS
     arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
-      (arch_x86_core.call.Request.TrapRegs dst) vector error_code cr2 =
+      (arch_x86_core.call.Request.Trap trap) vector error_code cr2 =
       ok (none, ctx,
           { regs with
-            rdi := frame_va,
-            rsi := core.convert.num.FromU64U8.from vector,
+            gs := flat_ds,
+            fs := flat_ds,
+            es := flat_ds,
+            ds := flat_ds,
+            rax := core.convert.num.FromU64U8.from vector,
             cr2 := cr2,
             int_num := core.convert.num.FromU64U8.from vector,
             err_code := core.convert.num.FromU64U32.from error_code,
             frame := {
-              rip := entry_rip,
-              cs := UScalar.cast .U64 arch_x86_core.arch_abi.USER_CS64,
-              rflags := regs.frame.rflags &&& (~~~ clr),
-              rsp := frame_va,
-              ss := UScalar.cast .U64 arch_x86_core.arch_abi.USER_DS
+              rip := core.convert.num.FromU64U32.from trap.entry,
+              cs := UScalar.cast .U64 arch_x86_core.arch_abi.USER_CS,
+              rflags := (regs.frame.rflags &&& (~~~ clr)) ||| core.convert.num.FromU64U32.from (iff ||| fone),
+              rsp := core.convert.num.FromU64U32.from frame_va,
+              ss := flat_ds
             } },
-          arch_x86_core.call.Request.TrapRegs regs_dumped) := by
+          arch_x86_core.call.Request.Trap { trap with regs := regs_dumped }) := by
   unfold arch_x86_core.dispatch.reflect_or_escalate
-  simp only [lift, Std.bind_ok, hmode64]
-  have heq64 : arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-      arch_x86_core.arch_abi.UserMode.Mode64 arch_x86_core.arch_abi.UserMode.Mode64 = ok true := by
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
-  rw [heq64, Std.bind_ok]
-  simp [hcfg, hoff, hfsz, hclr]
-
-/-- **Theorem 3e (`dispatch.reflect_or_escalate` 32-bit/VM86: No Handler → Escalates to Ring 1)**: -/
-theorem reflect_or_escalate_32_no_handler {H E G F : Type}
-    (HI : arch_x86_core.hardware.Hardware H E G F)
-    (EI : arch_x86_core.paging.Entry E)
-    (ctx : arch_x86_core.core_state.Core H)
-    (regs dst : arch_x86_core.arch_abi.Regs)
-    (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64)
-    (hmode32 : arch_x86_core.arch_abi.Regs.mode
-      { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                  err_code := core.convert.num.FromU64U32.from error_code } =
-      ok arch_x86_core.arch_abi.UserMode.Mode32)
-    (hnone : ctx.state.user_trap_config.handler32 = none) :
-    arch_x86_core.dispatch.reflect_or_escalate HI EI ctx regs
-      (arch_x86_core.call.Request.TrapRegs dst) vector error_code cr2 =
-      ok (some (arch_x86_core.arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2 := cr2, int_num := core.convert.num.FromU64U8.from vector,
-                      err_code := core.convert.num.FromU64U32.from error_code },
-          arch_x86_core.call.Request.TrapRegs dst) := by
-  unfold arch_x86_core.dispatch.reflect_or_escalate
-  simp only [lift, Std.bind_ok, hmode32]
-  have hneq64 : arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-      arch_x86_core.arch_abi.UserMode.Mode32 arch_x86_core.arch_abi.UserMode.Mode64 = ok false := by
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
-  rw [hneq64, Std.bind_ok]
-  simp only [Bool.false_eq_true, ↓reduceIte, hnone]
+  rcases hoff with hvm | ⟨hvm, hss⟩ | ⟨hvm, hss, hsp⟩
+  · simp [lift, hwf, hvm, hfsz, hclr, hiff, hfone]
+  · simp [lift, hwf, hvm, hss, hfsz, hclr, hiff, hfone]
+  · simp [lift, hwf, hvm, hss, hsp, hfsz, hclr, hiff, hfone]
 
 -- ============================================================================
 -- 2. `dispatch.isr_handler_ring1` (Ring-1 Hardware IRQ Routing)
@@ -414,23 +370,6 @@ theorem arch_dispatch_activate {H E G F : Type}
   unfold arch_x86_core.dispatch.arch_dispatch
   dsimp only
   rw [hact, Std.bind_ok]; rfl
-
-theorem arch_dispatch_trap_config {H E G F : Type}
-    (HI : arch_x86_core.hardware.Hardware H E G F)
-    (EI : arch_x86_core.paging.Entry E)
-    (ctx : arch_x86_core.core_state.Core H)
-    (kcall : arch_x86_core.call.KernelCall)
-    (cfg : arch_x86_core.arch_abi.trap_config.UserTrapConfig)
-    (hwf : arch_x86_core.arch_abi.trap_config.UserTrapConfig.assert_well_formed cfg = ok ()) :
-    arch_x86_core.dispatch.arch_dispatch HI EI ctx kcall (arch_x86_core.call.Request.TrapConfig cfg) =
-      ok (arch_x86_core.call.CallOutcome.Complete,
-          { ctx with state := { ctx.state with user_trap_config := cfg } },
-          kcall,
-          arch_x86_core.call.Request.TrapConfig ctx.state.user_trap_config) := by
-  unfold arch_x86_core.dispatch.arch_dispatch
-  dsimp only
-  rw [hwf, Std.bind_ok]
-  rfl
 
 theorem arch_dispatch_clean {H E G F : Type}
     (HI : arch_x86_core.hardware.Hardware H E G F)

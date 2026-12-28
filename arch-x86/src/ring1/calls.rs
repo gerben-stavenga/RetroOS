@@ -46,9 +46,9 @@ pub unsafe fn invoke<T>(call: u64, arguments: &mut T) {
 pub fn do_arch_execute_raw(
     regs: &mut arch_abi::Regs,
     fx: &mut crate::x86::FxState,
-    trap_regs: Option<&mut arch_abi::Regs>,
+    mut user_trap: Option<arch_abi::UserTrap<'_>>,
 ) -> (u32, u64) {
-    let trap_ptr = trap_regs.map_or(0u32, |r| core::ptr::from_mut(r) as usize as u32);
+    let trap_ptr = user_trap.as_mut().map_or(0u32, |t| core::ptr::from_mut(t) as usize as u32);
     let (event, lo, hi) = unsafe { trap(arch_call::EXECUTE as u32, regs as *mut _ as u32, fx as *mut _ as u32, trap_ptr, 0) };
     (event, u64::from(lo) | (u64::from(hi) << 32))
 }

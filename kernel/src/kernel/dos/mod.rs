@@ -151,16 +151,6 @@ impl LaunchPolicy {
 /// Safe Ring-1 handle to the 4 KiB Bidirectional `DosRuntimePage` channel
 /// mapped at `DOS_RUNTIME_VA`. Eliminates all Ring-1 `GuestBytes` accesses
 /// to live DOS runtime state.
-/// Build the DOS/Win16 Ring-3 `UserTrapConfig` pointing at `DOS.DLL`'s
-/// linker-exported `_dos_trap_entry`, `arch_regs_page` (//arch-abi:regs_page), and `_dpmi_vec_table`.
-pub(crate) fn dos_trap_config() -> arch_abi::UserTrapConfig {
-    let hdr = dosabi::dos_dll_header();
-    arch_abi::UserTrapConfig {
-        handler32: Some((hdr.trap_entry, hdr.trap_stack_page)),
-        handler64: None,
-    }
-}
-
 pub(crate) fn dos_dll_ipc_page() -> u32 {
     dosabi::dos_dll_header().ipc_page
 }
@@ -506,12 +496,20 @@ impl<A: crate::Core> DosState<A> {
     /// DOS thread. Restores its shared VGA store and points LDTR at its LDT.
     /// Keeps the LDT layout private to the dos
     /// module — external code never touches `self.ldt`.
+    pub(crate) fn user_trap(&mut self) -> arch_abi::UserTrap<'_> {
+        let hdr = dos::dos_dll_header();
+        arch_abi::UserTrap {
+            entry: hdr.trap_entry,
+            stack_page: hdr.trap_stack_page,
+            regs: self.comm.trap_regs_mut(),
+        }
+    }
+
     pub fn on_resume(&mut self, machine: &mut A) {
         crate::kernel::platform::set_active_ipc(self.comm.ipc_ptr());
         self.pc.audio.lock().sb.sb_resume(machine, &mut self.pc.dma);
         self.pc.vga.resume_vram(machine);
         machine.load_ldt(&self.ldt[..]);
-        let _ = machine.swap_user_trap_config(dos_trap_config());
         planar::install(machine, &self.pc.vga, &mut self.runtime);
         self.runtime.set_last_child_status(self.last_child_exit_status);
         self.runtime.publish(machine);
