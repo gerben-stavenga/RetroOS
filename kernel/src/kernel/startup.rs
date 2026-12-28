@@ -1555,15 +1555,7 @@ fn event_loop<A: crate::Core>(
         let events = &mut pending_events.events;
         // RX IRQs wake the diagnostic UART; injected keys have a service deadline.
         let serial_dump = crate::kernel::serial_control::poll(machine, events, injected_due, &mut stats);
-        let osd_dump = DEBUG_DUMP_REQUESTED.swap(false, core::sync::atomic::Ordering::Relaxed) || {
-            // TMPDBG: a dump every second from 16 s.
-            static TMPDBG_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(16_000_000_000);
-            let next = TMPDBG_NEXT.load(core::sync::atomic::Ordering::Relaxed);
-            machine.now() > next && {
-                TMPDBG_NEXT.store(next + 1_000_000_000, core::sync::atomic::Ordering::Relaxed);
-                true
-            }
-        };
+        let osd_dump = DEBUG_DUMP_REQUESTED.swap(false, core::sync::atomic::Ordering::Relaxed);
         if serial_dump || osd_dump {
             let focused = crate::kernel::focus::focused();
             let target = crate::kernel::linux::console_kill_target(threads, focused);
@@ -3279,13 +3271,6 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// service bit (a higher-priority pending line is blocked by it) or a
 /// requested-but-masked line.
 fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
-    {
-        // TMPDBG
-        let c = |i: usize| crate::kernel::dos::TMPDBG_COUNT[i].swap(0, core::sync::atomic::Ordering::Relaxed);
-        crate::compact_dbg_println!("[CSIP] {:016x}", crate::kernel::dos::TMPDBG_CSIP.load(core::sync::atomic::Ordering::Relaxed));
-        crate::compact_dbg_println!("[CNT] op0={} op1={} op2={} op3={} op4={} op5={} op6={} op9={} op10={} sr2={} sr4={} sr5={} sr6={} k0={} k3={} k4={}",
-            c(0), c(1), c(2), c(3), c(4), c(5), c(6), c(9), c(10), c(18), c(20), c(21), c(22), c(24), c(27), c(28));
-    }
     crate::compact_dbg_println!(
         "[DBG] irq_lines irr={:#06x} now={} next_timer_ns={} event_deferred={} mouse_q={}",
         dos.pc.irq_lines.irr_mask(),

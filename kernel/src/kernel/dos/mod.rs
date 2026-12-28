@@ -56,14 +56,7 @@ fn read_ipc_regs<A: crate::Core>(machine: &mut A) -> Regs {
 }
 
 /// Enter Ring-3 `DOS.DLL` (`dos_user_irq_entry`) to run a mode-transition or IRQ op.
-/// TMPDBG: [0..16) upcall ops, [16..24) sigreturn sub-ops, [24..32) sync kinds.
-pub static TMPDBG_COUNT: [core::sync::atomic::AtomicU32; 32] = [const { core::sync::atomic::AtomicU32::new(0) }; 32];
-fn tmpdbg(i: usize) { TMPDBG_COUNT[i.min(31)].fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
-
-pub static TMPDBG_CSIP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, op: u32, arg: u32) {
-    tmpdbg(op as usize & 15);
-    TMPDBG_CSIP.store((regs.frame.cs << 32) | (regs.frame.rip & 0xFFFF_FFFF) | (regs.frame.rflags & 0x2_0000) << 47, core::sync::atomic::Ordering::Relaxed);
     let hdr = dos::dos_dll_header();
     let bytes = bytemuck::bytes_of(regs);
     crate::kernel::memory::ipc(machine)[..bytes.len()].copy_from_slice(bytes);
@@ -790,8 +783,6 @@ fn handle_event_inner<A: crate::Core>(
                 if !is_vm86 && cs == arch_abi::USER_CS {
                     // SYS_MODIFY_LDT mutates dos.ldt/ldt_alloc; SYS_WRITE uses dos for putchar.
                     if regs.rax as u32 == crate::kernel::os_syscall::SYS_SIGRETURN {
-                        tmpdbg(16 + (regs.rbx as usize & 7));
-                        if regs.rbx as u32 == 5 { tmpdbg(24 + ((regs.rcx as u32 >> 24) as usize & 7)); }
                         if regs.rbx as u32 == 4 {
                             let hw_irq_mode = regs.rcx as u32;
                             let dl = (regs.rdx as u32 as u64) | ((regs.rsi as u32 as u64) << 32);
