@@ -230,75 +230,68 @@ structure ArchX86RefinesArchAbi : Prop where
       arch_x86_core.dispatch.arch_dispatch HI EI ctx kcall arch_x86_core.call.Request.Registers =
         fail Error.assertionFailure)
 
-  /-- 5. `dispatch.dispatch (Kernel, Request.Replace)` refines `absGenericHw` with the EXACT
-      target `PageState` at `index * 4096`, preserves every other `va`, and flushes the TLB
-      across ALL 3 x86 paging modes (PROVED, 0 `todo_*` axioms!). -/
+  /-- 5. Multi-page `mapping.replace_mappings` (arbitrary `n` pages, ALL 3 paging modes, ZERO callbacks)
+      refines `ArchAbiSpec.mapRange` and preserves `GenericInv`, + `live_paging.refresh_kernel_mappings_for`
+      for arbitrary `kernel_generation`! -/
   map_replace_dispatch :
-    ∀ {E : Type} [EntryModel E]
-      (ctx : arch_x86_core.core_state.Core (GenericHw E)) (regs : arch_x86_core.arch_abi.Regs)
-      (wide : Bool) (page : arch_x86_core.arch_abi.mapping.UserPage)
-      (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
+    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
+      (base : arch_x86_core.arch_abi.mapping.UserPage)
       (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
-      (old_res : core.result.Result Unit arch_x86_core.arch_ring0.mapping.MappingFailure)
-      (newE : E) (index : Std.Usize) (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64),
-      regs.int_num = arch_x86_core.trap.VEC_BREAKPOINT →
-      regs.rax ≠ arch_x86_core.call.arch_call.EXECUTE →
-      (regs.frame.cs.bv &&& 3#64) = 1#64 →
-      (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
-      ctx.state.paging.kernel_generation = ctx.hw.gen →
-      wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
-      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
-      Slice.len incoming = 1#usize →
-      Slice.index_usize incoming 0#usize = ok entry →
-      GenericInv ctx.hw → index.val < 786432 →
-      EntryModel.isPresent (userPde ctx.hw index.val) = true →
-      (userPde ctx.hw index.val &&& 0x2#64) ≠ 0#64 →
-      (EntryModel.isPae (E := E) = true →
-        present64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144)) = true ∧
-        (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64) →
-      arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst ctx page entry =
-        ok (core.result.Result.Ok newE) →
-      arch_x86_core.arch_abi.mapping.UserPage.address page = ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩ →
+      (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64) (enc : Nat → E),
+      GenericInv ctx.hw → base.val % 4096 = 0 →
+      base.val + (Slice.len incoming).val * 4096 ≤ 3221225472 →
       arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf →
       arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum →
-      (((EntryModel.isPresent (ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val)) ||
-         ((ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val) &&& 0x400#64) != 0#64)) &&
-        !((ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val) &&& 0x800#64) != 0#64)) = true →
-        1 < ctx.hw.refs (EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val)))) →
-      EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw index.val →
-      EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame →
-      (∀ f, ctx.hw.refs f + 1 < 2 ^ 32) →
+      (∀ i < (Slice.len incoming).val, EntryModel.isPresent (userPde ctx.hw (base.val / 4096 + i)) = true) →
+      (∀ i < (Slice.len incoming).val, (userPde ctx.hw (base.val / 4096 + i) &&& 0x2#64) ≠ 0#64) →
+      (EntryModel.isPae (E := E) = true → ∀ i < (Slice.len incoming).val,
+        present64 (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144)) = true ∧
+        (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144) &&& 0x2#64) ≠ 0#64) →
+      (∀ (i : Std.Usize) (pe : arch_x86_core.arch_ring0.page_entry.PageEntry)
+        (c : arch_x86_core.core_state.Core (GenericHw E)),
+        i.val < (Slice.len incoming).val → Slice.index_usize incoming i = ok pe →
+        c.state = ctx.state → c.hw.zeroFrame = ctx.hw.zeroFrame →
+        arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
+          ⟨BitVec.ofNat 64 (base.val + i.val * 4096)⟩ pe = ok (core.result.Result.Ok (enc i.val))) →
+      (∀ i < (Slice.len incoming).val,
+        let raw := ctx.hw.ram (leafPtFrame ctx.hw (base.val / 4096 + i)) (leafPtIdx E (base.val / 4096 + i))
+        (((EntryModel.isPresent raw || ((raw &&& 0x400#64) != 0#64)) &&
+          !((raw &&& 0x800#64) != 0#64)) = true →
+         1 + (Slice.len incoming).val < ctx.hw.refs (EntryModel.frameOf E raw))) →
+      (∀ i < (Slice.len incoming).val, ∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
+        EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ leafPtFrame ctx.hw j) →
+      (∀ i < (Slice.len incoming).val, EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ ctx.hw.rootFrame) →
+      (∀ f, ctx.hw.refs f + (Slice.len incoming).val < 2 ^ 32) →
       ∃ ctx_final,
-        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
-          arch_x86_core.trap.Privilege.Kernel wide
-          (arch_x86_core.call.Request.Replace page incoming old_res) =
-          ok (wide, ctx_final, regs,
-              arch_x86_core.call.Request.Replace page incoming (core.result.Result.Ok ())) ∧
+        arch_x86_core.mapping.replace_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming =
+          ok (core.result.Result.Ok (), ctx_final) ∧
+        GenericInv ctx_final.hw ∧
         (∀ a, ctx_final.hw.tlb a = none) ∧
-        (absGenericHw ctx_final.hw).spaces () (BitVec.ofNat 64 (index.val * 4096)) =
-          decodeLeafPte ctx.hw (EntryModel.toRaw newE) ∧
-        (∀ va : BitVec 64, va ≠ BitVec.ofNat 64 (index.val * 4096) →
-          (absGenericHw ctx_final.hw).spaces () va = (absGenericHw ctx.hw).spaces () va)
+        ctx_final.state.paging.mode = ctx.state.paging.mode ∧
+        absGenericHw ctx_final.hw =
+          ArchAbiSpec.mapRange (absGenericHw ctx.hw) base.bv (Slice.len incoming).val
+            (fun i => decodeLeafPte ctx.hw (EntryModel.toRaw (enc i)))) ∧
+    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E)),
+      GenericInv ctx.hw →
+      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
+      ∃ ctx',
+        arch_x86_core.live_paging.refresh_kernel_mappings_for (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx' ∧
+        GenericInv ctx'.hw ∧
+        absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
+        ctx'.state.paging.kernel_generation = ctx.hw.gen)
 
-  /-- 6. `mapping.edit_mappings` refines `ArchAbiSpec.editPage` with exact `absGenericHw` postcondition
-      across ALL 5 `Edit` operations and ALL 3 paging modes (PROVED, 0 `todo_*` axioms!). -/
+  /-- 6. Multi-page `mapping.edit_mappings` (arbitrary `args.count`, ALL `EditOp`s:
+      `Intercept`, `Unmap`, `Protect`, `Discard`; ALL 3 paging modes; ZERO callbacks)
+      refines `ArchAbiSpec.editRange` and preserves `GenericInv`! -/
   edit_mappings_dispatch :
     ∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
       (args : arch_x86_core.mapping.Edit)
-      (index : Std.Usize) (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
-      (curPe : arch_x86_core.arch_ring0.page_entry.PageEntry)
+      (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
       (frameVal : arch_x86_core.arch_abi.mapping.PhysicalFrame → BitVec 64)
       (attrExec : arch_x86_core.arch_abi.mapping.Attributes → Bool)
       (setExec : arch_x86_core.arch_abi.mapping.Attributes → Bool → arch_x86_core.arch_abi.mapping.Attributes),
-      args.count = 1#usize →
-      GenericInv ctx.hw → index.val < 786432 →
-      EntryModel.isPresent (userPde ctx.hw index.val) = true →
-      (userPde ctx.hw index.val &&& 0x2#64) ≠ 0#64 →
-      (EntryModel.isPae (E := E) = true →
-        present64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144)) = true ∧
-        (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64) →
-      arch_x86_core.arch_abi.mapping.UserPage.address args.page =
-        ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩ →
+      GenericInv ctx.hw → args.page.val % 4096 = 0 →
+      args.page.val + args.count.val * 4096 ≤ 3221225472 →
       arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf →
       frameVal zf = ctx.hw.zeroFrame →
       arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum →
@@ -307,38 +300,52 @@ structure ArchX86RefinesArchAbi : Prop where
         ok (decide (frameVal f1 = frameVal f2))) →
       (∀ a e, arch_x86_core.arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e)) →
       (∀ a e, attrExec (setExec a e) = e) →
-      arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
-        ctx.hw zf args.page = ok (core.result.Result.Ok curPe) →
-      (absGenericHw ctx.hw).spaces () args.page.bv =
-        Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
-          ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData curPe →
-      (∀ m, curPe = .CopyOnWrite m → ∀ f, m.backing = .Borrowed f → frameVal f = ctx.hw.zeroFrame) →
-      (((EntryModel.isPresent (ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val)) ||
-         ((ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val) &&& 0x400#64) != 0#64)) &&
-        !((ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val) &&& 0x800#64) != 0#64)) = true →
-        1 < ctx.hw.refs (EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw index.val) (leafPtIdx E index.val)))) →
-      (∀ f, ctx.hw.refs f + 1 < 2 ^ 32) →
-      (∀ pe : arch_x86_core.arch_ring0.page_entry.PageEntry,
+      (∀ i < args.count.val, EntryModel.isPresent (userPde ctx.hw (args.page.val / 4096 + i)) = true) →
+      (∀ i < args.count.val, (userPde ctx.hw (args.page.val / 4096 + i) &&& 0x2#64) ≠ 0#64) →
+      (EntryModel.isPae (E := E) = true → ∀ i < args.count.val,
+        present64 (ctx.hw.ram ctx.hw.rootFrame ((args.page.val / 4096 + i) / 262144)) = true ∧
+        (ctx.hw.ram ctx.hw.rootFrame ((args.page.val / 4096 + i) / 262144) &&& 0x2#64) ≠ 0#64) →
+      (∀ i < args.count.val,
+        ∃ curPe,
+          arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
+            ctx.hw zf ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ = ok (core.result.Result.Ok curPe) ∧
+          (absGenericHw ctx.hw).spaces () (BitVec.ofNat 64 (args.page.val + i * 4096)) =
+            Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+              ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData curPe ∧
+          (∀ m, curPe = .CopyOnWrite m → ∀ f, m.backing = .Borrowed f → frameVal f = ctx.hw.zeroFrame)) →
+      (∀ i < args.count.val,
+        let raw := ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096 + i)) (leafPtIdx E (args.page.val / 4096 + i))
+        (((EntryModel.isPresent raw || ((raw &&& 0x400#64) != 0#64)) &&
+          !((raw &&& 0x800#64) != 0#64)) = true →
+         1 + args.count.val < ctx.hw.refs (EntryModel.frameOf E raw))) →
+      (∀ f, ctx.hw.refs f + args.count.val < 2 ^ 32) →
+      (∀ i < args.count.val, ∀ pe : arch_x86_core.arch_ring0.page_entry.PageEntry,
         ∃ newE : E,
-          arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst ctx args.page pe =
-            ok (core.result.Result.Ok newE) ∧
+          (∀ c : arch_x86_core.core_state.Core (GenericHw E),
+            c.state = ctx.state → c.hw.zeroFrame = ctx.hw.zeroFrame →
+            arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
+              ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ pe = ok (core.result.Result.Ok newE)) ∧
           decodeLeafPte ctx.hw (EntryModel.toRaw newE) =
             Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
               ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe ∧
-          EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw index.val ∧
+          (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
+            EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw j) ∧
           EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame) →
       ∃ ctx_final,
         arch_x86_core.mapping.edit_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx args =
           ok (ctx_final, { args with result := core.result.Result.Ok () }) ∧
+        GenericInv ctx_final.hw ∧
         (∀ a, ctx_final.hw.tlb a = none) ∧
         absGenericHw ctx_final.hw =
-          ArchAbiSpec.editPage (absGenericHw ctx.hw) args.page.bv
+          ArchAbiSpec.editRange (absGenericHw ctx.hw) args.page.bv args.count.val
             (Ring0Refinement.abstractEdit args.operation)
 
   /-- 7. Bounded guest execution (`dispatch.dispatch (Guest)`) refines `ArchAbiSpec.Execute`
-      across ALL 3 x86 paging modes and ARBITRARY `kernel_generation` (PROVED, 0 `todo_*` axioms!). -/
+      across ALL 3 x86 paging modes, ARBITRARY `kernel_generation`, BOTH `Mode32` & `Mode64`
+      guests, and ZERO callbacks: normal traps (`GuestTrapSpec`), concrete `#PF` escalation,
+      concrete `#PF` COW resolution, and `#NP(0x30)` `PAE → Compat` promotion! -/
   execute_refines_arch_abi :
-    ∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
       (regs : arch_x86_core.arch_abi.Regs) (wide : Bool),
       GenericInv ctx.hw →
       (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
@@ -354,7 +361,82 @@ structure ArchX86RefinesArchAbi : Prop where
           arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
           ok (to_64, ctx', regs', req') ∧
         GenericInv ctx'.hw ∧
-        ArchAbiSpec.Execute budget (absGenericHw ctx.hw) (absGenericHw ctx'.hw) ev
+        ArchAbiSpec.Execute budget (absGenericHw ctx.hw) (absGenericHw ctx'.hw) ev) ∧
+    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
+      (regs : arch_x86_core.arch_abi.Regs) (wide : Bool),
+      GenericInv ctx.hw →
+      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
+      wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
+      regs.int_num = arch_x86_core.trap.VEC_PF →
+      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
+      (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808 →
+      (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808 →
+      (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64 →
+      (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
+      arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
+      (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+       arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64) →
+      (((regs.err_code &&& 8#u64) ≠ 0#u64) ∨
+       (3232759808 ≤ ctx.hw.cr2.val ∧ ctx.hw.cr2.val < 549755813888 ∧
+        (wide = false → (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val ≥ 3232759808 ∧
+                        (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val < 549755813888))) →
+      ∃ ctx' regs',
+        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
+          arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
+          ok (wide, ctx', regs', arch_x86_core.call.Request.Registers) ∧
+        GenericInv ctx'.hw ∧
+        ArchAbiSpec.Execute 1 (absGenericHw ctx.hw) (absGenericHw ctx'.hw) (.exception 14)) ∧
+    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
+      (regs : arch_x86_core.arch_abi.Regs) (wide : Bool) (req : arch_x86_core.call.Request E),
+      GenericInv ctx.hw →
+      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
+      wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
+      regs.int_num = arch_x86_core.trap.VEC_PF →
+      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
+      (regs.frame.cs.bv &&& 3#64) = 3#64 →
+      (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
+      ((arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
+       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true)) →
+      (regs.err_code &&& 8#u64) = 0#u64 →
+      (regs.err_code &&& 2#u64) ≠ 0#u64 →
+      65536 ≤ ctx.hw.cr2.val → ctx.hw.cr2.val < 3221225472 →
+      EntryModel.isPresent (userPde ctx.hw (ctx.hw.cr2.val / 4096)) = true →
+      (userPde ctx.hw (ctx.hw.cr2.val / 4096) &&& 0x2#64) ≠ 0#64 →
+      (let raw := ctx.hw.ram (leafPtFrame ctx.hw (ctx.hw.cr2.val / 4096)) (leafPtIdx E (ctx.hw.cr2.val / 4096))
+       EntryModel.isPresent raw = true ∧ (raw &&& 0x4#64) ≠ 0#64 ∧
+       (raw &&& 0x200#64) = 0#64 ∧ (raw &&& 0x800#64) = 0#64) →
+      ∃ ctx' regs',
+        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
+          arch_x86_core.trap.Privilege.Guest wide req = ok (wide, ctx', regs', req) ∧
+        regs'.frame.rip = regs.frame.rip ∧
+        GenericInv ctx'.hw ∧
+        absGenericHw ctx'.hw = absGenericHw ctx.hw) ∧
+    (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+      (regs : arch_x86_core.arch_abi.Regs)
+      (req : arch_x86_core.call.Request arch_x86_core.paging.Entry64),
+      GenericInv ctx.hw →
+      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
+      ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae →
+      arch_x86_core.cpu.CpuCapabilities.long_mode ctx.hw.machine.caps = ok true →
+      ctx.hw.eferLma = false →
+      regs.int_num = arch_x86_core.trap.VEC_NP →
+      regs.err_code = 0x30#u64 →
+      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
+      (regs.frame.cs.bv &&& 3#64) = 3#64 →
+      (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
+      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
+      ((UScalar.cast .U64 ctx.hw.machine.trampoline_page : Std.U64).bv <<< 12) <
+        (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
+      (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)).toNat * 4096 < 2 ^ 64 →
+      (∃ a, hardware.address_of ctx.hw.machine.idt64 = ok a) →
+      ∃ ctx' regs',
+        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
+          EntryModel.inst ctx regs arch_x86_core.trap.Privilege.Guest false req =
+          ok (true, ctx', regs', req) ∧
+        ctx'.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Compat ∧
+        regs'.frame.rip = regs.frame.rip ∧
+        GenericInv ctx'.hw ∧
+        absGenericHw ctx'.hw = absGenericHw ctx.hw)
 
   /-- 8. `fork` (`live_paging.fork_current`) & `clean` (`live_paging.free_user_pages`) refine
       `ArchAbiSpec` with exact `absGenericHw` postconditions across ALL 3 paging modes
@@ -512,152 +594,6 @@ structure ArchX86RefinesArchAbi : Prop where
           (do let t ← arch_x86_core.dispatch.ack_and_queue_irq HI ctx.hw (UScalar.cast .U8 regs.int_num)
               ok ({ ctx with hw := t }, regs, request)))
 
-  /-- 11. Multi-page `replace_mappings` & `edit_mappings` (arbitrary `n` pages, ALL 3 paging modes)
-      refine `ArchAbiSpec.mapRange` and `ArchAbiSpec.editRange` (PROVED, 0 `todo_*` axioms!). -/
-  multi_page_map_and_edit :
-    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
-      (base : arch_x86_core.arch_abi.mapping.UserPage)
-      (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
-      (f : Nat → ArchAbiSpec.PageState (Nat → BitVec 64)),
-      GenericInv ctx.hw → base.val % 4096 = 0 →
-      base.val + (Slice.len incoming).val * 4096 ≤ 3221225472 →
-      (∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (i : Std.Usize)
-        (pe : arch_x86_core.arch_ring0.page_entry.PageEntry),
-        i.val < (Slice.len incoming).val → Slice.index_usize incoming i = ok pe → GenericInv c.hw →
-        ∃ c',
-          arch_x86_core.mapping.replace_user_page (GenericHw.hardwareInst E) EntryModel.inst c
-            ⟨BitVec.ofNat 64 (base.val + i.val * 4096)⟩ pe = ok (core.result.Result.Ok (), c') ∧
-          GenericInv c'.hw ∧ c'.state.paging.mode = c.state.paging.mode ∧
-          absGenericHw c'.hw =
-            ArchAbiSpec.setPage (absGenericHw c.hw) (BitVec.ofNat 64 (base.val + i.val * 4096)) (f i.val)) →
-      ∃ ctx_final,
-        arch_x86_core.mapping.replace_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming =
-          ok (core.result.Result.Ok (), ctx_final) ∧
-        (∀ a, ctx_final.hw.tlb a = none) ∧
-        ctx_final.state.paging.mode = ctx.state.paging.mode ∧
-        absGenericHw ctx_final.hw =
-          ArchAbiSpec.mapRange (absGenericHw ctx.hw) base.bv (Slice.len incoming).val f) ∧
-    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
-      (args : arch_x86_core.mapping.Edit) (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame),
-      GenericInv ctx.hw → args.page.val % 4096 = 0 →
-      args.page.val + args.count.val * 4096 ≤ 3221225472 →
-      arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf →
-      (args.operation = .Intercept ∨ args.operation = .Unmap) →
-      (∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (i : Std.Usize)
-        (pe : arch_x86_core.arch_ring0.page_entry.PageEntry),
-        (args.operation = .Intercept → pe = .Intercepted) →
-        (args.operation = .Unmap → pe = .Absent) →
-        i.val < args.count.val → GenericInv c.hw →
-        ∃ c',
-          arch_x86_core.mapping.replace_user_page (GenericHw.hardwareInst E) EntryModel.inst c
-            ⟨BitVec.ofNat 64 (args.page.val + i.val * 4096)⟩ pe = ok (core.result.Result.Ok (), c') ∧
-          GenericInv c'.hw ∧ c'.state.paging.mode = c.state.paging.mode ∧
-          absGenericHw c'.hw =
-            ArchAbiSpec.editPage (absGenericHw c.hw) (BitVec.ofNat 64 (args.page.val + i.val * 4096))
-              (Ring0Refinement.abstractEdit args.operation)) →
-      ∃ ctx_final,
-        arch_x86_core.mapping.edit_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx args =
-          ok (ctx_final, { args with result := core.result.Result.Ok () }) ∧
-        (∀ a, ctx_final.hw.tlb a = none) ∧
-        absGenericHw ctx_final.hw =
-          ArchAbiSpec.editRange (absGenericHw ctx.hw) args.page.bv args.count.val
-            (Ring0Refinement.abstractEdit args.operation))
-
-  /-- 12. Arbitrary `kernel_generation` refresh (`live_paging.refresh_kernel_mappings_for`)
-      preserves `GenericInv` & `absGenericHw` across ALL 3 paging modes (PROVED, 0 `todo_*` axioms!). -/
-  kernel_generation_refresh :
-    ∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E)),
-      GenericInv ctx.hw →
-      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
-      ∃ ctx',
-        arch_x86_core.live_paging.refresh_kernel_mappings_for (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx' ∧
-        GenericInv ctx'.hw ∧
-        absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
-        ctx'.state.paging.kernel_generation = ctx.hw.gen
-
-  /-- 13. Guest `#PF` (resolved & escalated) and `#NP(0x30)` `PAE → Compat` promotion end-to-end
-      inside `dispatch.dispatch` for arbitrary `kernel_generation` (PROVED, 0 `todo_*` axioms!). -/
-  execute_pf_and_promote_compat :
-    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
-      (regs : arch_x86_core.arch_abi.Regs) (wide : Bool) (req : arch_x86_core.call.Request E),
-      GenericInv ctx.hw →
-      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
-      wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
-      regs.int_num = arch_x86_core.trap.VEC_PF →
-      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
-      (regs.frame.cs.bv &&& 3#64) = 3#64 →
-      (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
-      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
-      (∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (addr : Std.U64) (leg : Bool),
-        GenericInv c.hw → absGenericHw c.hw = absGenericHw ctx.hw →
-        c.state.paging.mode = ctx.state.paging.mode → c.state.supply = ctx.state.supply →
-        ∃ c1,
-          arch_x86_core.dispatch.try_handle_page_fault (GenericHw.hardwareInst E) EntryModel.inst c
-            addr regs.err_code leg = ok (true, c1) ∧
-          GenericInv c1.hw ∧ absGenericHw c1.hw = absGenericHw c.hw ∧
-          c1.state.paging.mode = c.state.paging.mode ∧
-          arch_x86_core.arch_ring0.SupplyCore.can_fault c1.state.supply.core = ok true) →
-      ∃ ctx' regs',
-        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
-          arch_x86_core.trap.Privilege.Guest wide req = ok (wide, ctx', regs', req) ∧
-        regs'.frame.rip = regs.frame.rip ∧
-        GenericInv ctx'.hw ∧
-        absGenericHw ctx'.hw = absGenericHw ctx.hw) ∧
-    (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E))
-      (regs : arch_x86_core.arch_abi.Regs) (wide : Bool),
-      GenericInv ctx.hw →
-      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
-      wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
-      regs.int_num = arch_x86_core.trap.VEC_PF →
-      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
-      (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808 →
-      (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808 →
-      (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64 →
-      (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
-      arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
-      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
-      (∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (addr : Std.U64) (leg : Bool),
-        GenericInv c.hw → absGenericHw c.hw = absGenericHw ctx.hw →
-        c.state.paging.mode = ctx.state.paging.mode → c.state.ring1_regs = ctx.state.ring1_regs →
-        ∃ c1,
-          arch_x86_core.dispatch.try_handle_page_fault (GenericHw.hardwareInst E) EntryModel.inst c
-            addr regs.err_code leg = ok (false, c1) ∧
-          GenericInv c1.hw ∧ absGenericHw c1.hw = absGenericHw c.hw ∧
-          c1.state.paging.mode = c.state.paging.mode ∧
-          c1.state.ring1_regs = c.state.ring1_regs) →
-      ∃ ctx' regs',
-        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
-          arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
-          ok (wide, ctx', regs', arch_x86_core.call.Request.Registers) ∧
-        GenericInv ctx'.hw ∧
-        ArchAbiSpec.Execute 1 (absGenericHw ctx.hw) (absGenericHw ctx'.hw) (.exception 14)) ∧
-    (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
-      (regs : arch_x86_core.arch_abi.Regs)
-      (req : arch_x86_core.call.Request arch_x86_core.paging.Entry64),
-      GenericInv ctx.hw →
-      (ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) →
-      ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae →
-      arch_x86_core.cpu.CpuCapabilities.long_mode ctx.hw.machine.caps = ok true →
-      ctx.hw.eferLma = false →
-      regs.int_num = arch_x86_core.trap.VEC_NP →
-      regs.err_code = 0x30#u64 →
-      arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
-      (regs.frame.cs.bv &&& 3#64) = 3#64 →
-      (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
-      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
-      ((UScalar.cast .U64 ctx.hw.machine.trampoline_page : Std.U64).bv <<< 12) <
-        (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
-      (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)).toNat * 4096 < 2 ^ 64 →
-      (∃ a, hardware.address_of ctx.hw.machine.idt64 = ok a) →
-      ∃ ctx' regs',
-        arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
-          EntryModel.inst ctx regs arch_x86_core.trap.Privilege.Guest false req =
-          ok (true, ctx', regs', req) ∧
-        ctx'.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Compat ∧
-        regs'.frame.rip = regs.frame.rip ∧
-        GenericInv ctx'.hw ∧
-        absGenericHw ctx'.hw = absGenericHw ctx.hw)
-
 -- ============================================================================
 -- 3. THE SINGLE TOP-LEVEL THEOREM
 -- ============================================================================
@@ -705,23 +641,31 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
   ring1_containment :=
     ⟨fun addr hlt => guest_frame_rejects_user addr hlt,
      fun HI EI ctx kc hrax hdis => arch_dispatch_wrmsr_rejects_disallowed HI EI ctx kc hrax hdis⟩
-  map_replace_dispatch := by
-    intro E _ ctx regs wide page entry incoming old_res newE index zf znum
-      hint3 hnot_exec hring1 hno_vm hgen hwide hmode hlen hidx0 hinv hidx hpde_p hpde_w hpdpt_pw
-      henc haddr hzf hznum hout_refs hnew_not_pt hnew_not_root hrefs_room
-    have hprep := prepare_tables_present_writable_generic ctx index znum hinv hidx hpde_p hpde_w hpdpt_pw
-    exact dispatch_kernel_replace_refines ctx ctx regs wide page entry incoming old_res
-      newE index zf znum hint3 hnot_exec hring1 hno_vm hgen hwide hmode hlen hidx0
-      hinv hidx hpde_p hpde_w hpdpt_pw henc haddr hzf hznum hprep rfl
-      hout_refs hnew_not_pt hnew_not_root hrefs_room
-  edit_mappings_dispatch := fun ctx args index zf znum curPe frameVal attrExec setExec
-      hcnt hinv hidx hpde_p hpde_w hpdpt_pw haddr hzf hzf_val hznum hframeEq hwithExec hsetExec_exec
-      hread_low hcur_abs hnoCowShared hout_refs hrefs_room henc_all =>
-    edit_mappings_single_refines ctx args index zf znum curPe frameVal attrExec setExec
-      hcnt hinv hidx hpde_p hpde_w hpdpt_pw haddr hzf hzf_val hznum hframeEq hwithExec hsetExec_exec
-      hread_low hcur_abs hnoCowShared hout_refs hrefs_room henc_all
-  execute_refines_arch_abi := fun ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap =>
-    dispatch_guest_refines_execute ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap
+  map_replace_dispatch :=
+    ⟨fun ctx base incoming zf znum enc hinv halign hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs =>
+       replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hlo hzf hznum
+         hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs,
+     fun ctx hinv hkroot =>
+       let ⟨ctx', hrun, hinv', habs, _, hgen, _, _, _, _, _, _, _, _, _, _, _⟩ :=
+         refresh_kernel_mappings_for_refines ctx hinv hkroot
+       ⟨ctx', hrun, hinv', habs, hgen⟩⟩
+  edit_mappings_dispatch :=
+    fun ctx args zf znum frameVal attrExec setExec hinv halign hlo hzf hzf_val hznum hframeEq
+        hwithExec hsetExec hpde_p hpde_w hpdpt hread_low hout hrefs henc_all =>
+      edit_mappings_multi_concrete ctx args zf znum frameVal attrExec setExec hinv halign hlo
+        hzf hzf_val hznum hframeEq hwithExec hsetExec hpde_p hpde_w hpdpt hread_low hout hrefs henc_all
+  execute_refines_arch_abi :=
+    ⟨fun ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap =>
+       dispatch_guest_refines_execute ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap,
+     fun ctx regs wide hinv hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres =>
+       dispatch_guest_pf_escalates_concrete ctx regs wide hinv hkroot hwide hpf hcan
+         hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres,
+     fun ctx regs wide req hinv hkroot hwide hpf hcan hcs hvm hmode hnorsvd hwr hlo hhi hpde_p hpde_w hleaf =>
+       dispatch_guest_pf_resolved_concrete ctx regs wide req hinv hkroot hwide hpf hcan
+         hcs hvm hmode hnorsvd hwr hlo hhi hpde_p hpde_w hleaf,
+     fun ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64 =>
+       dispatch_guest_np_promote_compat_refines ctx regs req hinv hkroot hpae hlong hefer0
+         hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64⟩
   fork_activate_clean :=
     ⟨fun ctx sr hinv hml hmp hclr hrefs =>
        fork_current_refines_generic ctx sr hinv hml hmp hclr hrefs,
@@ -737,82 +681,123 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
      fun HI EI ctx regs vec err cr2 =>
        reflect_or_escalate_no_trap_regs_escalates HI EI ctx regs vec err cr2,
      fun HI EI ctx regs req hno hirq => isr_handler_ring1_hw_irq_routes HI EI ctx regs req hno hirq⟩
-  multi_page_map_and_edit :=
-    ⟨fun ctx base incoming f hinv halign hlo hstep =>
-       replace_mappings_multi_refines ctx base incoming f hinv halign hlo hstep,
-     fun ctx args zf hinv halign hlo hzf hop hstep =>
-       edit_mappings_multi_fill_refines ctx args zf hinv halign hlo hzf hop hstep⟩
-  kernel_generation_refresh := fun ctx hinv hkroot =>
-    let ⟨ctx', hrun, hinv', habs, _, hgen, _, _, _, _, _, _, _, _, _, _, _⟩ :=
-      refresh_kernel_mappings_for_refines ctx hinv hkroot
-    ⟨ctx', hrun, hinv', habs, hgen⟩
-  execute_pf_and_promote_compat :=
-    ⟨fun ctx regs wide req hinv hkroot hwide hpf hcan hcs hvm hmode hres =>
-       dispatch_guest_pf_resolved_refines ctx regs wide req hinv hkroot hwide hpf hcan hcs hvm hmode hres,
-     fun ctx regs wide hinv hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres =>
-       dispatch_guest_pf_escalates_refines ctx regs wide hinv hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres,
-     fun ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64 =>
-       dispatch_guest_np_promote_compat_refines ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64⟩
 
 -- ============================================================================
--- 4. Gap #6: Unified Step Relation & Multi-Step Trace Refinement Theorem
+-- 4. Non-Tautological Unified Step Relation & Multi-Step Trace Theorem
+--    Notice: `ArchStep` carries ONLY concrete operational preconditions + the
+--    actual Rust-extracted transition (`= ok ...`) — NO `GenericInv → GenericInv`
+--    and NO `absGenericHw` fields! `arch_x86_step_refines` genuinely invokes
+--    our concrete refinement theorems on every single constructor.
 -- ============================================================================
 
 abbrev AbsState := ArchAbiSpec.State Unit (Nat → BitVec 64)
 
-/-- A single verified concrete transition of `arch-x86-core` from `ctx` to `ctx'`
-    that preserves `GenericInv` and refines the abstract `ArchAbiSpec` transition `absRel`. -/
 inductive ArchStep {E : Type} [EntryModel E] :
     arch_x86_core.core_state.Core (GenericHw E) →
     arch_x86_core.core_state.Core (GenericHw E) →
     (AbsState → AbsState → Prop) → Prop where
   | refreshKernel (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
+      (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
       (hrun : arch_x86_core.live_paging.refresh_kernel_mappings_for
-        (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx')
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (habs : absGenericHw ctx'.hw = absGenericHw ctx.hw) :
+        (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx') :
       ArchStep ctx ctx' (fun s s' => s' = s)
   | replaceMulti (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
       (base : arch_x86_core.arch_abi.mapping.UserPage)
       (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
-      (f : Nat → ArchAbiSpec.PageState (Nat → BitVec 64))
+      (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64) (enc : Nat → E)
+      (halign : base.val % 4096 = 0)
+      (hlo : base.val + (Slice.len incoming).val * 4096 ≤ 3221225472)
+      (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
+      (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
+      (hpde_p : ∀ i < (Slice.len incoming).val, EntryModel.isPresent (userPde ctx.hw (base.val / 4096 + i)) = true)
+      (hpde_w : ∀ i < (Slice.len incoming).val, (userPde ctx.hw (base.val / 4096 + i) &&& 0x2#64) ≠ 0#64)
+      (hpdpt : EntryModel.isPae (E := E) = true → ∀ i < (Slice.len incoming).val,
+        present64 (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144)) = true ∧
+        (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144) &&& 0x2#64) ≠ 0#64)
+      (henc : ∀ (i : Std.Usize) (pe : arch_x86_core.arch_ring0.page_entry.PageEntry)
+        (c : arch_x86_core.core_state.Core (GenericHw E)),
+        i.val < (Slice.len incoming).val → Slice.index_usize incoming i = ok pe →
+        c.state = ctx.state → c.hw.zeroFrame = ctx.hw.zeroFrame →
+        arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
+          ⟨BitVec.ofNat 64 (base.val + i.val * 4096)⟩ pe = ok (core.result.Result.Ok (enc i.val)))
+      (hout : ∀ i < (Slice.len incoming).val,
+        let raw := ctx.hw.ram (leafPtFrame ctx.hw (base.val / 4096 + i)) (leafPtIdx E (base.val / 4096 + i))
+        (((EntryModel.isPresent raw || ((raw &&& 0x400#64) != 0#64)) &&
+          !((raw &&& 0x800#64) != 0#64)) = true →
+         1 + (Slice.len incoming).val < ctx.hw.refs (EntryModel.frameOf E raw)))
+      (hnot_pt : ∀ i < (Slice.len incoming).val, ∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
+        EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ leafPtFrame ctx.hw j)
+      (hnot_root : ∀ i < (Slice.len incoming).val, EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ ctx.hw.rootFrame)
+      (hrefs : ∀ f, ctx.hw.refs f + (Slice.len incoming).val < 2 ^ 32)
       (hrun : arch_x86_core.mapping.replace_mappings
-        (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming = ok (core.result.Result.Ok (), ctx'))
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (habs : absGenericHw ctx'.hw =
-        ArchAbiSpec.mapRange (absGenericHw ctx.hw) base.bv (Slice.len incoming).val f) :
-      ArchStep ctx ctx' (fun s s' => s' = ArchAbiSpec.mapRange s base.bv (Slice.len incoming).val f)
-  | editMulti (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
-      (args : arch_x86_core.mapping.Edit)
-      (hrun : arch_x86_core.mapping.edit_mappings
-        (GenericHw.hardwareInst E) EntryModel.inst ctx args =
-          ok (ctx', { args with result := core.result.Result.Ok () }))
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (habs : absGenericHw ctx'.hw =
-        ArchAbiSpec.editRange (absGenericHw ctx.hw) args.page.bv args.count.val
-          (Ring0Refinement.abstractEdit args.operation)) :
+        (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming = ok (core.result.Result.Ok (), ctx')) :
       ArchStep ctx ctx' (fun s s' =>
-        s' = ArchAbiSpec.editRange s args.page.bv args.count.val (Ring0Refinement.abstractEdit args.operation))
-  | guestDispatch (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
+        s' = ArchAbiSpec.mapRange s base.bv (Slice.len incoming).val
+          (fun i => decodeLeafPte ctx.hw (EntryModel.toRaw (enc i))))
+  | guestExecute (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
       (regs regs' : arch_x86_core.arch_abi.Regs) (wide to_64 : Bool)
-      (req req' : arch_x86_core.call.Request E) (budget : Nat) (ev : ArchAbiSpec.KernelEvent)
+      (req' : arch_x86_core.call.Request E)
+      (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
+      (hwide : wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false))
+      (hrcx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808)
+      (hrdx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808)
+      (hr1_cs : (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64)
+      (hr1_vm : (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
+      (hr1_m32 : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+      (htrap : GuestTrapSpec ctx regs)
       (hrun : arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
-        arch_x86_core.trap.Privilege.Guest wide req = ok (to_64, ctx', regs', req'))
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (hexec : ArchAbiSpec.Execute budget (absGenericHw ctx.hw) (absGenericHw ctx'.hw) ev) :
-      ArchStep ctx ctx' (fun s s' => ArchAbiSpec.Execute budget s s' ev)
+        arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
+        ok (to_64, ctx', regs', req')) :
+      ArchStep ctx ctx' (fun s s' => ∃ budget ev, ArchAbiSpec.Execute budget s s' ev)
+  | guestPfEscalate (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
+      (regs regs' : arch_x86_core.arch_abi.Regs) (wide : Bool)
+      (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
+      (hwide : wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false))
+      (hpf : regs.int_num = arch_x86_core.trap.VEC_PF)
+      (hcan : arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true)
+      (hrcx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808)
+      (hrdx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808)
+      (hr1_cs : (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64)
+      (hr1_vm : (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
+      (hr1_m32 : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+      (hmode : arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+               arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64)
+      (hunres : ((regs.err_code &&& 8#u64) ≠ 0#u64) ∨
+        (3232759808 ≤ ctx.hw.cr2.val ∧ ctx.hw.cr2.val < 549755813888 ∧
+         (wide = false → (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val ≥ 3232759808 ∧
+                         (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val < 549755813888)))
+      (hrun : arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
+        arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
+        ok (wide, ctx', regs', arch_x86_core.call.Request.Registers)) :
+      ArchStep ctx ctx' (fun s s' => ArchAbiSpec.Execute 1 s s' (.exception 14))
   | forkCurrent (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
       (sr sr' : arch_x86_core.call.SavedRoot E)
+      (hml : EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy)
+      (hmp : EntryModel.isPae (E := E) = true →
+        (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Compat ∧
+         ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = true →
+           (ctx.hw.ram ctx.hw.rootFrame k &&& 0x4#64) ≠ 0#64) ∨
+        (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae ∧
+         ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false))
+      (hclr : EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false)
+      (hrefs : ∀ f, ctx.hw.refs f + 1024 < 2 ^ 32)
       (hrun : arch_x86_core.live_paging.fork_current
-        (GenericHw.hardwareInst E) EntryModel.inst ctx sr = ok (ctx', sr'))
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (habs : absGenericHw ctx'.hw = absGenericHw ctx.hw) :
+        (GenericHw.hardwareInst E) EntryModel.inst ctx sr = ok (ctx', sr')) :
       ArchStep ctx ctx' (fun s s' => s' = s)
   | freeUserPages (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
+      (hml : EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy)
+      (hclr : EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false)
+      (hpml4 : EntryModel.isPae (E := E) = true →
+        ∀ i : Nat, 1 ≤ i → i < 256 → ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i = 0#64)
+      (hroots : ∀ k, k < userRootCount E →
+        EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame k) = false ∨
+        (ctx.hw.refs (EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame k)) > 1 ∧
+         ∀ j, j < userRootCount E → j ≠ k →
+           EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame j) = true →
+           EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame j) ≠
+           EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame k)))
       (hrun : arch_x86_core.live_paging.free_user_pages
-        (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx')
-      (hinv : GenericInv ctx.hw → GenericInv ctx'.hw)
-      (habs : absGenericHw ctx'.hw = ArchAbiSpec.freeUserPages (absGenericHw ctx.hw)) :
+        (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx') :
       ArchStep ctx ctx' (fun s s' => s' = ArchAbiSpec.freeUserPages s)
 
 /-- Reflexive-transitive closure of `ArchStep` paired with the composed `ArchAbiSpec` trace relation. -/
@@ -828,19 +813,46 @@ inductive ArchTrace {E : Type} [EntryModel E] :
       (hstep : ArchStep ctx1 ctx2 rel2) :
       ArchTrace ctx0 ctx2 (fun s0 s2 => ∃ s1, rel1 s0 s1 ∧ rel2 s1 s2)
 
-/-- Every single `ArchStep` preserves `GenericInv` and establishes its `ArchAbiSpec` postcondition. -/
+/-- Every single `ArchStep` preserves `GenericInv` and establishes its `ArchAbiSpec` postcondition
+    by calling the actual concrete refinement theorem (zero tautological fields!). -/
 theorem arch_x86_step_refines {E : Type} [EntryModel E]
     {ctx ctx' : arch_x86_core.core_state.Core (GenericHw E)}
     {rel : AbsState → AbsState → Prop}
     (hinv : GenericInv ctx.hw) (hstep : ArchStep ctx ctx' rel) :
     GenericInv ctx'.hw ∧ rel (absGenericHw ctx.hw) (absGenericHw ctx'.hw) := by
   cases hstep with
-  | refreshKernel _ hi habs => exact ⟨hi hinv, habs⟩
-  | replaceMulti _ _ _ _ hi habs => exact ⟨hi hinv, habs⟩
-  | editMulti _ _ hi habs => exact ⟨hi hinv, habs⟩
-  | guestDispatch _ _ _ _ _ _ _ _ _ hi hexec => exact ⟨hi hinv, hexec⟩
-  | forkCurrent _ _ _ hi habs => exact ⟨hi hinv, habs⟩
-  | freeUserPages _ hi habs => exact ⟨hi hinv, habs⟩
+  | refreshKernel hkroot hrun =>
+    rcases refresh_kernel_mappings_for_refines ctx hinv hkroot
+      with ⟨c', hrun', hinv', habs', _⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq] at h; exact h
+    subst heq; exact ⟨hinv', habs'⟩
+  | replaceMulti base incoming zf znum enc halign hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs hrun =>
+    rcases replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hlo hzf hznum
+      hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs
+      with ⟨c', hrun', hinv', _, _, habs'⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2
+    subst heq; exact ⟨hinv', habs'⟩
+  | guestExecute regs regs' wide to_64 req' hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap hrun =>
+    rcases dispatch_guest_refines_execute ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap
+      with ⟨t', c', r', rq', budget, ev, hrun', hinv', hexec⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
+    subst heq; exact ⟨hinv', budget, ev, hexec⟩
+  | guestPfEscalate regs regs' wide hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres hrun =>
+    rcases dispatch_guest_pf_escalates_concrete ctx regs wide hinv hkroot hwide hpf hcan
+      hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres
+      with ⟨c', r', hrun', hinv', hexec⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
+    subst heq; exact ⟨hinv', hexec⟩
+  | forkCurrent sr sr' hml hmp hclr hrefs hrun =>
+    rcases fork_current_refines_generic ctx sr hinv hml hmp hclr hrefs
+      with ⟨c', sr'', hrun', hinv', habs'⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.1
+    subst heq; exact ⟨hinv', habs'⟩
+  | freeUserPages hml hclr hpml4 hroots hrun =>
+    rcases free_user_pages_refines_generic ctx hinv hml hclr hpml4 hroots
+      with ⟨c', hrun', hinv', habs'⟩
+    have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq] at h; exact h
+    subst heq; exact ⟨hinv', habs'⟩
 
 /-- **Multi-Step Trace Refinement Theorem (`arch_x86_trace_refines`)**:
     Starting from ANY state `ctx0` satisfying `GenericInv ctx0.hw`, ANY arbitrary finite

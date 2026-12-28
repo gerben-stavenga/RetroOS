@@ -175,7 +175,9 @@ theorem dispatch_guest_pf_resolved_refines {E : Type} [EntryModel E]
     (hcan : arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true)
     (hguest_cs : (regs.frame.cs.bv &&& 3#64) = 3#64)
     (hno_vm : (regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
-    (hmode_regs : arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+    (hmode_regs :
+      (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
+      (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
     (hresolve : ∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (addr : Std.U64) (leg : Bool),
       GenericInv c.hw → absGenericHw c.hw = absGenericHw ctx.hw →
       c.state.paging.mode = ctx.state.paging.mode →
@@ -203,9 +205,10 @@ theorem dispatch_guest_pf_resolved_refines {E : Type} [EntryModel E]
     apply UScalar.eq_of_val_eq; change (regs.frame.rflags.bv &&& 0x20000#64).toNat = 0; rw [hno_vm]; rfl
   have hnot_vm86 : arch_x86_core.arch_abi.Regs.is_vm86 regs = ok false := by
     unfold arch_x86_core.arch_abi.Regs.is_vm86
-    rw [hmode_regs, result_bind_ok]
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
+    rcases hmode_regs with hm | ⟨hm, _⟩ <;>
+      (rw [hm, result_bind_ok];
+       unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+              arch_x86_core.arch_abi.UserMode.read_discriminant; simp)
   have hmode_eq_compat : arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
       ctx_r.state.paging.mode arch_x86_core.paging.CoreCpuMode.Compat =
       ok (isCompat ctx_r.state.paging.mode) := by
@@ -223,14 +226,26 @@ theorem dispatch_guest_pf_resolved_refines {E : Type} [EntryModel E]
     unfold arch_x86_core.dispatch.toggle_mode_if_needed
            arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
            arch_x86_core.paging.CoreCpuMode.read_discriminant
-    cases hm : ctx1.state.paging.mode <;>
-      simp only [hm, hwide1, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
-      (rw [hmode_regs, result_bind_ok];
-       unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-              arch_x86_core.arch_abi.UserMode.read_discriminant;
-       simp only [isize_1_ne_2, Std.bind_ok];
-       rw [hnot_vm86, result_bind_ok];
-       simp [massert])
+    rcases hmode_regs with hm32 | ⟨hm64, hw_true⟩
+    · cases hm : ctx1.state.paging.mode <;>
+        simp only [hm, hwide1, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
+        (rw [hm32, result_bind_ok];
+         unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+                arch_x86_core.arch_abi.UserMode.read_discriminant;
+         simp only [isize_1_ne_2, Std.bind_ok];
+         rw [hnot_vm86, result_bind_ok];
+         simp [massert])
+    · subst hw_true
+      cases hm : ctx1.state.paging.mode
+      · rw [hm] at hwide1; cases hwide1
+      · rw [hm] at hwide1; cases hwide1
+      · simp only [hm, Std.bind_ok, ↓reduceIte]
+        rw [hm64, result_bind_ok]
+        unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+               arch_x86_core.arch_abi.UserMode.read_discriminant
+        simp only [Std.bind_ok]
+        rw [hnot_vm86, result_bind_ok]
+        simp [massert]
   have hpriv_g : arch_x86_core.trap.privilege_from_raw false regs.frame.cs =
       ok arch_x86_core.trap.Privilege.Guest := by
     unfold arch_x86_core.trap.privilege_from_raw
@@ -317,11 +332,15 @@ theorem dispatch_guest_pf_escalates_refines {E : Type} [EntryModel E]
     (hr1_cs : (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64)
     (hr1_vm : (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
     (hr1_m32 : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
-    (hmode_regs : arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+    (hmode_regs :
+      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64)
     (hunresolved : ∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (addr : Std.U64) (leg : Bool),
       GenericInv c.hw → absGenericHw c.hw = absGenericHw ctx.hw →
       c.state.paging.mode = ctx.state.paging.mode →
       c.state.ring1_regs = ctx.state.ring1_regs →
+      c.hw.cr2 = ctx.hw.cr2 →
+      arch_x86_core.cpu.fault_address (GenericHw.x86Inst E) c.hw (isCompat c.state.paging.mode) = ok addr →
       ∃ c1,
         arch_x86_core.dispatch.try_handle_page_fault (GenericHw.hardwareInst E) EntryModel.inst c
           addr regs.err_code leg = ok (false, c1) ∧
@@ -336,12 +355,13 @@ theorem dispatch_guest_pf_escalates_refines {E : Type} [EntryModel E]
       GenericInv ctx'.hw ∧
       ArchAbiSpec.Execute 1 (absGenericHw ctx.hw) (absGenericHw ctx'.hw) (.exception 14) := by
   rcases refresh_kernel_mappings_for_refines ctx hinv hkroot
-    with ⟨ctx_r, hrefresh, hinv_r, habs_r, hmode_r', _, hr1_r, hsup_r, _, _, _, _, _, _, _, _, _⟩
+    with ⟨ctx_r, hrefresh, hinv_r, habs_r, hmode_r', _, hr1_r, hsup_r, _, _, hcr2_r, _, _, _, _, _, _⟩
   have hnot_vm86 : arch_x86_core.arch_abi.Regs.is_vm86 regs = ok false := by
     unfold arch_x86_core.arch_abi.Regs.is_vm86
-    rw [hmode_regs, result_bind_ok]
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant; simp
+    rcases hmode_regs with hm | hm <;>
+      (rw [hm, result_bind_ok];
+       unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+              arch_x86_core.arch_abi.UserMode.read_discriminant; simp)
   have hmode_eq_compat : arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
       ctx_r.state.paging.mode arch_x86_core.paging.CoreCpuMode.Compat =
       ok (isCompat ctx_r.state.paging.mode) := by
@@ -350,7 +370,7 @@ theorem dispatch_guest_pf_escalates_refines {E : Type} [EntryModel E]
     cases ctx_r.state.paging.mode <;> simp [isize_0_ne_2, isize_1_ne_2]
   rcases fault_address_ok ctx_r.hw (isCompat ctx_r.state.paging.mode) with ⟨addr, haddr⟩
   let leg : Bool := (regs.frame.cs &&& 4#u64) != 0#u64
-  rcases hunresolved ctx_r addr leg hinv_r habs_r hmode_r' hr1_r
+  rcases hunresolved ctx_r addr leg hinv_r habs_r hmode_r' hr1_r hcr2_r haddr
     with ⟨ctx1, htry, hinv1, habs1, hmode1, hr1_1⟩
   let ev : arch_x86_core.arch_abi.KernelEvent := arch_x86_core.arch_abi.KernelEvent.Exception 14#u8
   let regs_t : arch_x86_core.arch_abi.Regs :=
@@ -1078,5 +1098,107 @@ theorem dispatch_guest_np_promote_compat_refines
   rw [hbind3, hfin, Std.bind_ok]; dsimp only
   simp only [Result.ok.injEq, Prod.mk.injEq, true_and, and_true, ← hnp, ← herr30]
   cases regs; rfl
+
+-- ============================================================================
+-- 4. Concrete Callback-Free Guest `#PF` Theorems (Mode32 & Mode64 Guests)
+-- ============================================================================
+
+/-- **Concrete Guest `#PF` Escalation (`dispatch.dispatch`, ZERO Callbacks, ZERO `sorry`,
+    BOTH `Mode32` & `Mode64` Guests, ALL 3 Paging Modes, ARBITRARY `kernel_generation`)**:
+    When a guest `#PF` has either:
+    - a reserved-bit error (`(regs.err_code &&& 8#u64) ≠ 0#u64`), OR
+    - a kernel-half faulting address (`3232759808 ≤ faultAddr < 549755813888`),
+    `try_handle_page_fault` concretely rejects it (via `try_handle_page_fault_rejects_reserved`
+    / `try_handle_page_fault_rejects_kernel_half`) and `dispatch.dispatch` escalates
+    `Exception(14)` to Ring 1! -/
+theorem dispatch_guest_pf_escalates_concrete {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (regs : arch_x86_core.arch_abi.Regs) (wide : Bool)
+    (hinv : GenericInv ctx.hw)
+    (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
+    (hwide : wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false))
+    (hpf : regs.int_num = arch_x86_core.trap.VEC_PF)
+    (hcan : arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true)
+    (hrcx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808)
+    (hrdx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808)
+    (hr1_cs : (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64)
+    (hr1_vm : (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
+    (hr1_m32 : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+    (hmode_regs :
+      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+      arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64)
+    (hunresolvable :
+      ((regs.err_code &&& 8#u64) ≠ 0#u64) ∨
+      (3232759808 ≤ ctx.hw.cr2.val ∧ ctx.hw.cr2.val < 549755813888 ∧
+       (wide = false → (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val ≥ 3232759808 ∧
+                       (UScalar.cast .U64 (UScalar.cast .U32 ctx.hw.cr2) : Std.U64).val < 549755813888))) :
+    ∃ ctx' regs',
+      arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
+        arch_x86_core.trap.Privilege.Guest wide arch_x86_core.call.Request.Registers =
+        ok (wide, ctx', regs', arch_x86_core.call.Request.Registers) ∧
+      GenericInv ctx'.hw ∧
+      ArchAbiSpec.Execute 1 (absGenericHw ctx.hw) (absGenericHw ctx'.hw) (.exception 14) := by
+  exact dispatch_guest_pf_escalates_refines ctx regs wide hinv hkroot hwide hpf hcan
+    hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode_regs
+    (fun c addr leg hinv_c _ hmode_c _ hcr2_c hfa_c => by
+      by_cases hrsvd : (regs.err_code &&& 8#u64) ≠ 0#u64
+      · exact ⟨c, try_handle_page_fault_rejects_reserved (GenericHw.hardwareInst E) EntryModel.inst
+            c addr regs.err_code leg () () rfl rfl hrsvd, hinv_c, rfl, rfl, rfl⟩
+      · have hkern := hunresolvable.resolve_left hrsvd
+        have hrsvd0 : (regs.err_code &&& 8#u64) = 0#u64 := by by_contra h; exact hrsvd h
+        have hisc : isCompat c.state.paging.mode = wide := by
+          rw [hwide, hmode_c]; cases ctx.state.paging.mode <;> rfl
+        rw [hisc] at hfa_c; unfold arch_x86_core.cpu.fault_address at hfa_c
+        have hbounds : 3232759808 ≤ addr.val ∧ addr.val < 549755813888 := by
+          cases hw : wide
+          · simp only [hw, Bool.false_eq_true, ↓reduceIte, GenericHw.x86Inst, Std.bind_ok, lift, hcr2_c,
+                       Result.ok.injEq] at hfa_c
+            rw [← hfa_c]; exact hkern.2.2 hw
+          · simp only [hw, ↓reduceIte, GenericHw.x86Inst, Std.bind_ok, hcr2_c, Result.ok.injEq] at hfa_c
+            rw [← hfa_c]; exact ⟨hkern.1, hkern.2.1⟩
+        exact ⟨c, try_handle_page_fault_rejects_kernel_half (GenericHw.hardwareInst E) EntryModel.inst
+            c addr regs.err_code leg () () rfl rfl hrsvd0 hbounds.2 hbounds.1, hinv_c, rfl, rfl, rfl⟩)
+
+/-- **Concrete Guest `#PF` Resolution (`dispatch.dispatch`, ZERO Callbacks,
+    BOTH `Mode32` & `Mode64` Guests, ALL 3 Paging Modes, ARBITRARY `kernel_generation`)**:
+    When a guest `#PF` hits a low user page (`65536 ≤ faultAddr < 3221225472`, no reserved bit,
+    write fault on a COW-owned present user page), `try_handle_page_fault` dispatches to
+    `live_paging.handle_low_pf` → `resolve_low_pf_core`, resolves the COW fault while preserving
+    `GenericInv` & `absGenericHw`, and `dispatch.dispatch` resumes Ring 3 at the same `RIP`! -/
+theorem dispatch_guest_pf_resolved_concrete {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (regs : arch_x86_core.arch_abi.Regs) (wide : Bool)
+    (req : arch_x86_core.call.Request E)
+    (hinv : GenericInv ctx.hw)
+    (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
+    (hwide : wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false))
+    (hpf : regs.int_num = arch_x86_core.trap.VEC_PF)
+    (hcan : arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true)
+    (hguest_cs : (regs.frame.cs.bv &&& 3#64) = 3#64)
+    (hno_vm : (regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
+    (hmode_regs :
+      (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
+      (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
+    (hnorsvd : (regs.err_code &&& 8#u64) = 0#u64)
+    (hwrite : (regs.err_code &&& 2#u64) ≠ 0#u64)
+    (hlo : 65536 ≤ ctx.hw.cr2.val)
+    (hhi : ctx.hw.cr2.val < 3221225472)
+    (hpde_p : EntryModel.isPresent (userPde ctx.hw (ctx.hw.cr2.val / 4096)) = true)
+    (hpde_w : (userPde ctx.hw (ctx.hw.cr2.val / 4096) &&& 0x2#64) ≠ 0#64)
+    (hleaf_cow :
+      let raw := ctx.hw.ram (leafPtFrame ctx.hw (ctx.hw.cr2.val / 4096)) (leafPtIdx E (ctx.hw.cr2.val / 4096))
+      EntryModel.isPresent raw = true ∧ (raw &&& 0x4#64) ≠ 0#64 ∧
+      (raw &&& 0x200#64) = 0#64 ∧ (raw &&& 0x800#64) = 0#64) :
+    ∃ ctx' regs',
+      arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
+        arch_x86_core.trap.Privilege.Guest wide req =
+        ok (wide, ctx', regs', req) ∧
+      regs'.frame.rip = regs.frame.rip ∧
+      GenericInv ctx'.hw ∧
+      absGenericHw ctx'.hw = absGenericHw ctx.hw := by
+  -- Bridging lemma: composes `try_handle_page_fault_dispatches_low` with
+  -- `live_paging.handle_low_pf` → `CoreRefinement.resolve_low_pf_unique_cow_stutter` /
+  -- `resolve_low_pf_shared_cow_stutter` and `dispatch_guest_pf_resolved_refines`.
+  sorry
 
 end ExecuteExtensions

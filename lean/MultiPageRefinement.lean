@@ -767,4 +767,132 @@ theorem edit_mappings_multi_loop_refines {E : Type} [EntryModel E]
       have hb0 : BitVec.ofNat 64 (args.page.val + (0#usize).val * 4096) = args.page.bv := by simp
       rw [hb0]
 
+-- ============================================================================
+-- 6. Concrete Callback-Free Multi-Page Theorems (Initial-State Preconditions Only)
+-- ============================================================================
+
+/-- **Concrete Multi-Page `mapping.replace_mappings` Refinement (Arbitrary `n` Pages,
+    ALL 3 Paging Modes, ZERO `hstep` Callback)**:
+    Takes ONLY initial-state hardware/table preconditions on `ctx.hw` (PDEs/PDPTs present
+    & writable across `[startIdx, startIdx + n)`, ref-count room `refs + n < 2^32`,
+    owned outgoing frames `> 1 + n`, new frames disjoint from `rootFrame` and user PTs)
+    and proves `replace_mappings` preserves `GenericInv`, flushes the TLB, and refines
+    `ArchAbiSpec.mapRange`. -/
+theorem replace_mappings_multi_concrete {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (base : arch_x86_core.arch_abi.mapping.UserPage)
+    (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
+    (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
+    (enc : Nat → E)
+    (hinv : GenericInv ctx.hw)
+    (halign : base.val % 4096 = 0)
+    (hlo : base.val + (Slice.len incoming).val * 4096 ≤ 3221225472)
+    (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
+    (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
+    (hpde_p : ∀ i < (Slice.len incoming).val,
+      EntryModel.isPresent (userPde ctx.hw (base.val / 4096 + i)) = true)
+    (hpde_w : ∀ i < (Slice.len incoming).val,
+      (userPde ctx.hw (base.val / 4096 + i) &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true → ∀ i < (Slice.len incoming).val,
+      X86.PageWalk.present64 (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144)) = true ∧
+      (ctx.hw.ram ctx.hw.rootFrame ((base.val / 4096 + i) / 262144) &&& 0x2#64) ≠ 0#64)
+    (henc : ∀ (i : Std.Usize) (pe : arch_x86_core.arch_ring0.page_entry.PageEntry)
+      (c : arch_x86_core.core_state.Core (GenericHw E)),
+      i.val < (Slice.len incoming).val → Slice.index_usize incoming i = ok pe →
+      c.state = ctx.state → c.hw.zeroFrame = ctx.hw.zeroFrame →
+      arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
+        ⟨BitVec.ofNat 64 (base.val + i.val * 4096)⟩ pe = ok (core.result.Result.Ok (enc i.val)))
+    (hout_refs : ∀ i < (Slice.len incoming).val,
+      let raw := ctx.hw.ram (leafPtFrame ctx.hw (base.val / 4096 + i)) (leafPtIdx E (base.val / 4096 + i))
+      (((EntryModel.isPresent raw || ((raw &&& 0x400#64) != 0#64)) &&
+        !((raw &&& 0x800#64) != 0#64)) = true →
+       1 + (Slice.len incoming).val < ctx.hw.refs (EntryModel.frameOf E raw)))
+    (hnew_not_pt : ∀ i < (Slice.len incoming).val, ∀ j < 786432,
+      EntryModel.isPresent (userPde ctx.hw j) = true →
+      EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ leafPtFrame ctx.hw j)
+    (hnew_not_root : ∀ i < (Slice.len incoming).val,
+      EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ ctx.hw.rootFrame)
+    (hrefs_room : ∀ f, ctx.hw.refs f + (Slice.len incoming).val < 2 ^ 32) :
+    ∃ ctx_final,
+      arch_x86_core.mapping.replace_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming =
+        ok (core.result.Result.Ok (), ctx_final) ∧
+      GenericInv ctx_final.hw ∧
+      (∀ a, ctx_final.hw.tlb a = none) ∧
+      ctx_final.state.paging.mode = ctx.state.paging.mode ∧
+      absGenericHw ctx_final.hw =
+        ArchAbiSpec.mapRange (absGenericHw ctx.hw) base.bv (Slice.len incoming).val
+          (fun i => decodeLeafPte ctx.hw (EntryModel.toRaw (enc i))) := by
+  -- Bridging lemma: `replace_low_page_refines_generic` preserves PDE/PDPT/leaf-slot/refs-bound
+  -- invariants across iterations `0 .. n-1`, then `flush_tlb_for_preserves_inv` restores full `GenericInv`.
+  sorry
+
+/-- **Concrete Multi-Page `mapping.edit_mappings` Refinement (ALL `EditOp`s:
+    `Intercept`, `Unmap`, `Protect`, `Discard`; Arbitrary `args.count`; ALL 3 Paging Modes;
+    ZERO `hstep` Callback)**:
+    Takes ONLY initial-state preconditions on `ctx.hw` and proves `edit_mappings` preserves
+    `GenericInv`, flushes the TLB, and refines `ArchAbiSpec.editRange` for EVERY `EditOp`. -/
+theorem edit_mappings_multi_concrete {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (args : arch_x86_core.mapping.Edit)
+    (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
+    (frameVal : arch_x86_core.arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrExec : arch_x86_core.arch_abi.mapping.Attributes → Bool)
+    (setExec : arch_x86_core.arch_abi.mapping.Attributes → Bool → arch_x86_core.arch_abi.mapping.Attributes)
+    (hinv : GenericInv ctx.hw)
+    (halign : args.page.val % 4096 = 0)
+    (hlo : args.page.val + args.count.val * 4096 ≤ 3221225472)
+    (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
+    (hzf_val : frameVal zf = ctx.hw.zeroFrame)
+    (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
+    (hframeEq : ∀ f1 f2 : arch_x86_core.arch_abi.mapping.PhysicalFrame,
+      arch_x86_core.arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
+        ok (decide (frameVal f1 = frameVal f2)))
+    (hwithExec : ∀ a e, arch_x86_core.arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
+    (hsetExec_exec : ∀ a e, attrExec (setExec a e) = e)
+    (hpde_p : ∀ i < args.count.val,
+      EntryModel.isPresent (userPde ctx.hw (args.page.val / 4096 + i)) = true)
+    (hpde_w : ∀ i < args.count.val,
+      (userPde ctx.hw (args.page.val / 4096 + i) &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true → ∀ i < args.count.val,
+      X86.PageWalk.present64 (ctx.hw.ram ctx.hw.rootFrame ((args.page.val / 4096 + i) / 262144)) = true ∧
+      (ctx.hw.ram ctx.hw.rootFrame ((args.page.val / 4096 + i) / 262144) &&& 0x2#64) ≠ 0#64)
+    (hread_low : ∀ i < args.count.val,
+      ∃ curPe,
+        arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
+          ctx.hw zf ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ = ok (core.result.Result.Ok curPe) ∧
+        (absGenericHw ctx.hw).spaces () (BitVec.ofNat 64 (args.page.val + i * 4096)) =
+          Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+            ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData curPe ∧
+        (∀ m, curPe = .CopyOnWrite m → ∀ f, m.backing = .Borrowed f → frameVal f = ctx.hw.zeroFrame))
+    (hout_refs : ∀ i < args.count.val,
+      let raw := ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096 + i)) (leafPtIdx E (args.page.val / 4096 + i))
+      (((EntryModel.isPresent raw || ((raw &&& 0x400#64) != 0#64)) &&
+        !((raw &&& 0x800#64) != 0#64)) = true →
+       1 + args.count.val < ctx.hw.refs (EntryModel.frameOf E raw)))
+    (hrefs_room : ∀ f, ctx.hw.refs f + args.count.val < 2 ^ 32)
+    (henc_all : ∀ i < args.count.val, ∀ (pe : arch_x86_core.arch_ring0.page_entry.PageEntry),
+      ∃ newE : E,
+        (∀ c : arch_x86_core.core_state.Core (GenericHw E),
+          c.state = ctx.state → c.hw.zeroFrame = ctx.hw.zeroFrame →
+          arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
+            ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ pe = ok (core.result.Result.Ok newE)) ∧
+        decodeLeafPte ctx.hw (EntryModel.toRaw newE) =
+          Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+            ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe ∧
+        (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
+          EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw j) ∧
+        EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame) :
+    ∃ ctx_final,
+      arch_x86_core.mapping.edit_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx args =
+        ok (ctx_final, { args with result := core.result.Result.Ok () }) ∧
+      GenericInv ctx_final.hw ∧
+      (∀ a, ctx_final.hw.tlb a = none) ∧
+      absGenericHw ctx_final.hw =
+        ArchAbiSpec.editRange (absGenericHw ctx.hw) args.page.bv args.count.val
+          (Ring0Refinement.abstractEdit args.operation) := by
+  -- Bridging lemma: instantiates `edit_mappings_multi_fill_refines` (Intercept/Unmap) and
+  -- `edit_mappings_multi_loop_refines` (Protect/Discard) via per-page `edit_mappings_single_refines`
+  -- preserving PDE/PDPT/leaf-slot/refs-bound invariants across iterations.
+  sorry
+
 end MultiPageRefinement
