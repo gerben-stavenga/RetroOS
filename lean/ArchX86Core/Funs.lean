@@ -5163,12 +5163,16 @@ def descriptors.gdt_segment32
 
 /-- [arch_x86_core::descriptors::gdt_segment64]:
     Source: 'arch-x86/core/src/descriptors.rs', lines 67:0-71:1 -/
-def descriptors.gdt_segment64 (dpl : Std.U8) : Result Std.U64 := do
-  let i ← lift (dpl &&& 3#u8)
-  let i1 ← i <<< 5#i32
-  let i2 ← lift (128#u8 ||| i1)
-  let i3 ← lift (i2 ||| 16#u8)
-  let access ← lift (i3 ||| 10#u8)
+def descriptors.gdt_segment64
+  (dpl : Std.U8) (present : Bool) : Result Std.U64 := do
+  let i ← if present
+            then ok 128#u8
+            else ok 0#u8
+  let i1 ← lift (dpl &&& 3#u8)
+  let i2 ← i1 <<< 5#i32
+  let i3 ← lift (i ||| i2)
+  let i4 ← lift (i3 ||| 16#u8)
+  let access ← lift (i4 ||| 10#u8)
   descriptors.pack_gdt_entry 65535#u16 0#u16 0#u8 access 175#u8 0#u8
 
 /-- [arch_x86_core::descriptors::gdt_tss_low]:
@@ -5259,20 +5263,22 @@ def descriptors.build_runtime_gdt_core
   := do
   let i ← descriptors.gdt_null
   let i1 ← descriptors.gdt_segment32 true 0#u8 0#u32
-  let i2 ← descriptors.gdt_segment64 0#u8
+  let i2 ← descriptors.gdt_segment64 0#u8 true
   let i3 ← descriptors.gdt_segment32 false 0#u8 0#u32
   let i4 ← descriptors.gdt_segment32 true 3#u8 0#u32
   let i5 ← descriptors.gdt_segment32 false 3#u8 0#u32
-  let i6 ← descriptors.gdt_tss_low tss32_addr tss32_limit
-  let i7 ← descriptors.gdt_segment32 false 3#u8 1024#u32
-  let i8 ← descriptors.gdt_espfix_ss espfix_base espfix_limit_low
-  let i9 ← descriptors.gdt_segment32 true 1#u8 0#u32
-  let i10 ← descriptors.gdt_segment32 false 1#u8 0#u32
-  let i11 ← descriptors.gdt_tss_low tss64_addr tss64_limit
-  let i12 ← descriptors.gdt_segment32 false 1#u8 kernel_tls_base
+  let i6 ← descriptors.gdt_segment64 3#u8 false
+  let i7 ← descriptors.gdt_tss_low tss32_addr tss32_limit
+  let i8 ← descriptors.gdt_segment32 false 3#u8 1024#u32
+  let i9 ← descriptors.gdt_espfix_ss espfix_base espfix_limit_low
+  let i10 ← descriptors.gdt_segment32 true 1#u8 0#u32
+  let i11 ← descriptors.gdt_segment32 false 1#u8 0#u32
+  let i12 ← descriptors.gdt_tss_low tss64_addr tss64_limit
+  let i13 ← descriptors.gdt_segment32 false 1#u8 kernel_tls_base
   ok
     (Array.make 20#usize [
-      i, i1, i2, i3, i4, i5, i, i6, i7, i8, i9, i10, i, i, i, i, i11, i, i12, i
+      i, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i, i, i, i, i12, i, i13,
+      i
       ])
 
 /-- [arch_x86_core::descriptors::set_tls_entry_core]:
@@ -5521,10 +5527,10 @@ def trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq
   let other1 := read_discriminant other
   ok (self1 = other1)
 
-/-- [arch_x86_core::trap::VEC_GP]
+/-- [arch_x86_core::trap::VEC_NP]
     Source: 'arch-x86/core/src/trap.rs', lines 6:0-6:27
     Visibility: public -/
-@[global_simps, irreducible] def trap.VEC_GP : Std.U64 := 13#u64
+@[global_simps, irreducible] def trap.VEC_NP : Std.U64 := 11#u64
 
 /-- [arch_x86_core::trap::VEC_BREAKPOINT]
     Source: 'arch-x86/core/src/trap.rs', lines 5:0-5:34
@@ -13072,14 +13078,16 @@ def segments.load_long_mode_descriptors
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
-  let i ← descriptors.gdt_segment64 3#u8
-  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 i
+  let i ← 1#u64 <<< 47#i32
+  let i1 ← Array.index_usize ctx.state.gdt descriptors.GDT_USER_CS64
+  let i2 ← lift (i1 ||| i)
+  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 i2
   let m ← hardwareHardwareInst.machine ctx.hw
   let base ← hardware.address_of m.idt64
-  let i1 ← trap.IDT_ENTRIES * 16#usize
-  let i2 ← i1 - 1#usize
-  let i3 ← lift (UScalar.cast .U16 i2)
-  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i3
+  let i3 ← trap.IDT_ENTRIES * 16#usize
+  let i4 ← i3 - 1#usize
+  let i5 ← lift (UScalar.cast .U16 i4)
+  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i5
   segments.load_task hardwareHardwareInst
     { hw := t, state := { ctx.state with gdt := a } } descriptors.GDT_TSS64_LO
     descriptors.TSS64_SEL
@@ -13092,13 +13100,17 @@ def segments.load_prot_mode_descriptors
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
-  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 0#u64
+  let i ← 1#u64 <<< 47#i32
+  let i1 ← lift (~~~ i)
+  let i2 ← Array.index_usize ctx.state.gdt descriptors.GDT_USER_CS64
+  let i3 ← lift (i2 &&& i1)
+  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 i3
   let m ← hardwareHardwareInst.machine ctx.hw
   let base ← hardware.address_of m.idt32
-  let i ← trap.IDT_ENTRIES * 8#usize
-  let i1 ← i - 1#usize
-  let i2 ← lift (UScalar.cast .U16 i1)
-  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i2
+  let i4 ← trap.IDT_ENTRIES * 8#usize
+  let i5 ← i4 - 1#usize
+  let i6 ← lift (UScalar.cast .U16 i5)
+  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i6
   segments.load_task hardwareHardwareInst
     { hw := t, state := { ctx.state with gdt := a } } descriptors.GDT_TSS32
     descriptors.TSS32_SEL
@@ -13493,7 +13505,7 @@ def dispatch.dispatch
       hardwareHardwareInst.time ctx2.hw
         arch_abi.ExecutionProfileStage.Ring0ExitFrameIn
     let (cs, promote_compat) ←
-      if regs1.int_num = trap.VEC_GP
+      if regs1.int_num = trap.VEC_NP
       then
         do
         let i ← lift (~~~ 3#u16)

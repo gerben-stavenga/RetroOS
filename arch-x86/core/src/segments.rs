@@ -89,14 +89,14 @@ fn load_task<H: Hardware>(ctx: &mut Core<H>, slot: usize, selector: u16) {
 }
 
 fn load_prot_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
-    ctx.state.gdt[GDT_USER_CS64] = 0;
+    ctx.state.gdt[GDT_USER_CS64] &= !(1 << 47);
     let base = address_of(&ctx.hw.machine().idt32);
     ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 8 - 1) as u16);
     load_task(ctx, GDT_TSS32, TSS32_SEL);
 }
 
 fn load_long_mode_descriptors<H: Hardware>(ctx: &mut Core<H>) {
-    ctx.state.gdt[GDT_USER_CS64] = gdt_segment64(3);
+    ctx.state.gdt[GDT_USER_CS64] |= 1 << 47;
     let base = address_of(&ctx.hw.machine().idt64);
     ctx.hw.lidt(base, (crate::trap::IDT_ENTRIES * 16 - 1) as u16);
     load_task(ctx, GDT_TSS64_LO, TSS64_SEL);

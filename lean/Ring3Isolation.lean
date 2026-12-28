@@ -198,22 +198,32 @@ private theorem packed_access_fields
     have ht1 : ((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) &&& 0xF#8) = 10#8 := by bv_decide
     simp_all [NoRing3CallGate, descIsCallGate, descIsCode]
 
-@[local step] private theorem gdt_segment64_spec (dpl : Std.U8) :
-    arch_x86_core.descriptors.gdt_segment64 dpl ⦃ r =>
+@[local step] private theorem gdt_segment64_spec (dpl : Std.U8) (present : Bool) :
+    arch_x86_core.descriptors.gdt_segment64 dpl present ⦃ r =>
       NoRing3CallGate r.bv ∧
-      descPresent r.bv = true ∧
+      descPresent r.bv = present ∧
       descIsUserSeg r.bv = true ∧
       descIsCode r.bv = true ∧
       descDpl r.bv = (dpl.bv &&& 3#8).toNat ∧
       descIsLong r.bv = true ∧
       descIsDefault32 r.bv = false ⦄ := by
   unfold arch_x86_core.descriptors.gdt_segment64
-  step*
-  have hp1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 7) &&& 1#8) ≠ 0#8 := by bv_decide
-  have hu1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 4) &&& 1#8) ≠ 0#8 := by bv_decide
-  have hdpl1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 5) &&& 3#8) = (dpl.bv &&& 3#8) := by bv_decide
-  have ht1 : ((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) &&& 0xF#8) = 10#8 := by bv_decide
-  simp_all [NoRing3CallGate, descIsCallGate, descIsCode]
+  cases present
+  · simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+    step*
+    have hp0 : (((0#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 7) &&& 1#8) = 0#8 := by bv_decide
+    have hu1 : (((0#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 4) &&& 1#8) ≠ 0#8 := by bv_decide
+    simp_all [NoRing3CallGate, descIsCallGate, descIsCode]
+    rcases (show dpl.val &&& 3 = 0 ∨ dpl.val &&& 3 = 1 ∨ dpl.val &&& 3 = 2 ∨ dpl.val &&& 3 = 3 by
+      have : dpl.val &&& 3 ≤ 3 := Nat.and_le_right
+      omega) with h | h | h | h <;> simp [h]
+  · simp only [↓reduceIte, Std.bind_ok]
+    step*
+    have hp1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 7) &&& 1#8) ≠ 0#8 := by bv_decide
+    have hu1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 4) &&& 1#8) ≠ 0#8 := by bv_decide
+    have hdpl1 : (((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) >>> 5) &&& 3#8) = (dpl.bv &&& 3#8) := by bv_decide
+    have ht1 : ((0x80#8 ||| ((dpl.bv &&& 3#8) <<< 5) ||| 0x10#8 ||| 10#8) &&& 0xF#8) = 10#8 := by bv_decide
+    simp_all [NoRing3CallGate, descIsCallGate, descIsCode]
 
 @[local step] private theorem gdt_tss_low_safe (base : Std.U64) (limit : Std.U32) :
     arch_x86_core.descriptors.gdt_tss_low base limit ⦃ r => NoRing3CallGate r.bv ⦄ := by
@@ -296,9 +306,18 @@ theorem build_runtime_gdt_core_tss32_bit41
   step*
   simpa [Array.make_val]
 
-/-- **Real Rust `build_runtime_gdt_core` leaves slot 6 (`USER_CS64`) null (`0`)
-    until long mode is entered.** -/
-theorem build_runtime_gdt_core_user_cs64_zero
+@[local step] private theorem gdt_segment64_np_bit47_clear (dpl : Std.U8) :
+    arch_x86_core.descriptors.gdt_segment64 dpl false ⦃ desc =>
+      (desc &&& ~~~(⟨1#64 <<< 47⟩ : Std.U64)) = desc ⦄ := by
+  unfold arch_x86_core.descriptors.gdt_segment64 arch_x86_core.descriptors.pack_gdt_entry
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  step*
+  apply UScalar.eq_of_val_eq
+  bv_tac 64
+
+/-- **Real Rust `build_runtime_gdt_core` marks slot 6 (`USER_CS64`) non-present
+    (`P = 0`, bit 47 clear) until long mode is entered.** -/
+theorem build_runtime_gdt_core_user_cs64_bit47
     (tss32_addr : Std.U64) (tss32_limit : Std.U32)
     (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
     (tss64_addr : Std.U64) (tss64_limit : Std.U32)
@@ -306,11 +325,11 @@ theorem build_runtime_gdt_core_user_cs64_zero
     arch_x86_core.descriptors.build_runtime_gdt_core
       tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
-      gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) = 0#u64 ⦄ := by
-  unfold arch_x86_core.descriptors.build_runtime_gdt_core arch_x86_core.descriptors.gdt_null
-  simp only [Std.bind_ok]
+      (gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) &&& ~~~(⟨1#64 <<< 47⟩ : Std.U64)) =
+        gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) ⦄ := by
+  unfold arch_x86_core.descriptors.build_runtime_gdt_core
   step*
-  simp [Array.make_val]
+  simpa [Array.make_val]
 
 /-- **Real Rust `build_runtime_gdt_core` places a Ring-3 code segment (`descDpl = 3`)
     at slot 4 (`USER_CS = 0x23`).** -/

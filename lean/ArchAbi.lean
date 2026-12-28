@@ -382,14 +382,14 @@ axiom core.sync.atomic.AtomicU32Align4U32.swap
 axiom core.time.Duration : Type
 
 /-- [bytemuck::bytes_of]:
-    Source: '/tmp/tmp.Xyo34eyCNU/bytemuck.rs', lines 3:0-3:35
+    Source: '/tmp/tmp.hSz6iyFhXh/bytemuck.rs', lines 3:0-3:35
     Name pattern: [bytemuck::bytes_of]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of"]
 axiom bytemuck.bytes_of {T : Type _} : T → Result (Slice Std.U8)
 
 /-- [bytemuck::bytes_of_mut]:
-    Source: '/tmp/tmp.Xyo34eyCNU/bytemuck.rs', lines 4:0-4:47
+    Source: '/tmp/tmp.hSz6iyFhXh/bytemuck.rs', lines 4:0-4:47
     Name pattern: [bytemuck::bytes_of_mut]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of_mut"]

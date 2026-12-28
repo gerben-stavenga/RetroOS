@@ -32,7 +32,7 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     match from {
         Privilege::Guest => {
             ctx.hw.time(Stage::Ring0ExitFrameIn);
-            let promote_compat = regs.int_num == trap::VEC_GP
+            let promote_compat = regs.int_num == trap::VEC_NP
                 && regs.err_code == u64::from(arch_abi::USER_CS64 & !3)
                 && !regs.is_vm86()
                 && ctx.state.paging.mode == paging::CpuMode::Pae

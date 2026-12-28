@@ -938,14 +938,15 @@ private theorem build_runtime_gdt_core_safe_and_tss32
       GdtSafe (gdt.val.map (·.bv)) ∧
       (gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) &&& ~~~(⟨1#64 <<< 41⟩ : Std.U64)) =
         gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) ∧
-      gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) = 0#u64 ⦄ :=
+      (gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) &&& ~~~(⟨1#64 <<< 47⟩ : Std.U64)) =
+        gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) ⦄ :=
   WP.spec_and
     (build_runtime_gdt_core_safe tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base)
     (WP.spec_and
       (build_runtime_gdt_core_tss32_bit41 tss32_addr tss32_limit espfix_base espfix_limit_low
         tss64_addr tss64_limit kernel_tls_base)
-      (build_runtime_gdt_core_user_cs64_zero tss32_addr tss32_limit espfix_base espfix_limit_low
+      (build_runtime_gdt_core_user_cs64_bit47 tss32_addr tss32_limit espfix_base espfix_limit_low
         tss64_addr tss64_limit kernel_tls_base))
 
 private lemma cpu_cr4_ok {E : Type} [EntryModel E] (hw : GenericHw E) :
@@ -998,17 +999,21 @@ theorem setup_descriptor_tables_preserves_inv_and_gdt_safe {E : Type} [EntryMode
     rw [hc]; congr 1; apply UScalar.eq_of_val_eq; scalar_tac
   rcases spec_to_ok (build_runtime_gdt_core_safe_and_tss32
     (core.convert.num.FromU64U32.from tss32_a) tss_lim espfix_a (UScalar.cast .U16 23#usize)
-    (core.convert.num.FromU64U32.from tss64_a) tss_lim 0#u32) with ⟨gdt, hgdt_eq, hgdt_safe, hgdt7_clr, hgdt6_zero⟩
+    (core.convert.num.FromU64U32.from tss64_a) tss_lim 0#u32) with ⟨gdt, hgdt_eq, hgdt_safe, hgdt7_clr, hgdt6_clr⟩
   have hgt6 : arch_x86_core.descriptors.GDT_USER_CS64 = 6#usize := by
     unfold arch_x86_core.descriptors.GDT_USER_CS64; rfl
   have hlt6 : (6#usize : Std.Usize).val < gdt.val.length := by rw [Array.length_eq]; scalar_tac
-  have hgdt_upd6 : Array.update gdt arch_x86_core.descriptors.GDT_USER_CS64 0#u64 = ok gdt := by
-    rw [hgt6]
-    rcases spec_to_ok (Array.update_spec gdt 6#usize 0#u64 hlt6) with ⟨gdt', hgdt'_eq, hgdt'_v⟩
+  rcases spec_to_ok (Array.index_usize_spec gdt 6#usize hlt6) with ⟨d6, hd6_idx6, hd6_val⟩
+  have hd6_idx : Array.index_usize gdt arch_x86_core.descriptors.GDT_USER_CS64 = ok d6 := hgt6.symm ▸ hd6_idx6
+  have hd6_clr : (d6 &&& ~~~(⟨1#64 <<< 47⟩ : Std.U64)) = d6 := by
+    rw [hd6_val]; exact hgdt6_clr
+  have hgdt_upd6 : Array.update gdt arch_x86_core.descriptors.GDT_USER_CS64 (d6 &&& ~~~(⟨1#64 <<< 47⟩ : Std.U64)) = ok gdt := by
+    rw [hd6_clr, hgt6]
+    rcases spec_to_ok (Array.update_spec gdt 6#usize d6 hlt6) with ⟨gdt', hgdt'_eq, hgdt'_v⟩
     rw [hgdt'_eq]
     congr 1
     have hval_eq : gdt'.val = gdt.val := by
-      rw [hgdt'_v, ← hgdt6_zero]
+      rw [hgdt'_v, hd6_val]
       simpa [Array.set] using List.set_getElem_self hlt6
     rw [← Array.val_from gdt' (by simp), ← Array.val_from gdt (by simp)]
     simp [hval_eq]
@@ -1138,11 +1143,13 @@ theorem setup_descriptor_tables_preserves_inv_and_gdt_safe {E : Type} [EntryMode
     have hsub : (512#usize - 1#usize : Result Std.Usize) = ok 511#usize := by
       rcases usize_sub_ok 512#usize 1#usize (by scalar_tac) with ⟨c, hc, hcv⟩
       rw [hc]; congr 1; apply UScalar.eq_of_val_eq; scalar_tac
+    have hsh47 : (1#u64 <<< 47#i32 : Result Std.U64) = ok ⟨1#64 <<< 47⟩ := by
+      simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp
     have hsh41 : (1#u64 <<< 41#i32 : Result Std.U64) = ok ⟨1#64 <<< 41⟩ := by
       simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp
     simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift,
-               hidt_a, hmul, hsub, hsh41, st1]
-    rw [hgdt_upd6, result_bind_ok, hd7_idx, result_bind_ok, hgdt_upd, result_bind_ok]
+               hidt_a, hmul, hsub, hsh47, hsh41, st1]
+    rw [hd6_idx, result_bind_ok, hgdt_upd6, result_bind_ok, hd7_idx, result_bind_ok, hgdt_upd, result_bind_ok]
   refine ⟨{ hw := hw_f, state := { st1 with clean_fx := fx_c } }, ?_, hc0'_pg, hinv_f, hgdt_safe⟩
   unfold arch_x86_core.segments.setup_descriptor_tables
   have htp : (GenericHw.hardwareInst E).X86Inst.thread_pointer ctx.hw = ok 0#u32 := rfl

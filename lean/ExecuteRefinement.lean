@@ -417,7 +417,7 @@ def GuestTrapSpec {E : Type} [EntryModel E] (_ctx : arch_x86_core.core_state.Cor
   (regs.int_num ≤ arch_x86_core.trap.LAST_EXCEPTION ∧
     regs.int_num ≠ arch_x86_core.trap.VEC_PF ∧
     regs.int_num ≠ arch_x86_core.trap.VEC_BREAKPOINT ∧
-    (regs.int_num ≠ arch_x86_core.trap.VEC_GP ∨ regs.err_code ≠ 0x30#u64))
+    (regs.int_num ≠ arch_x86_core.trap.VEC_NP ∨ regs.err_code ≠ 0x30#u64))
 
 private lemma regs_mode_ok (regs : arch_x86_core.arch_abi.Regs) :
     ∃ um, arch_x86_core.arch_abi.Regs.mode regs = ok um := by
@@ -641,7 +641,7 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2]
     have hnot_promote :
-        (if regs.int_num = arch_x86_core.trap.VEC_GP then do
+        (if regs.int_num = arch_x86_core.trap.VEC_NP then do
           let i ← lift (~~~ 3#u16)
           let i1 ← lift (arch_x86_core.arch_abi.USER_CS64 &&& i)
           let i2 ← lift (core.convert.num.FromU64U16.from i1)
@@ -658,16 +658,16 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
               ok (ctx.state, b4)
           else ok (ctx.state, false)
         else ok (ctx.state, false)) = ok (ctx.state, false) := by
-      have hne_gp_or_err : regs.int_num ≠ arch_x86_core.trap.VEC_GP ∨ regs.err_code ≠ 0x30#u64 := by
+      have hne_gp_or_err : regs.int_num ≠ arch_x86_core.trap.VEC_NP ∨ regs.err_code ≠ 0x30#u64 := by
         rcases htrap with hsys | hbp | ⟨_, _, _, hgp⟩
-        · left; rw [hsys]; unfold arch_x86_core.trap.SYSCALL arch_x86_core.trap.VEC_GP; decide
-        · left; rw [hbp]; unfold arch_x86_core.trap.VEC_BREAKPOINT arch_x86_core.trap.VEC_GP; decide
+        · left; rw [hsys]; unfold arch_x86_core.trap.SYSCALL arch_x86_core.trap.VEC_NP; decide
+        · left; rw [hbp]; unfold arch_x86_core.trap.VEC_BREAKPOINT arch_x86_core.trap.VEC_NP; decide
         · exact hgp
       have hsel30 : (core.convert.num.FromU64U16.from (arch_x86_core.arch_abi.USER_CS64 &&& ~~~3#u16) : Std.U64) = 0x30#u64 := by
         unfold arch_x86_core.arch_abi.USER_CS64; decide
       rcases hne_gp_or_err with hngp | hn30
       · simp [hngp]
-      · by_cases hgp : regs.int_num = arch_x86_core.trap.VEC_GP
+      · by_cases hgp : regs.int_num = arch_x86_core.trap.VEC_NP
         · simp only [hgp, ↓reduceIte, lift, Std.bind_ok, hsel30, hn30]
         · simp only [hgp, ↓reduceIte]
     rw [hnot_promote, result_bind_ok2]
