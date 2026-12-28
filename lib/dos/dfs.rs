@@ -573,7 +573,7 @@ fn sft_set_file_entry(handle: u32, size: u32) {
     }
 }
 
-fn try_map_fast_file_r3(fd: u32, size: u32, dflags: u8) {
+fn try_map_fast_file_r3(fd: u32, size: u32, read_only: bool, dflags: u8) {
     if (dflags & DLL_DRIVE_FLAG_IMMUTABLE) != 0 {
         return;
     }
@@ -582,18 +582,27 @@ fn try_map_fast_file_r3(fd: u32, size: u32, dflags: u8) {
     }
     let slot_va = FAST_FILE_MAP_BASE + fd * FAST_FILE_SLOT_SPAN;
     let rc = os_syscall5(SYS_MMAP, slot_va, size, 1, fd, 0);
-    if rc >= 0 {
+    // `slot_va` is in high user space (>= 0xB800_0000), so `rc as i32` is negative on success.
+    if (rc as u32) == slot_va {
         let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + fd * 16;
+        // Bit 0 = mapped, Bit 1 = pos dirty, Bit 2 = read-only handle.
+        let flags = 1u32 | if read_only { 4 } else { 0 };
         unsafe {
             flat_write_u32(slot, slot_va);
             flat_write_u32(slot + 4, size);
             flat_write_u32(slot + 8, 0);
-            flat_write_u32(slot + 12, 1);
+            flat_write_u32(slot + 12, flags);
         }
     }
 }
 
-pub(crate) fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8) -> Result<u32, u16> {
+pub(crate) fn finish_open_handle(
+    fd: i32,
+    size: u32,
+    read_only: bool,
+    map_fast: bool,
+    dflags: u8,
+) -> Result<u32, u16> {
     if fd < 0 {
         return Err(errno_to_dos(fd));
     }
@@ -603,8 +612,8 @@ pub(crate) fn finish_open_handle(fd: i32, size: u32, read_only: bool, dflags: u8
         return Err(4); // EMFILE
     }
     sft_set_file_entry(h, size);
-    if read_only {
-        try_map_fast_file_r3(h, size, dflags);
+    if map_fast {
+        try_map_fast_file_r3(h, size, read_only, dflags);
     }
     Ok(h)
 }
@@ -1455,7 +1464,7 @@ pub(crate) fn handle_int21_dfs(
                             0,
                             0,
                         );
-                        finish_open_handle(fd, 0, false, df)
+                        finish_open_handle(fd, 0, false, false, df)
                     }
                 },
             };
@@ -1528,7 +1537,7 @@ pub(crate) fn handle_int21_dfs(
                             } else {
                                 0
                             };
-                            finish_open_handle(fd, size, access == 0, df)
+                            finish_open_handle(fd, size, access == 0, access == 0 || access == 2, df)
                         }
                     }
                 },
@@ -1854,7 +1863,7 @@ pub(crate) fn handle_int21_dfs(
                 if fd == -17 {
                     continue; // EEXIST: try next sequence number
                 }
-                res = finish_open_handle(fd, 0, false, df).map(|h| (h, final_len));
+                res = finish_open_handle(fd, 0, false, false, df).map(|h| (h, final_len));
                 break;
             }
             match res {
@@ -1909,7 +1918,7 @@ pub(crate) fn handle_int21_dfs(
                         if fd == -17 {
                             Err(80) // DOS file exists
                         } else {
-                            finish_open_handle(fd, 0, false, df)
+                            finish_open_handle(fd, 0, false, false, df)
                         }
                     }
                 },
@@ -1983,7 +1992,7 @@ pub(crate) fn handle_int21_dfs(
                                         share,
                                         0,
                                     );
-                                    finish_open_handle(fd, st[0], access == 0, df).map(|h| (h, 1u32))
+                                    finish_open_handle(fd, st[0], access == 0, access == 0 || access == 2, df).map(|h| (h, 1u32))
                                 }
                                 2 => {
                                     // Truncate & open
@@ -1998,7 +2007,7 @@ pub(crate) fn handle_int21_dfs(
                                             share,
                                             0,
                                         );
-                                        finish_open_handle(fd, 0, false, df).map(|h| (h, 3u32))
+                                        finish_open_handle(fd, 0, false, false, df).map(|h| (h, 3u32))
                                     }
                                 }
                                 _ => Err(80), // fail if exists
@@ -2015,7 +2024,7 @@ pub(crate) fn handle_int21_dfs(
                                     share,
                                     0,
                                 );
-                                finish_open_handle(fd, 0, false, df).map(|h| (h, 2u32))
+                                finish_open_handle(fd, 0, false, false, df).map(|h| (h, 2u32))
                             }
                         } else {
                             Err(2) // file not found

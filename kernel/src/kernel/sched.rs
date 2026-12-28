@@ -87,9 +87,7 @@ pub enum Verdict {
     AllDead,
 }
 
-/// Decide what runs next, given what the personality asked for and any
-/// pending task-picker request. It is honored only when the action itself
-/// didn't already pick a successor.
+/// Decide what runs next, given what the personality asked for.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn verdict<A: crate::Core>(
@@ -103,17 +101,10 @@ pub fn verdict<A: crate::Core>(
     sb_handoff: &mut Option<crate::kernel::drivers::sb16::Sb16>,
     display: &mut Option<crate::kernel::display::Display>,
 ) -> Verdict {
-    // Explicit match (not `.or_else(closure)`) so the `next_after` mutable
-    // borrow of `threads` ends cleanly before `focus_request` reborrows it.
-    let next = match next_after(machine, bios_workspace, threads, regs, tid, action, exiting_display, sb_handoff, display) {
-        Some(Verdict::Switch(0)) => return Verdict::AllDead,
-        Some(n) => return n,
-        None => focus_request(threads, tid),
-    };
-    match next {
+    match next_after(machine, bios_workspace, threads, regs, tid, action, exiting_display, sb_handoff, display) {
+        Some(Verdict::Switch(0)) => Verdict::AllDead,
+        Some(n) => n,
         None => Verdict::Stay,
-        Some(0) => Verdict::AllDead, // thread 0 = idle: nothing real to run
-        Some(next) => Verdict::Switch(next),
     }
 }
 
@@ -242,28 +233,20 @@ fn shutdown<A: crate::Core>(
     machine.shutdown();
 }
 
-/// Honor the F12 window picker's explicit target. This is a pure focus shift:
-/// it does not wake a blocked thread or break waitpid.
-pub(crate) fn focus_request<A: crate::Core>(threads: &thread::ThreadTable<A>, tid: usize) -> Option<usize> {
-    // Ignore a stale target that is the current owner, out of range, or no
-    // longer active.
-    if let Some(target) = thread::take_switch_target() {
-        // `target == tid` is still meaningful when the CONSOLE is elsewhere:
-        // the picker chose the thread that happens to be running while
-        // another thread owns the display (a `/C` parent polls its wait, so
-        // it is scheduled round-robin and may consume the request meant to
-        // focus itself). That case is a focus-only handoff downstream.
-        if (target != tid || crate::kernel::focus::focused() != target)
-            && target < thread::MAX_THREADS
-            && !vfork_suspended(threads, target)
-            && matches!(
-                threads[target].kernel.state,
-                thread::ThreadState::Ready | thread::ThreadState::Running | thread::ThreadState::Blocked | thread::ThreadState::OnCpu
-            )
-        {
-            return Some(target);
-        }
-        return None;
-    }
-    None
+/// TID explicitly selected by the user via the F12 window picker, or `usize::MAX`.
+/// Prevents a parked parent (e.g. a DOS shell that forked a child and immediately
+/// enters `SYS_WAITPID` when resumed) from bouncing focus straight back to its child.
+static EXPLICIT_FOCUS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+pub(crate) fn set_explicit_focus(tid: usize) {
+    EXPLICIT_FOCUS.store(tid, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn clear_explicit_focus() {
+    EXPLICIT_FOCUS.store(usize::MAX, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn take_explicit_focus(tid: usize) -> bool {
+    EXPLICIT_FOCUS.swap(usize::MAX, core::sync::atomic::Ordering::Relaxed) == tid
 }

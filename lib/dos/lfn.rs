@@ -1121,7 +1121,13 @@ pub(crate) fn handle_int21_lfn(
                 share,
                 0,
             );
-            let h = finish_open_handle(fd, if taken == 1 { st[0] } else { 0 }, taken == 1 && access == 0, r.drive_flags)?;
+            let h = finish_open_handle(
+                fd,
+                if taken == 1 { st[0] } else { 0 },
+                taken == 1 && access == 0,
+                taken == 1 && (access == 0 || access == 2),
+                r.drive_flags,
+            )?;
             if taken != 1 {
                 let _ = os_syscall3(SYS_CHMOD, r.vfs.as_ptr() as u32, r.vfs_len as u32, (create_attr | 0x20) as u32);
             }

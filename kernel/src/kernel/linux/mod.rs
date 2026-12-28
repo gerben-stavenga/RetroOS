@@ -3492,6 +3492,14 @@ pub(crate) fn handle_wait<A: crate::Core>(
         return None;
     }
 
+    // If the user explicitly selected this task in the F12 window picker,
+    // detach from the still-running child so the parent (e.g. DN) resumes
+    // interactively while the child stays backgrounded.
+    if crate::kernel::sched::take_explicit_focus(tid) {
+        vcpu.rax = 0;
+        return None;
+    }
+
     // DOS blocking wait (Linux wait4 always polls via WNOHANG + Ring-3 yield).
     if let thread::Personality::Dos(dos) = &mut thread::get_thread(threads, tid).unwrap().personality {
         dos.waiting_child = Some(pid);

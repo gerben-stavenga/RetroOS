@@ -2085,11 +2085,15 @@ fn handle_dos_int21(
             }
             if h >= 3 && h < FAST_FILE_MAX {
                 let slot = (dos_data().fast_file_table.as_mut_ptr() as u32) + h * 16;
-                if unsafe { flat_read_u32(slot + 12) } & 1 != 0 {
+                let f = unsafe { flat_read_u32(slot + 12) };
+                if f & 4 != 0 {
                     *eax = (*eax & !0xFFFF) | 5; // access denied (read-only)
                     *flags |= EFLAGS_CF;
                     return true;
                 }
+            }
+            if h >= 3 {
+                unmap_all_fast_files();
             }
             let count = *ecx & 0xFFFF;
             if count == 0 {

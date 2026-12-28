@@ -987,7 +987,11 @@ fn handle_event_inner<A: crate::Core>(
                             |_, _| {},
                             |m, phys, size, vbase, pages, linear| {
                                 let ok = dos.pc.map_physical(m, phys, size, vbase, pages, linear);
-                                if ok {
+                                // Only record DPMI linear-window device mappings (>= 1 MiB) for
+                                // replay on display/machine transitions; transient low-memory
+                                // aliases (VGA 0xA0000 aperture, VBE banks, EMS 0xD0000 frame)
+                                // are owned by their respective device/window state machines.
+                                if ok && vbase >= 0x10_0000 {
                                     dos.phys_maps.push((phys, size, vbase, pages, linear));
                                 }
                                 ok

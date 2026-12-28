@@ -1098,20 +1098,6 @@ pub fn basename(path: &[u8]) -> &[u8] {
     }
 }
 
-/// Endpoint selected by the F12 window picker (a tid, or -1 when idle).
-static SWITCH_TO: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(-1);
-
-/// Ask to focus a specific thread (the F12 picker's selection).
-pub fn request_switch_to(tid: usize) {
-    SWITCH_TO.store(tid as isize, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// Consume a pending targeted switch, if any.
-pub fn take_switch_target() -> Option<usize> {
-    let v = SWITCH_TO.swap(-1, core::sync::atomic::Ordering::Relaxed);
-    if v >= 0 { Some(v as usize) } else { None }
-}
-
 /// Exit thread and schedule next.
 /// Returns the TID of the next thread to run (falls back to thread 0/idle).
 #[allow(clippy::too_many_arguments)]

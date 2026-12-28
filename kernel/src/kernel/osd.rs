@@ -797,12 +797,6 @@ pub fn picker_preview_endpoint() -> Option<crate::kernel::gui::EndpointId> {
     Some(window_at(PICK_SEL.load(Ordering::Relaxed)).endpoint)
 }
 
-pub fn window_endpoint_for_tid(tid: usize) -> Option<crate::kernel::gui::EndpointId> {
-    (0..WINDOW_COUNT.load(Ordering::Relaxed))
-        .map(window_at).find(|entry| entry.tid as usize == tid)
-        .map(|entry| entry.endpoint)
-}
-
 // ── Input ────────────────────────────────────────────────────────────────────
 
 // Bare PC set-1 make codes, matching what both the SDL harness and the stdin

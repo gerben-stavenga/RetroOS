@@ -838,7 +838,12 @@ pub(crate) fn exec_int21_4b(
             loop {}
         }
         if pid > 0 {
-            let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            let rc = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            if rc == 0 {
+                // Child was backgrounded by an OSD task switch back to the parent.
+                crate::irq::dos_runtime().last_child_status = 0;
+                return ExecResult::Ok;
+            }
             let ipc = unsafe {
                 core::slice::from_raw_parts(crate::ipc_ptr() as *const u8, 4)
             };
@@ -1063,7 +1068,12 @@ pub(crate) fn exec_int21_4b(
         let pid = os_syscall3(SYS_FORK, 0, 0, 0);
         if pid > 0 {
             let _ = os_syscall3(SYS_MUNMAP, DOS_BOOT_IMAGE_BASE, map_len, 0);
-            let _ = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            let rc = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
+            if rc == 0 {
+                // Child was backgrounded by an OSD task switch back to the parent.
+                crate::irq::dos_runtime().last_child_status = 0;
+                return ExecResult::Ok;
+            }
             let ipc = unsafe {
                 core::slice::from_raw_parts(crate::ipc_ptr() as *const u8, 4)
             };

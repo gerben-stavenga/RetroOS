@@ -1724,20 +1724,52 @@ fn event_loop<A: crate::Core>(
                     events,
                 );
             }
-            let thread = ctx.thread(threads);
             if crate::kernel::osd::picker_preview_tid().is_none() {
                 windows.finish_task_switcher();
             }
             if let Some(tid) = crate::kernel::osd::take_window_request() {
                 windows.finish_task_switcher();
-                let window = crate::kernel::gui::WindowManager::primary_window(
-                    crate::kernel::osd::window_endpoint_for_tid(tid)
-                        .unwrap_or(crate::kernel::gui::EndpointId(tid as u32)),
-                );
-                windows.select_window(window);
+                let valid = threads.get(tid).is_some_and(|task| matches!(
+                    task.kernel.state,
+                    thread::ThreadState::Ready
+                        | thread::ThreadState::Running
+                        | thread::ThreadState::Blocked
+                        | thread::ThreadState::OnCpu
+                )) && !crate::kernel::sched::vfork_suspended(threads, tid);
                 crate::kernel::osd::finish_presentation_change();
-                thread::request_switch_to(tid);
-                if tid == ctx.tid {
+                if valid {
+                    // If the selected DOS task is blocked in `SYS_WAITPID` waiting on a
+                    // still-running child, wake it with `rax = 0` so it detaches and
+                    // resumes interactively while the child stays backgrounded.
+                    if tid != ctx.tid {
+                        let target = &mut threads[tid];
+                        if target.kernel.state == thread::ThreadState::Blocked
+                            && let thread::Personality::Dos(dos) = &mut target.personality
+                            && dos.waiting_child.take().is_some()
+                        {
+                            target.kernel.state = thread::ThreadState::Ready;
+                            target.kernel.vcpu.regs.rax = 0;
+                            thread::refresh_cpu_hash(target);
+                        }
+                    }
+                    if tid != ctx.tid || crate::kernel::focus::focused() != tid {
+                        switch_focus_and_run(
+                            machine,
+                            &mut *bios_workspace,
+                            threads,
+                            &mut ctx,
+                            tid,
+                            &mut exiting_display,
+                            &mut sb_handoff,
+                            &mut display,
+                            &mut windows,
+                        );
+                        crate::kernel::sched::set_explicit_focus(tid);
+                        stats.part(machine, PROFILE_INPUT);
+                        continue;
+                    }
+                    let thread = ctx.thread(threads);
+                    select_window_for_thread(&mut windows, thread);
                     apply_current_presentation(
                         machine,
                         &mut *bios_workspace,
@@ -1747,6 +1779,7 @@ fn event_loop<A: crate::Core>(
                     );
                 }
             }
+            let thread = ctx.thread(threads);
             if crate::kernel::osd::take_presentation_request() {
                 let window = crate::kernel::gui::WindowManager::primary_window(
                     thread.window_endpoint(),
@@ -1907,8 +1940,7 @@ fn event_loop<A: crate::Core>(
                 thread::Personality::Windows(windows) => windows.waits_for_child(),
                 _ => false,
             };
-            let next = crate::kernel::sched::focus_request(threads, ctx.tid)
-                .or_else(|| if dependency_wait { thread::schedule(threads, ctx.tid) } else { None })
+            let next = if dependency_wait { thread::schedule(threads, ctx.tid) } else { None }
                 .or_else(|| crate::kernel::sched::linux_blocked_successor(threads, ctx.tid, blocked_io_due));
             match next {
                 Some(next) => switch_focus_and_run(
@@ -2417,6 +2449,7 @@ fn switch_focus_and_run<A: crate::Core>(
     display: &mut Option<crate::kernel::display::Display>,
     windows: &mut crate::kernel::gui::WindowManager,
 ) {
+    crate::kernel::sched::clear_explicit_focus();
     let focused = crate::kernel::focus::focused();
     let same_terminal = new_tid != ctx.tid
         && matches!((&threads[ctx.tid].personality, &threads[new_tid].personality),
