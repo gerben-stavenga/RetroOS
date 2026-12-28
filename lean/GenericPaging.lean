@@ -468,6 +468,10 @@ structure GenericHw (E : Type) [EntryModel E] where
   savedFx         : Option arch_x86_core.x86_defs.FxState := none
   /-- Kernel-half saved guest register frame (written/read via Ring-0 `load`/`store` at `vaddr ≥ KERNEL_BASE`). -/
   savedRegs       : Option arch_x86_core.arch_abi.Regs := none
+  /-- Global kernel-mapping generation counter (read by `Hardware::generation`). -/
+  gen             : Std.U32 := 0#u32
+  /-- Hardware `IA32_EFER.LMA` (bit 10) — toggled by `toggle_prot_compat` and read via `rdmsr EFER_MSR`. -/
+  eferLma         : Bool := false
   machine         : arch_x86_core.core_state.Machine
 
 /-- Physical memory view of `GenericHw E` for `X86.PageWalk`. -/
@@ -572,14 +576,24 @@ def GenericHw.writeBytes {E : Type} [EntryModel E] (hw : GenericHw E) (vaddr : S
       ok { hw with ram := fun f i => if f = frame then writeBytesToPage wb (hw.ram frame) off.toNat bytes.val i else hw.ram f i }
   | none => fail Error.panic
 
-/-- Page copy via hardware MMU (`hw.mmuTranslate` for both `src` and `dst`). -/
+/-- Page/sub-page copy via hardware MMU (`hw.mmuTranslate` for both `src` and `dst`).
+    Copies `len / wb` words starting at `dstOff / wb` inside `dstFrame` from `srcOff / wb` inside `srcFrame`,
+    leaving all words outside `[dstOff / wb, dstOff / wb + len / wb)` untouched. -/
 def GenericHw.copyMem {E : Type} [EntryModel E] (hw : GenericHw E) (dst src len : Std.Usize) :
     Result (GenericHw E) :=
   if len = 0#usize then ok hw
   else match hw.mmuTranslate (BitVec.setWidth 32 src.bv) ring0Read,
              hw.mmuTranslate (BitVec.setWidth 32 dst.bv) ring0Write with
-  | some (srcFrame, _), some (dstFrame, _) =>
-      ok { hw with ram := fun f i => if f = dstFrame then hw.ram srcFrame i else hw.ram f i }
+  | some (srcFrame, srcOff), some (dstFrame, dstOff) =>
+      let wb := if hw.paeEnabled then 8 else 4
+      let dstStart := dstOff.toNat / wb
+      let srcStart := srcOff.toNat / wb
+      let nWords := len.val / wb
+      ok { hw with ram := fun f i =>
+            if f = dstFrame ∧ dstStart ≤ i ∧ i < dstStart + nWords then
+              hw.ram srcFrame (srcStart + (i - dstStart))
+            else
+              hw.ram f i }
   | _, _ => fail Error.panic
 
 /-- Page fill via hardware MMU (`hw.mmuTranslate` for `dst`). -/
@@ -671,7 +685,7 @@ noncomputable def GenericHw.x86Inst (E : Type) [EntryModel E] :
     ok { hw with tlb := fun a => if (a &&& 0xFFFF_FFFF_FFFF_F000#64) = pageVa then none else hw.tlb a }
   wbinvd hw := ok hw
   mfence hw := ok hw
-  rdmsr _ _ := ok 0#u64
+  rdmsr hw msr := ok (if msr = 0xC0000080#u32 ∧ hw.eferLma then 0x400#u64 else 0#u64)
   wrmsr hw _ _ := ok hw
   rdtsc _ := ok 0#u64
   has_cpuid _ := ok true
@@ -704,7 +718,7 @@ noncomputable def GenericHw.x86Inst (E : Type) [EntryModel E] :
   frstor hw _ := ok hw
   fxsave_wide hw fx := ok (hw, fx)
   fxrstor_wide hw _ := ok hw
-  toggle_prot_compat hw _ := ok hw
+  toggle_prot_compat hw _ := ok { hw with eferLma := !hw.eferLma }
   zero_rsp_high hw := ok hw
   load := GenericHw.load
   store := GenericHw.store
@@ -741,12 +755,12 @@ noncomputable def GenericHw.hardwareInst (E : Type) [EntryModel E] :
   rodata := ok (0#usize, 0#usize)
   syscall_entry := ok 0#u64
   espfix_return := ok 0#u64
-  root_window := ok 0#usize
+  root_window := ok (if EntryModel.isPae (E := E) then 0xC060_3000#usize else 0xC030_0000#usize)
   pml4_window := ok 0xC060_5000#usize
   temp_window := ok (if EntryModel.isPae (E := E) then 0xC0C0_0000#usize else 3229614080#usize)
   ipc_alias := ok (if EntryModel.isPae (E := E) then 0xC060_4000#usize else 0xC030_1000#usize)
   lock _ := ok ()
-  generation _ := ok 0#u32
+  generation hw := ok hw.gen
   publish_generation hw := ok hw
   irq_controller _ := fail Error.panic
   queue_irq hw _ := ok hw

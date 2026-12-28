@@ -135,6 +135,49 @@ def editPage {SpaceId Data : Type} [DecidableEq SpaceId]
     spaces := fun sid a =>
       if sid = s.active ∧ a = va then applyEdit s.zeroData op (s.spaces sid a) else s.spaces sid a }
 
+/-- `Memory::edit_mappings` (multi-page): apply `op` to `count` consecutive pages starting at `va`. -/
+def editRange {SpaceId Data : Type} [DecidableEq SpaceId]
+    (s : State SpaceId Data) (va : BitVec 64) (count : Nat) (op : Edit) : State SpaceId Data :=
+  match count with
+  | 0 => s
+  | n + 1 => editPage (editRange s va n op) (va + BitVec.ofNat 64 (n * 4096)) op
+
+/-- Set a single page in `active` to `st : PageState Data`. -/
+def setPage {SpaceId Data : Type} [DecidableEq SpaceId]
+    (s : State SpaceId Data) (va : BitVec 64) (st : PageState Data) : State SpaceId Data :=
+  { s with spaces := fun sid a => if sid = s.active ∧ a = va then st else s.spaces sid a }
+
+/-- `Memory::replace_mappings` (multi-page): set `va + i * 4096` to `f i` for `i < count`. -/
+def mapRange {SpaceId Data : Type} [DecidableEq SpaceId]
+    (s : State SpaceId Data) (va : BitVec 64) (count : Nat) (f : Nat → PageState Data) : State SpaceId Data :=
+  match count with
+  | 0 => s
+  | n + 1 => setPage (mapRange s va n f) (va + BitVec.ofNat 64 (n * 4096)) (f n)
+
+theorem editRange_add {SpaceId Data : Type} [DecidableEq SpaceId]
+    (s : State SpaceId Data) (va : BitVec 64) (a b : Nat) (op : Edit) :
+    editRange s va (a + b) op = editRange (editRange s va a op) (va + BitVec.ofNat 64 (a * 4096)) b op := by
+  induction b with
+  | zero => simp [editRange]
+  | succ b ih =>
+    rw [Nat.add_succ, editRange, editRange, ih]
+    have haddr : va + BitVec.ofNat 64 ((a + b) * 4096) =
+        va + BitVec.ofNat 64 (a * 4096) + BitVec.ofNat 64 (b * 4096) := by
+      rw [Nat.add_mul, BitVec.ofNat_add, BitVec.add_assoc]
+    rw [haddr]
+
+theorem mapRange_add {SpaceId Data : Type} [DecidableEq SpaceId]
+    (s : State SpaceId Data) (va : BitVec 64) (a b : Nat) (f : Nat → PageState Data) :
+    mapRange s va (a + b) f = mapRange (mapRange s va a f) (va + BitVec.ofNat 64 (a * 4096)) b (fun i => f (a + i)) := by
+  induction b with
+  | zero => simp [mapRange]
+  | succ b ih =>
+    rw [Nat.add_succ, mapRange, mapRange, ih]
+    have haddr : va + BitVec.ofNat 64 ((a + b) * 4096) =
+        va + BitVec.ofNat 64 (a * 4096) + BitVec.ofNat 64 (b * 4096) := by
+      rw [Nat.add_mul, BitVec.ofNat_add, BitVec.add_assoc]
+    rw [haddr]
+
 /-- `Memory::activate`: switch the active address space. -/
 def activate {SpaceId Data : Type} (s : State SpaceId Data) (incoming : SpaceId) : State SpaceId Data :=
   { s with active := incoming }

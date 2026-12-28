@@ -15,11 +15,14 @@ import ArchX86Core
 import ArchAbiSpec
 import GenericPaging
 import DispatchRefinement
+import KernelGenRefinement
+import SupervisorProofs
 
 open Aeneas Aeneas.Std
 open Aeneas.Std.Result
 open GenericPaging
 open DispatchRefinement
+open KernelGenRefinement
 
 namespace ExecuteRefinement
 
@@ -540,7 +543,7 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     (ctx : arch_x86_core.core_state.Core (GenericHw E))
     (regs : arch_x86_core.arch_abi.Regs) (wide : Bool)
     (hinv : GenericInv ctx.hw)
-    (hgen : ctx.state.paging.kernel_generation = 0#u32)
+    (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw)
     (hwide : wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false))
     (hrcx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rcx)).val ≥ 3232759808)
     (hrdx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808)
@@ -554,37 +557,52 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
         ok (to_64, ctx', regs', req') ∧
       GenericInv ctx'.hw ∧
       ArchAbiSpec.Execute budget (absGenericHw ctx.hw) (absGenericHw ctx'.hw) ev := by
-  -- 1. `refresh_kernel_mappings_for` is a no-op when `kernel_generation = 0`
-  have hrefresh : arch_x86_core.live_paging.refresh_kernel_mappings_for
-      (GenericHw.hardwareInst E) EntryModel.inst ctx = ok ctx := by
-    unfold arch_x86_core.live_paging.refresh_kernel_mappings_for
-    simp only [GenericHw.hardwareInst, Std.bind_ok, hgen, ↓reduceIte]
+  -- 1. `refresh_kernel_mappings_for` works for ANY `kernel_generation` and ANY `hw.gen`!
+  rcases refresh_kernel_mappings_for_refines ctx hinv hkroot
+    with ⟨ctx_r, hrefresh, hinv_r, habs_r, hmode_r, _, hr1_r, _, _, _, _, _, _, _, _, _, _⟩
+  have hwide_r : wide = (match ctx_r.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) := by
+    rw [hmode_r]; exact hwide
+  have hrcx_r : (UScalar.cast .Usize (UScalar.cast .U32 ctx_r.state.ring1_regs.rcx)).val ≥ 3232759808 := by
+    rw [hr1_r]; exact hrcx
+  have hrdx_r : (UScalar.cast .Usize (UScalar.cast .U32 ctx_r.state.ring1_regs.rdx)).val ≥ 3232759808 := by
+    rw [hr1_r]; exact hrdx
+  have hr1_cs_r : (ctx_r.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64 := by
+    rw [hr1_r]; exact hr1_cs
+  have hr1_vm_r : (ctx_r.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64 := by
+    rw [hr1_r]; exact hr1_vm
+  have hr1_m32_r : arch_x86_core.arch_abi.Regs.mode ctx_r.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 := by
+    rw [hr1_r]; exact hr1_m32
+  have htrap_r : GuestTrapSpec ctx_r regs := by
+    rcases htrap with h1 | h2 | ⟨h1, h2, h3, h4⟩
+    · exact Or.inl h1
+    · exact Or.inr (Or.inl h2)
+    · exact Or.inr (Or.inr ⟨h1, h2, h3, h4⟩)
   -- 2. `guest_trap` produces `some ev`
-  rcases guest_trap_generic ctx regs htrap with ⟨ev, regs_t, hgt⟩
+  rcases guest_trap_generic ctx_r regs htrap_r with ⟨ev, regs_t, hgt⟩
   -- 3. `return_to_kernel` saves FX + Regs in kernel half without touching page tables
-  rcases return_to_kernel_generic ctx regs_t ev hrcx hrdx with ⟨fx1, r_out, hret, hrout_frame⟩
-  let hw' : GenericHw E := { ctx.hw with savedFx := some fx1, savedRegs := some regs_t }
-  let ctx' : arch_x86_core.core_state.Core (GenericHw E) := { ctx with hw := hw' }
+  rcases return_to_kernel_generic ctx_r regs_t ev hrcx_r hrdx_r with ⟨fx1, r_out, hret, hrout_frame⟩
+  let hw' : GenericHw E := { ctx_r.hw with savedFx := some fx1, savedRegs := some regs_t }
+  let ctx' : arch_x86_core.core_state.Core (GenericHw E) := { ctx_r with hw := hw' }
   -- 4. `privilege_from_raw` on `r_out` (which has `ring1_regs.frame`) returns `Kernel`
   have hvm_sh : arch_x86_core.arch_abi.eflags.VM_FLAG = ok 0x20000#u32 := by
     unfold arch_x86_core.arch_abi.eflags.VM_FLAG
     simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
   have hvm_zero : (r_out.frame.rflags &&& core.convert.num.FromU64U32.from 0x20000#u32) = 0#u64 := by
     rw [hrout_frame]; apply UScalar.eq_of_val_eq
-    change (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64).toNat = 0
-    rw [hr1_vm]; rfl
+    change (ctx_r.state.ring1_regs.frame.rflags.bv &&& 0x20000#64).toNat = 0
+    rw [hr1_vm_r]; rfl
   have hpriv : arch_x86_core.trap.privilege_from_raw false r_out.frame.cs =
       ok arch_x86_core.trap.Privilege.Kernel := by
     unfold arch_x86_core.trap.privilege_from_raw
     simp only [Bool.false_eq_true, ↓reduceIte, lift, Std.bind_ok]
     have hcs1 : (r_out.frame.cs &&& 3#u64) = 1#u64 := by
       rw [hrout_frame]; apply UScalar.eq_of_val_eq
-      change (ctx.state.ring1_regs.frame.cs.bv &&& 3#64).toNat = 1
-      rw [hr1_cs]; rfl
+      change (ctx_r.state.ring1_regs.frame.cs.bv &&& 3#64).toNat = 1
+      rw [hr1_cs_r]; rfl
     rw [hcs1]; rfl
   -- 5. `toggle_mode_if_needed` is a no-op because `wide` matches `mode` and `r_out` is `Mode32`
   have hr_out_m32 : arch_x86_core.arch_abi.Regs.mode r_out = ok arch_x86_core.arch_abi.UserMode.Mode32 := by
-    rw [regs_mode_frame_eq r_out ctx.state.ring1_regs hrout_frame, hr1_m32]
+    rw [regs_mode_frame_eq r_out ctx_r.state.ring1_regs hrout_frame, hr1_m32_r]
   have hr_out_vm86 : arch_x86_core.arch_abi.Regs.is_vm86 r_out = ok false := by
     unfold arch_x86_core.arch_abi.Regs.is_vm86
     rw [hr_out_m32, result_bind_ok]
@@ -596,8 +614,8 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     unfold arch_x86_core.dispatch.toggle_mode_if_needed
     unfold arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
            arch_x86_core.paging.CoreCpuMode.read_discriminant
-    cases hm : ctx.state.paging.mode <;>
-      simp only [ctx', hm, hwide, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
+    cases hm : ctx_r.state.paging.mode <;>
+      simp only [ctx', hm, hwide_r, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
       (rw [hr_out_m32, result_bind_ok];
        unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
               arch_x86_core.arch_abi.UserMode.read_discriminant;
@@ -609,8 +627,8 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     unfold arch_x86_core.descriptors.guest_exit_core
     have hcs1 : (r_out.frame.cs &&& 3#u64) = 1#u64 := by
       rw [hrout_frame]; apply UScalar.eq_of_val_eq
-      change (ctx.state.ring1_regs.frame.cs.bv &&& 3#64).toNat = 1
-      rw [hr1_cs]; rfl
+      change (ctx_r.state.ring1_regs.frame.cs.bv &&& 3#64).toNat = 1
+      rw [hr1_cs_r]; rfl
     have hvm_z : (r_out.frame.rflags &&& core.convert.num.FromU64U32.from 0x20000#u32) = 0#u64 := hvm_zero
     rw [hvm_sh, result_bind_ok]
     simp only [lift, Std.bind_ok, hcs1]
@@ -647,17 +665,17 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
           let i2 ← lift (core.convert.num.FromU64U16.from i1)
           if regs.err_code = i2 then
             let b2 ← arch_x86_core.arch_abi.Regs.is_vm86 regs
-            if b2 then ok (ctx.state, false)
+            if b2 then ok (ctx_r.state, false)
             else
               let b3 ← arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
-                ctx.state.paging.mode arch_x86_core.paging.CoreCpuMode.Pae
+                ctx_r.state.paging.mode arch_x86_core.paging.CoreCpuMode.Pae
               let b4 ← if b3 then do
-                let m ← (GenericHw.hardwareInst E).machine ctx.hw
+                let m ← (GenericHw.hardwareInst E).machine ctx_r.hw
                 arch_x86_core.cpu.CpuCapabilities.long_mode m.caps
               else ok false
-              ok (ctx.state, b4)
-          else ok (ctx.state, false)
-        else ok (ctx.state, false)) = ok (ctx.state, false) := by
+              ok (ctx_r.state, b4)
+          else ok (ctx_r.state, false)
+        else ok (ctx_r.state, false)) = ok (ctx_r.state, false) := by
       have hne_gp_or_err : regs.int_num ≠ arch_x86_core.trap.VEC_NP ∨ regs.err_code ≠ 0x30#u64 := by
         rcases htrap with hsys | hbp | ⟨_, _, _, hgp⟩
         · left; rw [hsys]; unfold arch_x86_core.trap.SYSCALL arch_x86_core.trap.VEC_NP; decide
@@ -673,8 +691,8 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     rw [hnot_promote, result_bind_ok2]
     simp only [Bool.false_eq_true, ↓reduceIte]
     have hgt' : arch_x86_core.dispatch.guest_trap (GenericHw.hardwareInst E) EntryModel.inst
-        { hw := ctx.hw, state := ctx.state } regs arch_x86_core.call.Request.Registers =
-        ok (some ev, ctx, regs_t, arch_x86_core.call.Request.Registers) := hgt
+        { hw := ctx_r.hw, state := ctx_r.state } regs arch_x86_core.call.Request.Registers =
+        ok (some ev, ctx_r, regs_t, arch_x86_core.call.Request.Registers) := hgt
     have hbind4 : ∀ {α β γ δ ε : Type} (a : α) (b : β) (c : γ) (d : δ)
         (f : α → β → γ → δ → Result ε),
         (do let (x, y, z, w) ← ok (a, b, c, d); f x y z w) = f a b c d := fun _ _ _ _ _ => by simp [Std.bind_ok]
@@ -692,15 +710,17 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2]
     have htoggle' : arch_x86_core.dispatch.toggle_mode_if_needed (GenericHw.hardwareInst E) EntryModel.inst
-        { hw := { ctx.hw with savedFx := some fx1, savedRegs := some regs_t }, state := ctx.state } r_out wide false =
+        { hw := { ctx_r.hw with savedFx := some fx1, savedRegs := some regs_t }, state := ctx_r.state } r_out wide false =
         ok (wide, ctx') := htoggle
     rw [htoggle', result_bind_ok2]
     simp only [hvm_zero, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2, hgec, result_bind_ok]
     simp only [bind_ok, hpeq_g, ↓reduceIte, htime, ctx', hw']; rfl
   · -- `GenericInv ctx'.hw` holds because `hw'` only updates `savedFx`/`savedRegs`
-    exact genericInv_update_saved ctx.hw (some fx1) (some regs_t) hinv
-  · -- `absGenericHw ctx'.hw = absGenericHw ctx.hw`, so `Execute 1 ...` holds by `exitEarly`
+    exact genericInv_update_saved ctx_r.hw (some fx1) (some regs_t) hinv_r
+  · -- `absGenericHw ctx'.hw = absGenericHw ctx_r.hw = absGenericHw ctx.hw`, so `Execute 1 ...` holds by `exitEarly`
+    have habs' : absGenericHw ctx'.hw = absGenericHw ctx.hw := habs_r
+    rw [habs']
     exact ArchAbiSpec.Execute.exitEarly 0 (absGenericHw ctx.hw) (toSpecEvent ev)
 
 end ExecuteRefinement
