@@ -5,16 +5,22 @@
 #[derive(Clone, Copy)]
 pub struct CpuPacer {
     percent: u8,
+    run_ns: u64,
     next_ns: u64,
 }
 
 impl Default for CpuPacer {
-    fn default() -> Self { Self { percent: 100, next_ns: 0 } }
+    fn default() -> Self { Self { percent: 100, run_ns: 0, next_ns: 0 } }
 }
 
 impl CpuPacer {
+    /// Accumulate short guest slices (e.g. VM86 traps) up to 1 ms before
+    /// scheduling a pacing sleep, so host timer slack (~50 us) does not
+    /// amplify microsecond delays into a 10-50x slowdown.
+    const QUANTUM_NS: u64 = 1_000_000;
+
     pub fn from_percent(percent: u8) -> Self {
-        if (1..=100).contains(&percent) { Self { percent, next_ns: 0 } }
+        if (1..=100).contains(&percent) { Self { percent, run_ns: 0, next_ns: 0 } }
         else { Self::default() }
     }
 
@@ -28,7 +34,7 @@ impl CpuPacer {
                 n.checked_mul(10)?.checked_add(b - b'0')
             });
             if let Some(percent @ 1..=100) = percent {
-                return Self { percent, next_ns: 0 };
+                return Self { percent, run_ns: 0, next_ns: 0 };
             }
             break;
         }
@@ -43,11 +49,15 @@ impl CpuPacer {
     }
 
     pub fn charge(&mut self, start: u64, end: u64) {
-        let delay = end.saturating_sub(start)
-            .saturating_mul(u64::from(100 - self.percent)) / u64::from(self.percent);
         // A host scheduling pause must not create seconds of guest debt.
-        // Charge only the most recent slice, never accumulate missed quotas.
-        self.next_ns = end.saturating_add(delay.min(20_000_000));
+        let slice = end.saturating_sub(start).min(20_000_000);
+        self.run_ns = self.run_ns.saturating_add(slice);
+        if self.run_ns >= Self::QUANTUM_NS {
+            let delay = self.run_ns
+                .saturating_mul(u64::from(100 - self.percent)) / u64::from(self.percent);
+            self.run_ns = 0;
+            self.next_ns = end.saturating_add(delay.min(20_000_000));
+        }
     }
 }
 
