@@ -33,7 +33,6 @@ def abstractEdit : arch_abi.mapping.Edit → ArchAbiSpec.Edit
 /-- Abstract a `arch_ring0.page_entry.PageEntry` directly to `ArchAbiSpec.PageState Data`. -/
 def abstractPageEntry {Data : Type}
     (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
     (attrExec  : arch_abi.mapping.Attributes → Bool)
     (ram : BitVec 64 → Data) (zeroFrame : BitVec 64) (zeroData : Data)
     (pe : arch_ring0.page_entry.PageEntry) : ArchAbiSpec.PageState Data :=
@@ -44,7 +43,7 @@ def abstractPageEntry {Data : Type}
         if frameVal f = zeroFrame then
           ArchAbiSpec.PageState.privatePage p (attrExec m.attributes) zeroData
         else
-          ArchAbiSpec.PageState.sharedPage p (attrExec m.attributes) (attrCache m.attributes) (frameVal f)
+          ArchAbiSpec.PageState.sharedPage p (attrExec m.attributes) (frameVal f)
   match pe with
   | .Absent        => .absent
   | .Intercepted   => .intercepted
@@ -66,12 +65,11 @@ structure Ring0State (SpaceId Data : Type) where
 /-- Abstraction function `Ring0State → ArchAbiSpec.State`. -/
 def alpha {SpaceId Data : Type}
     (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
     (attrExec  : arch_abi.mapping.Attributes → Bool)
     (s : Ring0State SpaceId Data) : ArchAbiSpec.State SpaceId Data :=
   { active          := s.active
     spaces          := fun sid va =>
-      abstractPageEntry frameVal attrCache attrExec s.ram s.zeroFrame s.zeroData (s.spaces sid va)
+      abstractPageEntry frameVal attrExec s.ram s.zeroFrame s.zeroData (s.spaces sid va)
     sharedRam       := fun f => if s.isShared f then s.ram f else s.zeroData
     sharedResources := s.sharedResources
     zeroData        := s.zeroData }
@@ -86,7 +84,6 @@ def alpha {SpaceId Data : Type}
 theorem edit_range_single_refines
     {SpaceId Data : Type} [DecidableEq SpaceId]
     (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
     (attrExec  : arch_abi.mapping.Attributes → Bool)
     (s : Ring0State SpaceId Data)
     (va : BitVec 64)
@@ -105,7 +102,6 @@ theorem edit_range_single_refines
     (hdefAttr : arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok defaultAttr)
     (hwithExec : ∀ a e, arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
     (hsetExec_exec  : ∀ a e, attrExec (setExec a e) = e)
-    (hsetExec_cache : ∀ a e, attrCache (setExec a e) = attrCache a)
     (hoff0 : arch_abi.mapping.UserPage.offset start 0#usize = ok (core.result.Result.Ok start))
     -- Shared pages use Writable/ReadOnly/NoAccess, not CopyOnWrite
     (hnoCowShared : ∀ m, s.spaces s.active va = .CopyOnWrite m →
@@ -118,8 +114,8 @@ theorem edit_range_single_refines
     ∃ s',
       arch_ring0.mapping.edit_range inst s start 1#usize op zero =
         ok (core.result.Result.Ok (), s') ∧
-      alpha frameVal attrCache attrExec s' =
-        ArchAbiSpec.editPage (alpha frameVal attrCache attrExec s) va (abstractEdit op) := by
+      alpha frameVal attrExec s' =
+        ArchAbiSpec.editPage (alpha frameVal attrExec s) va (abstractEdit op) := by
   have hsub11 : (1#usize - 1#usize : Result Std.Usize) = ok 0#usize := by
     simp only [HSub.hSub, Sub.sub, UScalar.sub]
     split_ifs with h
@@ -264,7 +260,7 @@ theorem edit_range_single_refines
           by_cases h : sid = s.active ∧ a = va
           · rcases h with ⟨rfl, rfl⟩
             simp [hcur, hb, hfz, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit,
-                  hsetExec_exec, hsetExec_cache]
+                  hsetExec_exec]
           · simp [h])
     | CopyOnWrite m =>
       cases hb : m.backing with
@@ -310,7 +306,6 @@ theorem edit_range_single_generic
     (P : S → Prop)
     (abs : S → ArchAbiSpec.State Unit Data)
     (frameVal  : arch_abi.mapping.PhysicalFrame → BitVec 64)
-    (attrCache : arch_abi.mapping.Attributes → ArchAbiSpec.CacheMode)
     (attrExec  : arch_abi.mapping.Attributes → Bool)
     (ram : BitVec 64 → Data) (zeroFrame : BitVec 64)
     (s : S) (va : BitVec 64)
@@ -323,7 +318,7 @@ theorem edit_range_single_generic
     (hP : P s)
     (hzeroVal : frameVal zero = zeroFrame)
     (hcurAbs : (abs s).spaces () va =
-      abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData curPe)
+      abstractPageEntry frameVal attrExec ram zeroFrame (abs s).zeroData curPe)
     (hframeEq : ∀ f1 f2,
       arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
       ok (decide (frameVal f1 = frameVal f2)))
@@ -333,7 +328,6 @@ theorem edit_range_single_generic
     (hdefAttr : arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok defaultAttr)
     (hwithExec : ∀ a e, arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
     (hsetExec_exec  : ∀ a e, attrExec (setExec a e) = e)
-    (hsetExec_cache : ∀ a e, attrCache (setExec a e) = attrCache a)
     (hoff0 : arch_abi.mapping.UserPage.offset start 0#usize = ok (core.result.Result.Ok start))
     (hnoCowShared : ∀ m, curPe = .CopyOnWrite m →
       ∀ f, m.backing = .Borrowed f → frameVal f = zeroFrame)
@@ -345,7 +339,7 @@ theorem edit_range_single_generic
       abs s' = { abs s with
         spaces := fun sid a =>
           if sid = () ∧ a = va then
-            abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+            abstractPageEntry frameVal attrExec ram zeroFrame (abs s).zeroData pe
           else (abs s).spaces sid a }) :
     ∃ s',
       arch_ring0.mapping.edit_range inst s start 1#usize op zero =
@@ -385,11 +379,11 @@ theorem edit_range_single_generic
     intro s1; rw [arch_ring0.mapping.edit_loop_loop]; simp
   have hact : (abs s).active = () := rfl
   have habs_eq : ∀ pe,
-      abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe =
+      abstractPageEntry frameVal attrExec ram zeroFrame (abs s).zeroData pe =
         ArchAbiSpec.applyEdit (abs s).zeroData (abstractEdit op) ((abs s).spaces () va) →
       { abs s with spaces := fun sid a =>
           if sid = () ∧ a = va then
-            abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+            abstractPageEntry frameVal attrExec ram zeroFrame (abs s).zeroData pe
           else (abs s).spaces sid a } =
       ArchAbiSpec.editPage (abs s) va (abstractEdit op) := by
     intro pe hpe
@@ -418,7 +412,7 @@ theorem edit_range_single_generic
   have hfill_abs : ∀ pe, abs (fillNext pe) = { abs s with
       spaces := fun sid a =>
         if sid = () ∧ a = va then
-          abstractPageEntry frameVal attrCache attrExec ram zeroFrame (abs s).zeroData pe
+          abstractPageEntry frameVal attrExec ram zeroFrame (abs s).zeroData pe
         else (abs s).spaces sid a } :=
     fun pe => (Classical.choose_spec (hfill pe)).2.2
   cases op with
@@ -491,7 +485,7 @@ theorem edit_range_single_generic
           refine ⟨hfill_P _, (hfill_abs _).trans (habs_eq _ ?_)⟩
           rw [hcurAbs, hcur]
           simp [hb, hfz, abstractProt, abstractPageEntry, ArchAbiSpec.applyEdit, abstractEdit,
-                hsetExec_exec, hsetExec_cache])
+                hsetExec_exec])
     | CopyOnWrite m =>
       cases hb : m.backing with
       | Owned f =>

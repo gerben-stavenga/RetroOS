@@ -2161,7 +2161,7 @@ theorem edit_mappings_single_refines {E : Type} [EntryModel E]
     (hread_low : arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
       ctx.hw zf args.page = ok (core.result.Result.Ok curPe))
     (hcur_abs : (absGenericHw ctx.hw).spaces () args.page.bv =
-      Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+      Ring0Refinement.abstractPageEntry frameVal attrExec
         ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData curPe)
     (hnoCowShared : ∀ m, curPe = .CopyOnWrite m →
       ∀ f, m.backing = .Borrowed f → frameVal f = ctx.hw.zeroFrame)
@@ -2175,7 +2175,7 @@ theorem edit_mappings_single_refines {E : Type} [EntryModel E]
         arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst ctx args.page pe =
           ok (core.result.Result.Ok newE) ∧
         decodeLeafPte ctx.hw (EntryModel.toRaw newE) =
-          Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+          Ring0Refinement.abstractPageEntry frameVal attrExec
             ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe ∧
         EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw index.val ∧
         EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame) :
@@ -2329,7 +2329,7 @@ theorem edit_mappings_single_refines {E : Type} [EntryModel E]
         absGenericHw ctx1.hw = { absGenericHw ctx.hw with
           spaces := fun sid a =>
             if sid = () ∧ a = args.page.bv then
-              Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+              Ring0Refinement.abstractPageEntry frameVal attrExec
                 ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe
             else (absGenericHw ctx.hw).spaces sid a } := by
     intro pe
@@ -2481,9 +2481,9 @@ theorem edit_mappings_single_refines {E : Type} [EntryModel E]
              arch_x86_core.arch_abi.mapping.Protection.read_discriminant Ring0Refinement.abstractProt <;> simp
   have hdefAttr : arch_x86_core.arch_abi.mapping.Attributes.Insts.CoreDefaultDefault.default = ok 0#u8 := rfl
   rcases Ring0Refinement.edit_range_single_generic P_sync (fun c => absGenericHw c.hw)
-      frameVal (fun _ => .cacheable) attrExec ctx.hw.ram ctx.hw.zeroFrame
+      frameVal attrExec ctx.hw.ram ctx.hw.zeroFrame
       ctx args.page.bv args.page zf args.operation 0#u8 setExec curPe
-      hP_ctx hzf_val hcur_abs hframeEq hprotEq hdefAttr hwithExec hsetExec_exec (fun _ _ => rfl)
+      hP_ctx hzf_val hcur_abs hframeEq hprotEq hdefAttr hwithExec hsetExec_exec
       hoff0 hnoCowShared
       (arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings (GenericHw.hardwareInst E))
       hread_run hfill

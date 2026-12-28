@@ -548,7 +548,7 @@ def decodeLeafPte32 (hw : ModelHw32) (pte : BitVec 32) :
   let mkState (prot : ArchAbiSpec.Protection) :=
     if !isForeign then .privatePage prot true (hw.ram f)
     else if f = hw.zeroFrame then .privatePage prot true (hw.ram hw.zeroFrame)
-    else .sharedPage prot true .cacheable f
+    else .sharedPage prot true f
   if present32 pte then
     if (pte &&& 0x200#32) != 0#32 then mkState .readOnly
     else mkState .readWrite

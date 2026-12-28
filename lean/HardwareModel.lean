@@ -618,7 +618,7 @@ def decodeLeafPte (hw : ModelHw) (pte : BitVec 64) :
     else if f = hw.zeroFrame then
       .privatePage prot exec (hw.ram hw.zeroFrame)
     else
-      .sharedPage prot exec .cacheable f
+      .sharedPage prot exec f
   if present64 pte then
     if (pte &&& 0x200#64) != 0#64 then
       mkState .readOnly

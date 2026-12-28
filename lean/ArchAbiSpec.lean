@@ -28,7 +28,7 @@ tables, GDTs, or Lean tactics.
    so the guest can never execute `CLI` or block timer interrupts.
 5. **Correspondence to Rust (`arch-abi/src/`):**
    - `validUserPage` / `withinPtWindow` ↔ `arch_abi::mapping::UserPage`
-   - `Protection`, `CacheMode`, `Edit` ↔ `arch_abi::mapping::{Protection, CacheMode, EditOp}`
+   - `Protection`, `Edit` ↔ `arch_abi::mapping::{Protection, EditOp}`
    - `mapRange`, `editRange`, `activate`, `userFork`, `freeUserPages` ↔ `arch_abi::Memory`
    - `Execute`, `KernelEvent` ↔ `arch_abi::KernelEvent` / `arch_call::EXECUTE`
 
@@ -65,26 +65,19 @@ inductive Protection where
   | readWrite
   deriving DecidableEq, Repr
 
-/-- Cache mode for shared/device mappings, matching `arch_abi::mapping::CacheMode`. -/
-inductive CacheMode where
-  | cacheable
-  | uncached
-  | writeCombine
-  deriving DecidableEq, Repr
-
 /-- Abstract mapping state of a single user virtual page. -/
 inductive PageState (Data : Type) where
   | absent
   | intercepted
   | privatePage (prot : Protection) (exec : Bool) (data : Data)
-  | sharedPage  (prot : Protection) (exec : Bool) (cache : CacheMode) (frame : BitVec 64)
+  | sharedPage  (prot : Protection) (exec : Bool) (frame : BitVec 64)
   deriving DecidableEq
 
 /-- Incoming per-page mapping for `Memory::map_pages`. -/
 inductive PageMapping (Data : Type) where
   | absent
   | privatePage (prot : Protection) (exec : Bool) (data : Data)
-  | sharedPage  (prot : Protection) (exec : Bool) (cache : CacheMode) (frame : BitVec 64)
+  | sharedPage  (prot : Protection) (exec : Bool) (frame : BitVec 64)
   deriving DecidableEq
 
 /-- Range edit operation for `Memory::edit_mappings`. -/
@@ -120,27 +113,27 @@ structure State (SpaceId Data : Type) where
     1. Every `sharedPage` names an authorized shared resource.
     2. Only valid user pages hold non-absent mappings. -/
 def WellFormed {SpaceId Data : Type} (s : State SpaceId Data) : Prop :=
-  (∀ sid va prot exec cache f, s.spaces sid va = .sharedPage prot exec cache f → s.sharedResources f) ∧
+  (∀ sid va prot exec f, s.spaces sid va = .sharedPage prot exec f → s.sharedResources f) ∧
   (∀ sid va, s.spaces sid va ≠ .absent → validUserPage va)
 
 /-- Authorization predicate for an incoming `PageMapping`. -/
 def ValidMapping {SpaceId Data : Type} (s : State SpaceId Data) : PageMapping Data → Prop
-  | .sharedPage _ _ _ f => s.sharedResources f
-  | _                   => True
+  | .sharedPage _ _ f => s.sharedResources f
+  | _                 => True
 
 /-- Convert an incoming `PageMapping` to a `PageState`. -/
 def PageMapping.toState {Data : Type} : PageMapping Data → PageState Data
   | .absent => .absent
   | .privatePage p e d => .privatePage p e d
-  | .sharedPage p e c f => .sharedPage p e c f
+  | .sharedPage p e f => .sharedPage p e f
 
 /-- Observable page contents at `(sid, va)` when readable (`readOnly` or `readWrite`). -/
 def readPage {SpaceId Data : Type} (s : State SpaceId Data) (sid : SpaceId) (va : BitVec 64) : Option Data :=
   match s.spaces sid va with
   | .privatePage .readOnly  _ d => some d
   | .privatePage .readWrite _ d => some d
-  | .sharedPage  .readOnly  _ _ f => some (s.sharedRam f)
-  | .sharedPage  .readWrite _ _ f => some (s.sharedRam f)
+  | .sharedPage  .readOnly  _ f => some (s.sharedRam f)
+  | .sharedPage  .readWrite _ f => some (s.sharedRam f)
   | _ => none
 
 /-- Single-page edit transition for `Memory::edit_mappings`.
@@ -152,12 +145,12 @@ def applyEdit {Data : Type} (zero : Data) (op : Edit) (cur : PageState Data) : P
   | .protect p e =>
       match cur with
       | .privatePage _ _ d => .privatePage p e d
-      | .sharedPage  _ _ c f => .sharedPage p e c f
+      | .sharedPage  _ _ f => .sharedPage p e f
       | other => other
   | .discard =>
       match cur with
-      | .privatePage p e _   => .privatePage p e zero
-      | .sharedPage  p e _ _ => .privatePage p e zero
+      | .privatePage p e _ => .privatePage p e zero
+      | .sharedPage  p e _ => .privatePage p e zero
       | other => other
   | .intercept => .intercepted
   | .unmap => .absent
@@ -251,7 +244,7 @@ def writePage {SpaceId Data : Type} [DecidableEq SpaceId]
   match s.spaces s.active va with
   | .privatePage .readWrite e _ =>
       some { s with spaces := fun sid a => if sid = s.active ∧ a = va then .privatePage .readWrite e data else s.spaces sid a }
-  | .sharedPage .readWrite _ _ f =>
+  | .sharedPage .readWrite _ f =>
       some { s with sharedRam := fun fr => if fr = f then data else s.sharedRam fr }
   | _ => none
 
@@ -271,17 +264,17 @@ theorem mapPage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId]
     (hwf : WellFormed s) (hva : validUserPage va) (hm : ValidMapping s m) :
     WellFormed (mapPage s va m) := by
   refine ⟨?_, ?_⟩
-  · intro sid a prot exec cache f h
+  · intro sid a prot exec f h
     simp only [mapPage] at h
     split at h
     · cases m with
       | absent => cases h
       | privatePage _ _ _ => cases h
-      | sharedPage _ _ _ f' =>
-        injection h with _ _ _ hf
+      | sharedPage _ _ f' =>
+        injection h with _ _ hf
         subst hf
         exact hm
-    · exact hwf.1 sid a prot exec cache f h
+    · exact hwf.1 sid a prot exec f h
   · intro sid a h
     simp only [mapPage] at h
     split at h
@@ -294,19 +287,19 @@ theorem editPage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId
     (hwf : WellFormed s) (hva : validUserPage va) :
     WellFormed (editPage s va op) := by
   refine ⟨?_, ?_⟩
-  · intro sid a prot exec cache f h
+  · intro sid a prot exec f h
     simp only [editPage] at h
     split at h
     · cases op with
       | reserveZero p e => simp [applyEdit] at h
       | protect p e =>
         cases hcur : s.spaces sid a <;> simp [applyEdit, hcur] at h
-        exact hwf.1 sid a _ _ _ f (by rw [hcur, h.2.2.2])
+        exact hwf.1 sid a _ _ f (by rw [hcur, h.2.2])
       | discard =>
         cases hcur : s.spaces sid a <;> simp [applyEdit, hcur] at h
       | intercept => simp [applyEdit] at h
       | unmap => simp [applyEdit] at h
-    · exact hwf.1 sid a prot exec cache f h
+    · exact hwf.1 sid a prot exec f h
   · intro sid a h
     simp only [editPage] at h
     split at h
@@ -317,11 +310,11 @@ theorem userFork_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId
     {s : State SpaceId Data} {child : SpaceId} (hwf : WellFormed s) :
     WellFormed (userFork s child) := by
   refine ⟨?_, ?_⟩
-  · intro sid a prot exec cache f h
+  · intro sid a prot exec f h
     simp only [userFork] at h
     split at h
-    · exact hwf.1 s.active a prot exec cache f h
-    · exact hwf.1 sid a prot exec cache f h
+    · exact hwf.1 s.active a prot exec f h
+    · exact hwf.1 sid a prot exec f h
   · intro sid a h
     simp only [userFork] at h
     split at h
@@ -332,11 +325,11 @@ theorem freeUserPages_preserves_wellFormed {SpaceId Data : Type} [DecidableEq Sp
     {s : State SpaceId Data} (hwf : WellFormed s) :
     WellFormed (freeUserPages s) := by
   refine ⟨?_, ?_⟩
-  · intro sid a prot exec cache f h
+  · intro sid a prot exec f h
     simp only [freeUserPages] at h
     split at h
     · cases h
-    · exact hwf.1 sid a prot exec cache f h
+    · exact hwf.1 sid a prot exec f h
   · intro sid a h
     simp only [freeUserPages] at h
     split at h
@@ -426,15 +419,15 @@ theorem writePage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceI
       simp only [hcur, Option.some.injEq] at hw
       subst hw
       refine ⟨?_, ?_⟩
-      · intro sid a p e c f h
+      · intro sid a p e f h
         by_cases hcond : sid = s.active ∧ a = va
         · simp [hcond] at h
-        · simp [hcond] at h; exact hwf.1 sid a p e c f h
+        · simp [hcond] at h; exact hwf.1 sid a p e f h
       · intro sid a h
         by_cases hcond : sid = s.active ∧ a = va
         · rw [hcond.2]; exact hwf.2 s.active va (by simp [hcur])
         · simp [hcond] at h; exact hwf.2 sid a h
-  | sharedPage prot exec cache f =>
+  | sharedPage prot exec f =>
     cases prot with
     | none => simp [hcur] at hw
     | readOnly => simp [hcur] at hw

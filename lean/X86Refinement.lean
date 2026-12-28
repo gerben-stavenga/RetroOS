@@ -797,11 +797,17 @@ theorem decode_encode_e64
 -- 2. Concrete x86 Paging + COW + Refcount State & Abstraction Map `alpha`
 -- ============================================================================
 
+inductive X86CacheMode where
+  | cacheable
+  | uncached
+  | writeCombine
+  deriving DecidableEq, Repr
+
 /-- Concrete page-table entry backing: either private (`owned`, refcounted)
     or shared/zero (`borrowed`, not refcounted by user spaces). -/
 inductive ConcreteBacking where
   | owned    (frame : BitVec 64)
-  | borrowed (frame : BitVec 64) (cache : ArchAbiSpec.CacheMode)
+  | borrowed (frame : BitVec 64) (cache : X86CacheMode)
   deriving DecidableEq
 
 /-- Concrete per-page entry in a space's x86 page table (faithful mirror of
@@ -840,16 +846,16 @@ def abstractEntry {Data : Type} (ram : BitVec 64 → Data)
   | .copyOnWrite (.owned f) e        => .privatePage .readWrite e (ram f)
   | .noAccess    (.borrowed f c) e   =>
       if f = zeroFrame then .privatePage .none e zeroData
-      else .sharedPage .none e c f
-  | .readOnly    (.borrowed f c) e   =>
+      else .sharedPage .none e f
+  | .readOnly    (.borrowed f _) e   =>
       if f = zeroFrame then .privatePage .readOnly e zeroData
-      else .sharedPage .readOnly e c f
-  | .writable    (.borrowed f c) e   =>
+      else .sharedPage .readOnly e f
+  | .writable    (.borrowed f _) e   =>
       if f = zeroFrame then .privatePage .readWrite e zeroData
-      else .sharedPage .readWrite e c f
-  | .copyOnWrite (.borrowed f c) e   =>
+      else .sharedPage .readWrite e f
+  | .copyOnWrite (.borrowed f _) e   =>
       if f = zeroFrame then .privatePage .readWrite e zeroData
-      else .sharedPage .readWrite e c f
+      else .sharedPage .readWrite e f
 
 /-- **Abstraction map `alpha : X86State → ArchAbiSpec.State`**:
     Erases Copy-on-Write, refcounts, the zero-page optimization, and the free pool. -/
@@ -919,7 +925,7 @@ structure X86Inv {SpaceId Data : Type} (s : X86State SpaceId Data) : Prop where
 theorem x86Inv_implies_wellFormed {SpaceId Data : Type} (s : X86State SpaceId Data)
     (h : X86Inv s) : ArchAbiSpec.WellFormed (alpha s) := by
   refine ⟨?_, ?_⟩
-  · intro sid va prot exec cache f hsh
+  · intro sid va prot exec f hsh
     simp only [alpha] at hsh
     cases he : s.spaces sid va with
     | absent => simp [he, abstractEntry] at hsh
@@ -931,7 +937,7 @@ theorem x86Inv_implies_wellFormed {SpaceId Data : Type} (s : X86State SpaceId Da
         simp only [he, abstractEntry] at hsh
         split at hsh
         · cases hsh
-        · cases hsh; exact h.sharedAuth sid va f cache exec (by assumption) (Or.inl he)
+        · cases hsh; exact h.sharedAuth sid va f c exec (by assumption) (Or.inl he)
     | readOnly b e =>
       cases b with
       | owned g => simp [he, abstractEntry] at hsh
@@ -939,7 +945,7 @@ theorem x86Inv_implies_wellFormed {SpaceId Data : Type} (s : X86State SpaceId Da
         simp only [he, abstractEntry] at hsh
         split at hsh
         · cases hsh
-        · cases hsh; exact h.sharedAuth sid va f cache exec (by assumption) (Or.inr (Or.inl he))
+        · cases hsh; exact h.sharedAuth sid va f c exec (by assumption) (Or.inr (Or.inl he))
     | writable b e =>
       cases b with
       | owned g => simp [he, abstractEntry] at hsh
@@ -947,7 +953,7 @@ theorem x86Inv_implies_wellFormed {SpaceId Data : Type} (s : X86State SpaceId Da
         simp only [he, abstractEntry] at hsh
         split at hsh
         · cases hsh
-        · cases hsh; exact h.sharedAuth sid va f cache exec (by assumption) (Or.inr (Or.inr (Or.inl he)))
+        · cases hsh; exact h.sharedAuth sid va f c exec (by assumption) (Or.inr (Or.inr (Or.inl he)))
     | copyOnWrite b e =>
       cases b with
       | owned g => simp [he, abstractEntry] at hsh
@@ -955,7 +961,7 @@ theorem x86Inv_implies_wellFormed {SpaceId Data : Type} (s : X86State SpaceId Da
         simp only [he, abstractEntry] at hsh
         split at hsh
         · cases hsh
-        · cases hsh; exact h.sharedAuth sid va f cache exec (by assumption) (Or.inr (Or.inr (Or.inr he)))
+        · cases hsh; exact h.sharedAuth sid va f c exec (by assumption) (Or.inr (Or.inr (Or.inr he)))
   · intro sid va hne
     apply h.validPages sid va
     intro habs
@@ -1509,7 +1515,7 @@ def cowSplitZero {SpaceId Data : Type} [DecidableEq SpaceId]
     leaves `alpha s` **bit-for-bit identical**! -/
 theorem cowSplitZero_refines_stutter {SpaceId Data : Type} [DecidableEq SpaceId]
     (s : X86State SpaceId Data) (va : BitVec 64)
-    (f' : BitVec 64) (rest : List (BitVec 64)) (c : ArchAbiSpec.CacheMode) (e : Bool)
+    (f' : BitVec 64) (rest : List (BitVec 64)) (c : X86CacheMode) (e : Bool)
     (hinv : X86Inv s)
     (hpool : s.freePool = f' :: rest)
     (hcur : s.spaces s.active va = .copyOnWrite (.borrowed s.zeroFrame c) e) :
@@ -1675,10 +1681,10 @@ def concreteMapPage {SpaceId Data : Type} [DecidableEq SpaceId]
         ram := fun g => if g = f' then d else s.ram g
         refcount := newRef
         freePool := rest }
-  | .sharedPage p e c f =>
+  | .sharedPage p e f =>
       { s with
         spaces := fun sid a =>
-          if sid = s.active ∧ a = va then concreteEntryForProt (.borrowed f c) p e else s.spaces sid a
+          if sid = s.active ∧ a = va then concreteEntryForProt (.borrowed f .cacheable) p e else s.spaces sid a
         refcount := newRef }
 
 /-- **Theorem (`concreteMapPage` Refines `ArchAbiSpec.mapPage`)** for all 3 `PageMapping`
@@ -1687,7 +1693,7 @@ theorem concreteMapPage_refines {SpaceId Data : Type} [DecidableEq SpaceId]
     (s : X86State SpaceId Data) (va : BitVec 64) (m : ArchAbiSpec.PageMapping Data)
     (f' : BitVec 64) (rest : List (BitVec 64)) (newRef : BitVec 64 → Nat)
     (hinv : X86Inv s)
-    (hnotZero : ∀ p e c f, m = .sharedPage p e c f → f ≠ s.zeroFrame)
+    (hnotZero : ∀ p e f, m = .sharedPage p e f → f ≠ s.zeroFrame)
     (hpool : (∃ p e d, m = .privatePage p e d) → s.freePool = f' :: rest) :
     alpha (concreteMapPage s va m f' rest newRef) = ArchAbiSpec.mapPage (alpha s) va m := by
   cases m with
@@ -1739,8 +1745,8 @@ theorem concreteMapPage_refines {SpaceId Data : Type} [DecidableEq SpaceId]
       by_cases hgf' : g = f'
       · subst hgf'; simp [hf'_notShared]
       · simp [hgf']
-  | sharedPage p e c f =>
-    have hne : f ≠ s.zeroFrame := hnotZero p e c f rfl
+  | sharedPage p e f =>
+    have hne : f ≠ s.zeroFrame := hnotZero p e f rfl
     simp only [alpha, concreteMapPage, ArchAbiSpec.mapPage, ArchAbiSpec.PageMapping.toState]
     congr 1
     funext sid a

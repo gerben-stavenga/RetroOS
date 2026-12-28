@@ -383,7 +383,7 @@ structure ArchX86RefinesArchAbi : Prop where
           arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
             ctx.hw zf ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ = ok (core.result.Result.Ok curPe) ∧
           (absGenericHw ctx.hw).spaces () (BitVec.ofNat 64 (args.page.val + i * 4096)) =
-            Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+            Ring0Refinement.abstractPageEntry frameVal attrExec
               ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData curPe ∧
           (∀ m, curPe = .CopyOnWrite m → ∀ f, m.backing = .Borrowed f → frameVal f = ctx.hw.zeroFrame)) →
       (∀ i < args.count.val,
@@ -399,7 +399,7 @@ structure ArchX86RefinesArchAbi : Prop where
             arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst c
               ⟨BitVec.ofNat 64 (args.page.val + i * 4096)⟩ pe = ok (core.result.Result.Ok newE)) ∧
           decodeLeafPte ctx.hw (EntryModel.toRaw newE) =
-            Ring0Refinement.abstractPageEntry frameVal (fun _ => .cacheable) attrExec
+            Ring0Refinement.abstractPageEntry frameVal attrExec
               ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe ∧
           (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
             EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw j) ∧
