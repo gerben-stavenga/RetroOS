@@ -381,28 +381,28 @@ def arch_abi.Regs.is_vm86 (self : arch_abi.Regs) : Result Bool := do
   arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um arch_abi.UserMode.VM86
 
 /-- [arch_abi::{arch_abi::KernelEvent}::IRQ]
-    Source: 'arch-abi/src/lib.rs', lines 580:4-580:24
+    Source: 'arch-abi/src/lib.rs', lines 586:4-586:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::IRQ] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::IRQ"]
 def arch_abi.KernelEvent.IRQ : Std.U32 := 1#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::SYSCALL]
-    Source: 'arch-abi/src/lib.rs', lines 581:4-581:24
+    Source: 'arch-abi/src/lib.rs', lines 587:4-587:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::SYSCALL] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::SYSCALL"]
 def arch_abi.KernelEvent.SYSCALL : Std.U32 := 2#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::EXCEPTION]
-    Source: 'arch-abi/src/lib.rs', lines 582:4-582:24
+    Source: 'arch-abi/src/lib.rs', lines 588:4-588:24
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::EXCEPTION] -/
 @[global_simps, irreducible, rust_const
   "arch_abi::{arch_abi::KernelEvent}::EXCEPTION"]
 def arch_abi.KernelEvent.EXCEPTION : Std.U32 := 3#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::encode]:
-    Source: 'arch-abi/src/lib.rs', lines 585:4-585:37
+    Source: 'arch-abi/src/lib.rs', lines 591:4-591:37
     Name pattern: [arch_abi::{arch_abi::KernelEvent}::encode]
     Visibility: public -/
 @[rust_fun "arch_abi::{arch_abi::KernelEvent}::encode"]
@@ -418,7 +418,7 @@ def arch_abi.KernelEvent.encode
     ok (i2, 0#u64)
 
 /-- [arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed]:
-    Source: 'arch-abi/src/lib.rs', lines 622:8-622:40
+    Source: 'arch-abi/src/lib.rs', lines 628:8-628:40
     Name pattern: [arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed]
     Visibility: public -/
 @[rust_fun
@@ -474,7 +474,7 @@ def arch_abi.trap_config.UserTrapConfig.assert_well_formed
       fail panic
 
 /-- [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
-    Source: 'arch-abi/src/lib.rs', lines 633:4-633:40
+    Source: 'arch-abi/src/lib.rs', lines 639:4-639:40
     Name pattern: [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
     Visibility: public -/
 @[global_simps, irreducible, rust_const
@@ -485,7 +485,7 @@ def arch_abi.trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64 := do
   ok (i &&& i1)
 
 /-- [arch_abi::trap_config::in_stack_page]:
-    Source: 'arch-abi/src/lib.rs', lines 638:4-638:65
+    Source: 'arch-abi/src/lib.rs', lines 644:4-644:65
     Name pattern: [arch_abi::trap_config::in_stack_page]
     Visibility: public -/
 @[rust_fun "arch_abi::trap_config::in_stack_page"]
@@ -499,7 +499,7 @@ def arch_abi.trap_config.in_stack_page
   else ok false
 
 /-- [arch_abi::{impl core::default::Default for arch_abi::ExecutionProfile}::default]:
-    Source: 'arch-abi/src/lib.rs', lines 647:22-647:29
+    Source: 'arch-abi/src/lib.rs', lines 653:22-653:29
     Name pattern: [arch_abi::{core::default::Default<arch_abi::ExecutionProfile>}::default]
     Visibility: public -/
 @[rust_fun
@@ -529,7 +529,7 @@ def arch_abi.ExecutionProfile.Insts.CoreDefaultDefault.default
     }
 
 /-- [arch_abi::raw::IO_POLICY_BYTES]
-    Source: 'arch-abi/src/lib.rs', lines 717:4-717:36
+    Source: 'arch-abi/src/lib.rs', lines 723:4-723:36
     Name pattern: [arch_abi::raw::IO_POLICY_BYTES]
     Visibility: public -/
 @[global_simps, irreducible, rust_const "arch_abi::raw::IO_POLICY_BYTES"]
@@ -537,7 +537,7 @@ def arch_abi.raw.IO_POLICY_BYTES : Result Std.Usize :=
   arch_abi.IO_POLICY_BYTES_INNER
 
 /-- [arch_abi::raw::io_policy_bitmap]:
-    Source: 'arch-abi/src/lib.rs', lines 719:4-719:79
+    Source: 'arch-abi/src/lib.rs', lines 725:4-725:79
     Name pattern: [arch_abi::raw::io_policy_bitmap]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::io_policy_bitmap"]
@@ -546,7 +546,7 @@ def arch_abi.raw.io_policy_bitmap
   arch_abi.IoPolicy.denied_bytes policy
 
 /-- [arch_abi::raw::owned_page]:
-    Source: 'arch-abi/src/lib.rs', lines 722:4-722:47
+    Source: 'arch-abi/src/lib.rs', lines 728:4-728:47
     Name pattern: [arch_abi::raw::owned_page]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::owned_page"]
@@ -564,7 +564,7 @@ def arch_abi.page_supply.OwnedPage.into_number
   arch_abi.page_supply.OwnedPage.number self
 
 /-- [arch_abi::raw::page_number]:
-    Source: 'arch-abi/src/lib.rs', lines 724:4-724:46
+    Source: 'arch-abi/src/lib.rs', lines 730:4-730:46
     Name pattern: [arch_abi::raw::page_number]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::page_number"]
@@ -5486,34 +5486,34 @@ def descriptors.install_io_policy_core
   descriptors.install_io_policy_core_loop denied bitmap 0#usize
 
 /-- [arch_x86_core::dispatch::LAPIC_EOI]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 14:0-14:37 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 13:0-13:37 -/
 @[global_simps, irreducible]
 def dispatch.LAPIC_EOI : Std.Usize := 4293918896#usize
 
 /-- [arch_x86_core::dispatch::IOAPIC_SELECT]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 15:0-15:41 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 14:0-14:41 -/
 @[global_simps, irreducible]
 def dispatch.IOAPIC_SELECT : Std.Usize := 4293926912#usize
 
 /-- [arch_x86_core::dispatch::IOAPIC_WINDOW]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 16:0-16:41 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 15:0-15:41 -/
 @[global_simps, irreducible]
 def dispatch.IOAPIC_WINDOW : Std.Usize := 4293926928#usize
 
 /-- [arch_x86_core::dispatch::MSI_VECTOR_BASE]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 17:0-17:33 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 16:0-16:33 -/
 @[global_simps, irreducible] def dispatch.MSI_VECTOR_BASE : Std.U8 := 48#u8
 
 /-- [arch_x86_core::dispatch::PIC_MASTER_CMD]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 18:0-18:33 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 17:0-17:33 -/
 @[global_simps, irreducible] def dispatch.PIC_MASTER_CMD : Std.U16 := 32#u16
 
 /-- [arch_x86_core::dispatch::PIC_SLAVE_CMD]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 19:0-19:32 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 18:0-18:32 -/
 @[global_simps, irreducible] def dispatch.PIC_SLAVE_CMD : Std.U16 := 160#u16
 
 /-- [arch_x86_core::dispatch::CLEAR_EXC_RFLAGS]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 20:0-20:145 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 19:0-19:145 -/
 @[global_simps, irreducible]
 def dispatch.CLEAR_EXC_RFLAGS : Result Std.U64 := do
   let i ← arch_abi.eflags.TF_FLAG
@@ -5537,23 +5537,6 @@ def x86_defs.ESPFIX_SS : Result Std.U16 := do
   let i ← lift (UScalar.cast .U16 descriptors.GDT_ESPFIX_SS)
   let i1 ← i * 8#u16
   ok (i1 ||| 1#u16)
-
-/-- [arch_x86_core::trap::privilege_from_raw]:
-    Source: 'arch-x86/core/src/trap.rs', lines 42:0-50:1
-    Visibility: public -/
-def trap.privilege_from_raw
-  (vm86 : Bool) (cs : Std.U64) : Result trap.Privilege := do
-  if vm86
-  then ok trap.Privilege.Guest
-  else
-    let i ← lift (cs &&& 3#u64)
-    if i = 3#u64
-    then ok trap.Privilege.Guest
-    else
-      let i1 ← lift (cs &&& 3#u64)
-      if i1 = 0#u64
-      then ok trap.Privilege.Arch
-      else ok trap.Privilege.Kernel
 
 /-- [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::Privilege> for arch_x86_core::trap::Privilege}::eq]:
     Source: 'arch-x86/core/src/trap.rs', lines 35:22-35:31
@@ -8604,7 +8587,7 @@ def high_paging.resolve
     execute ctx
 
 /-- [arch_x86_core::mapping::resolve_user_page_in]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 256:0-302:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 231:0-277:1 -/
 def mapping.resolve_user_page_in
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -8929,7 +8912,7 @@ def mapping.resolve_user_page_in
         ok (r1, ctx)
 
 /-- [arch_x86_core::mapping::resolve_user_page]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 304:0-307:1 -/
+    Source: 'arch-x86/core/src/mapping.rs', lines 279:0-282:1 -/
 def mapping.resolve_user_page
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12163,7 +12146,7 @@ def frames.handle
   | _ => ok (ctx, { request with result := 0#u64 })
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 345:60-345:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
 def
   dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12178,7 +12161,7 @@ def
   ok (tupled_args <= i1)
 
 /-- Trait implementation: [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 345:60-345:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
   : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12192,7 +12175,7 @@ def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
 }
 
 /-- [arch_x86_core::dispatch::is_allowed_ring1_msr]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 296:0-298:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 315:0-317:1 -/
 def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   let ri ← core.ops.range.RangeInclusive.new 2048#u32 2111#u32
   let b ←
@@ -12203,7 +12186,7 @@ def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   else ok (msr = 1760#u32)
 
 /-- [arch_x86_core::dispatch::arch_dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 301:0-375:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 320:0-395:1 -/
 def dispatch.arch_dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12254,6 +12237,7 @@ def dispatch.arch_dispatch
     ok (call.CallOutcome.Complete,
       { ctx with state := { ctx.state with user_trap_config := utc } }, regs,
       call.Request.TrapConfig cfg1)
+  | call.Request.TrapRegs _ => fail panic
   | call.Request.Registers =>
     match regs.rax with
     | 300#uscalar =>
@@ -12400,229 +12384,74 @@ def trap.is_hw_irq (vector : Std.U64) : Result Bool := do
   then ok (vector <= trap.HW_IRQ_LAST)
   else ok false
 
-/-- [arch_x86_core::mapping::write_user_bytes]: loop 0:
-    Source: 'arch-x86/core/src/mapping.rs', lines 242:4-251:5 -/
-@[rust_loop]
-def mapping.write_user_bytes_loop0
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
-  (cs : core_state.CoreState) (va : Std.U64) (bytes : Slice Std.U8) :
-  Result ((core_state.Core H) × Bool)
-  := do
-  let b ← core.slice.Slice.is_empty bytes
-  if b
-  then ok ({ hw := t, state := cs }, true)
-  else
-    let i ← lift (~~~ 4095#u64)
-    let i1 ← lift (va &&& i)
-    let r ← arch_abi.mapping.UserPage.new i1
-    match r with
-    | core.result.Result.Ok page =>
-      let (r1, ctx) ←
-        mapping.resolve_user_page_in hardwareHardwareInst pagingEntryInst
-          { hw := t, state := cs } page true
-      match r1 with
-      | core.result.Result.Ok base =>
-        let i2 ← lift (UScalar.cast .Usize va)
-        let offset ← lift (i2 &&& 4095#usize)
-        let i3 ← 4096#usize - offset
-        let i4 := Slice.len bytes
-        let count ← lift (core.cmp.impls.OrdUsize.min i3 i4)
-        let i5 ← base + offset
-        let s ←
-          core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes
-            { «end» := count }
-        let t1 ← hardwareHardwareInst.X86Inst.write_bytes ctx.hw i5 s
-        let i6 ← high_paging.START
-        let t2 ←
-          if va >= i6
-          then
-            live_paging.clear_high_user_alias_in hardwareHardwareInst
-              pagingEntryInst t1
-          else ok t1
-        let bytes1 ←
-          core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) bytes
-            { start := count }
-        let i7 ← lift (UScalar.cast .U64 count)
-        let va1 ← va + i7
-        mapping.write_user_bytes_loop0 hardwareHardwareInst pagingEntryInst t2
-          ctx.state va1 bytes1
-      | core.result.Result.Err _ => ok (ctx, false)
-    | core.result.Result.Err _ => ok ({ hw := t, state := cs }, false)
-partial_fixpoint
-
-/-- [arch_x86_core::mapping::write_user_bytes]: loop 1:
-    Source: 'arch-x86/core/src/mapping.rs', lines 242:4-251:5 -/
-@[rust_loop]
-def mapping.write_user_bytes_loop1
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E) (t : H)
-  (cs : core_state.CoreState) (va : Std.U64) (bytes : Slice Std.U8) :
-  Result ((core_state.Core H) × Bool)
-  := do
-  let b ← core.slice.Slice.is_empty bytes
-  if b
-  then ok ({ hw := t, state := cs }, true)
-  else
-    let i ← lift (~~~ 4095#u64)
-    let i1 ← lift (va &&& i)
-    let r ← arch_abi.mapping.UserPage.new i1
-    match r with
-    | core.result.Result.Ok page =>
-      let (r1, ctx) ←
-        mapping.resolve_user_page_in hardwareHardwareInst pagingEntryInst
-          { hw := t, state := cs } page true
-      match r1 with
-      | core.result.Result.Ok base =>
-        let i2 ← lift (UScalar.cast .Usize va)
-        let offset ← lift (i2 &&& 4095#usize)
-        let i3 ← 4096#usize - offset
-        let i4 := Slice.len bytes
-        let count ← lift (core.cmp.impls.OrdUsize.min i3 i4)
-        let i5 ← base + offset
-        let s ←
-          core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes
-            { «end» := count }
-        let t1 ← hardwareHardwareInst.X86Inst.write_bytes ctx.hw i5 s
-        let i6 ← high_paging.START
-        let t2 ←
-          if va >= i6
-          then
-            live_paging.clear_high_user_alias_in hardwareHardwareInst
-              pagingEntryInst t1
-          else ok t1
-        let bytes1 ←
-          core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) bytes
-            { start := count }
-        let i7 ← lift (UScalar.cast .U64 count)
-        let va1 ← va + i7
-        mapping.write_user_bytes_loop1 hardwareHardwareInst pagingEntryInst t2
-          ctx.state va1 bytes1
-      | core.result.Result.Err _ => ok (ctx, false)
-    | core.result.Result.Err _ => ok ({ hw := t, state := cs }, false)
-partial_fixpoint
-
-/-- [arch_x86_core::mapping::write_user_bytes]:
-    Source: 'arch-x86/core/src/mapping.rs', lines 231:0-254:1 -/
-def mapping.write_user_bytes
-  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
-  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
-  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (va : Std.U64) (bytes : Slice Std.U8) :
-  Result (Bool × (core_state.Core H))
-  := do
-  let b ← core.slice.Slice.is_empty bytes
-  if b
-  then ok (true, ctx)
-  else
-    let i ← lift (~~~ 4095#u64)
-    let i1 ← lift (va &&& i)
-    let r ← arch_abi.mapping.UserPage.new i1
-    match r with
-    | core.result.Result.Ok first =>
-      let i2 := Slice.len bytes
-      let i3 ← lift (UScalar.cast .Usize va)
-      let i4 ← lift (i3 &&& 4095#usize)
-      let i5 ← 4096#usize - i4
-      if i2 <= i5
-      then
-        let b1 ←
-          mapping.direct_page pagingEntryInst hardwareHardwareInst ctx.hw first
-            true
-        if b1
-        then
-          let i6 ← lift (UScalar.cast .Usize va)
-          let t ← hardwareHardwareInst.X86Inst.write_bytes ctx.hw i6 bytes
-          ok (true, { ctx with hw := t })
-        else
-          let _ ← hardwareHardwareInst.lock ctx.hw
-          let b2 ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
-          if b2
-          then
-            let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
-            let (ctx1, ok1) ←
-              mapping.write_user_bytes_loop0 hardwareHardwareInst
-                pagingEntryInst ctx.hw
-                { ctx.state with supply := { core := sc } } va bytes
-            let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
-            ok (ok1,
-              {
-                ctx1
-                  with
-                  state := { ctx1.state with supply := { core := sc1 } }
-              })
-          else ok (false, ctx)
-      else
-        let _ ← hardwareHardwareInst.lock ctx.hw
-        let b1 ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
-        if b1
-        then
-          let sc ← arch_ring0.SupplyCore.fault_enter ctx.state.supply.core
-          let (ctx1, ok1) ←
-            mapping.write_user_bytes_loop1 hardwareHardwareInst pagingEntryInst
-              ctx.hw { ctx.state with supply := { core := sc } } va bytes
-          let sc1 ← arch_ring0.SupplyCore.fault_exit ctx1.state.supply.core
-          ok (ok1,
-            { ctx1 with state := { ctx1.state with supply := { core := sc1 } }
-            })
-        else ok (false, ctx)
-    | core.result.Result.Err _ => ok (false, ctx)
-
 /-- [arch_x86_core::dispatch::reflect_or_escalate]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 158:0-208:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 171:0-219:1 -/
 def dispatch.reflect_or_escalate
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (regs : arch_abi.Regs) (vector : Std.U8)
-  (error_code : Std.U32) (cr2 : Std.U64) :
-  Result ((Option arch_abi.KernelEvent) × (core_state.Core H) ×
-    arch_abi.Regs)
+  (ctx : core_state.Core H) (regs : arch_abi.Regs) (request : call.Request E)
+  (vector : Std.U8) (error_code : Std.U32) (cr2 : Std.U64) :
+  Result ((Option arch_abi.KernelEvent) × (core_state.Core H) × arch_abi.Regs
+    × (call.Request E))
   := do
   let i ← lift (core.convert.num.FromU64U8.from vector)
   let i1 ← lift (core.convert.num.FromU64U32.from error_code)
-  let um ← arch_abi.Regs.mode { regs with cr2, int_num := i, err_code := i1 }
-  let b ←
-    arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um
-      arch_abi.UserMode.Mode64
-  if b
-  then
-    match ctx.state.user_trap_config.handler64 with
-    | none =>
-      ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-        { regs with cr2, int_num := i, err_code := i1 })
-    | some p =>
-      let (entry_rip, stack_page) := p
-      let b1 ← arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page
-      if b1
-      then
+  match request with
+  | call.Request.Edit _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Replace _ _ _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Resolve _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Supply _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Activate _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Fork _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.Frame _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.TrapConfig _ =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, request)
+  | call.Request.TrapRegs _ =>
+    let um ←
+      arch_abi.Regs.mode { regs with cr2, int_num := i, err_code := i1 }
+    let b ←
+      arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq um
+        arch_abi.UserMode.Mode64
+    if b
+    then
+      match ctx.state.user_trap_config.handler64 with
+      | none =>
         ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2, int_num := i, err_code := i1 })
-      else
-        let i2 ← lift (core.num.U64.wrapping_add stack_page 4096#u64)
-        let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
-        let frame_va ← lift (core.num.U64.wrapping_sub i2 i3)
-        let s ←
-          hardwareHardwareInst.regs_bytes
-            { regs with cr2, int_num := i, err_code := i1 }
-        let (b2, ctx1) ←
-          mapping.write_user_bytes hardwareHardwareInst pagingEntryInst ctx
-            frame_va s
-        if b2
+          { regs with cr2, int_num := i, err_code := i1 }, request)
+      | some p =>
+        let (entry_rip, stack_page) := p
+        let b1 ← arch_abi.trap_config.in_stack_page regs.frame.rsp stack_page
+        if b1
         then
+          ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+            { regs with cr2, int_num := i, err_code := i1 }, request)
+        else
+          let i2 ← lift (core.num.U64.wrapping_add stack_page 4096#u64)
+          let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
+          let frame_va ← lift (core.num.U64.wrapping_sub i2 i3)
           let i4 ← lift (UScalar.cast .U64 arch_abi.USER_CS64)
           let i5 ← lift (UScalar.cast .U64 arch_abi.USER_DS)
           let i6 ← lift (core.convert.num.FromU64U8.from vector)
           let i7 ← dispatch.CLEAR_EXC_RFLAGS
           let i8 ← lift (~~~ i7)
           let i9 ← lift (regs.frame.rflags &&& i8)
-          ok (none, ctx1,
+          ok (none, ctx,
             {
               regs
                 with
@@ -12639,66 +12468,56 @@ def dispatch.reflect_or_escalate
                     rsp := frame_va,
                     ss := i5
                   }
-            })
-        else
-          ok (some (arch_abi.KernelEvent.Exception vector), ctx1,
+            }, call.Request.TrapRegs
             { regs with cr2, int_num := i, err_code := i1 })
-  else
-    match ctx.state.user_trap_config.handler32 with
-    | none =>
-      ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-        { regs with cr2, int_num := i, err_code := i1 })
-    | some p =>
-      let (entry_eip, stack_page) := p
-      let b1 ←
-        arch_abi.Regs.is_vm86 { regs with cr2, int_num := i, err_code := i1 }
-      let (f, on_stack) ←
-        if b1
-        then ok (regs.frame, false)
-        else
-          do
-          let i2 ← lift (UScalar.cast .U16 regs.frame.ss)
-          let b2 ←
-            if i2 = arch_abi.USER_DS
-            then
-              do
-              let i3 ← lift (regs.frame.rsp &&& 4294967295#u64)
-              let i4 ← lift (core.convert.num.FromU64U32.from stack_page)
-              arch_abi.trap_config.in_stack_page i3 i4
-            else ok false
-          ok (regs.frame, b2)
-      if on_stack
-      then
+    else
+      match ctx.state.user_trap_config.handler32 with
+      | none =>
         ok (some (arch_abi.KernelEvent.Exception vector), ctx,
-          { regs with cr2, int_num := i, err_code := i1, frame := f })
-      else
-        let i2 ← lift (core.num.U32.wrapping_add stack_page 4096#u32)
-        let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
-        let i4 ← lift (UScalar.cast .U32 i3)
-        let frame_va ← lift (core.num.U32.wrapping_sub i2 i4)
-        let i5 ← lift (core.convert.num.FromU64U32.from frame_va)
-        let s ←
-          hardwareHardwareInst.regs_bytes
-            { regs with cr2, int_num := i, err_code := i1, frame := f }
-        let (b2, ctx1) ←
-          mapping.write_user_bytes hardwareHardwareInst pagingEntryInst ctx i5
-            s
-        if b2
+          { regs with cr2, int_num := i, err_code := i1 }, request)
+      | some p =>
+        let (entry_eip, stack_page) := p
+        let b1 ←
+          arch_abi.Regs.is_vm86 { regs with cr2, int_num := i, err_code := i1 }
+        let (f, on_stack) ←
+          if b1
+          then ok (regs.frame, false)
+          else
+            do
+            let i2 ← lift (UScalar.cast .U16 regs.frame.ss)
+            let b2 ←
+              if i2 = arch_abi.USER_DS
+              then
+                do
+                let i3 ← lift (regs.frame.rsp &&& 4294967295#u64)
+                let i4 ← lift (core.convert.num.FromU64U32.from stack_page)
+                arch_abi.trap_config.in_stack_page i3 i4
+              else ok false
+            ok (regs.frame, b2)
+        if on_stack
         then
+          ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+            { regs with cr2, int_num := i, err_code := i1, frame := f },
+            request)
+        else
+          let i2 ← lift (core.num.U32.wrapping_add stack_page 4096#u32)
+          let i3 ← arch_abi.trap_config.REGS_FRAME_STACK_SIZE
+          let i4 ← lift (UScalar.cast .U32 i3)
+          let frame_va ← lift (core.num.U32.wrapping_sub i2 i4)
           let flat_ds ← lift (UScalar.cast .U64 arch_abi.USER_DS)
-          let i6 ← lift (UScalar.cast .U64 arch_abi.USER_CS)
-          let i7 ← lift (core.convert.num.FromU64U32.from entry_eip)
-          let i8 ← lift (core.convert.num.FromU64U32.from frame_va)
-          let i9 ← lift (core.convert.num.FromU64U8.from vector)
-          let i10 ← dispatch.CLEAR_EXC_RFLAGS
-          let i11 ← lift (~~~ i10)
-          let i12 ← lift (f.rflags &&& i11)
-          let i13 ← arch_abi.eflags.IF_FLAG
-          let i14 ← arch_abi.eflags.FIXED_ONE
-          let i15 ← lift (i13 ||| i14)
-          let i16 ← lift (core.convert.num.FromU64U32.from i15)
-          let i17 ← lift (i12 ||| i16)
-          ok (none, ctx1,
+          let i5 ← lift (UScalar.cast .U64 arch_abi.USER_CS)
+          let i6 ← lift (core.convert.num.FromU64U32.from entry_eip)
+          let i7 ← lift (core.convert.num.FromU64U32.from frame_va)
+          let i8 ← lift (core.convert.num.FromU64U8.from vector)
+          let i9 ← dispatch.CLEAR_EXC_RFLAGS
+          let i10 ← lift (~~~ i9)
+          let i11 ← lift (f.rflags &&& i10)
+          let i12 ← arch_abi.eflags.IF_FLAG
+          let i13 ← arch_abi.eflags.FIXED_ONE
+          let i14 ← lift (i12 ||| i13)
+          let i15 ← lift (core.convert.num.FromU64U32.from i14)
+          let i16 ← lift (i11 ||| i15)
+          ok (none, ctx,
             {
               regs
                 with
@@ -12707,21 +12526,22 @@ def dispatch.reflect_or_escalate
                 es := flat_ds,
                 ds := flat_ds,
                 cr2,
-                rax := i9,
+                rax := i8,
                 int_num := i,
                 err_code := i1,
                 frame :=
                   {
-                    rip := i7,
-                    cs := i6,
-                    rflags := i17,
-                    rsp := i8,
+                    rip := i6,
+                    cs := i5,
+                    rflags := i16,
+                    rsp := i7,
                     ss := flat_ds
                   }
-            })
-        else
-          ok (some (arch_abi.KernelEvent.Exception vector), ctx1,
+            }, call.Request.TrapRegs
             { regs with cr2, int_num := i, err_code := i1, frame := f })
+  | call.Request.Registers =>
+    ok (some (arch_abi.KernelEvent.Exception vector), ctx,
+      { regs with cr2, int_num := i, err_code := i1 }, call.Request.Registers)
 
 /-- [arch_x86_core::x86_defs::{impl core::clone::Clone for arch_x86_core::x86_defs::FxState}::clone]:
     Source: 'arch-x86/core/src/x86_defs.rs', lines 76:9-76:14
@@ -12747,7 +12567,7 @@ def x86_defs.FxState.Insts.CoreMarkerCopy : core.marker.Copy x86_defs.FxState
 }
 
 /-- [arch_x86_core::dispatch::guest_frame]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 95:0-98:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 108:0-111:1 -/
 def dispatch.guest_frame (address : Std.U64) : Result Std.Usize := do
   let i ← lift (UScalar.cast .U32 address)
   let i1 ← lift (UScalar.cast .Usize i)
@@ -12756,7 +12576,7 @@ def dispatch.guest_frame (address : Std.U64) : Result Std.Usize := do
   ok (UScalar.cast .Usize i2)
 
 /-- [arch_x86_core::dispatch::swap_guest_fx]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 139:0-144:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 152:0-157:1 -/
 def dispatch.swap_guest_fx
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
@@ -12774,7 +12594,7 @@ def dispatch.swap_guest_fx
   ok { ctx1 with hw := t }
 
 /-- [arch_x86_core::dispatch::return_to_kernel]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 146:0-154:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 159:0-167:1 -/
 def dispatch.return_to_kernel
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
@@ -12805,12 +12625,12 @@ def trap.IrqController.Insts.CoreCmpPartialEqIrqController.eq
   ok (self1 = other1)
 
 /-- [arch_x86_core::dispatch::ack_and_queue_irq::EOI]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 107:4-107:25 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 120:4-120:25 -/
 @[global_simps, irreducible]
 def dispatch.ack_and_queue_irq.EOI : Std.U8 := 32#u8
 
 /-- [arch_x86_core::dispatch::lapic_eoi]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 100:0-102:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 113:0-115:1 -/
 def dispatch.lapic_eoi
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware T0
@@ -12824,7 +12644,7 @@ def dispatch.lapic_eoi
       dispatch.LAPIC_EOI 0#u32
 
 /-- [arch_x86_core::dispatch::ack_and_queue_irq]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 106:0-136:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 119:0-149:1 -/
 def dispatch.ack_and_queue_irq
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware T0
@@ -12942,13 +12762,13 @@ def dispatch.ack_and_queue_irq
   else ok hw
 
 /-- [arch_x86_core::dispatch::isr_handler_ring1]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 245:0-268:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 260:0-287:1 -/
 def dispatch.isr_handler_ring1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (regs : arch_abi.Regs) :
-  Result ((core_state.Core H) × arch_abi.Regs)
+  (ctx : core_state.Core H) (regs : arch_abi.Regs) (request : call.Request E) :
+  Result ((core_state.Core H) × arch_abi.Regs × (call.Request E))
   := do
   let i ← lift (UScalar.cast .U16 regs.frame.ss)
   let i1 ← x86_defs.ESPFIX_SS
@@ -12975,7 +12795,7 @@ def dispatch.isr_handler_ring1
       let i12 ← lift (core.convert.num.FromU64U32.from i11)
       let i13 ← lift (UScalar.cast .U8 regs.int_num)
       let i14 ← lift (UScalar.cast .U32 regs.err_code)
-      let (o, ctx1, regs1) ←
+      let (o, ctx1, regs1, request1) ←
         dispatch.reflect_or_escalate hardwareHardwareInst pagingEntryInst
           { ctx with hw := t }
           {
@@ -12983,17 +12803,20 @@ def dispatch.isr_handler_ring1
               with
               frame :=
                 { rip := i4, cs := i6, rflags := i8, rsp := i10, ss := i12 }
-          } i13 i14 0#u64
+          } request i13 i14 0#u64
       match o with
-      | none => ok (ctx1, regs1)
-      | some ev => dispatch.return_to_kernel hardwareHardwareInst ctx1 regs1 ev
+      | none => ok (ctx1, regs1, request1)
+      | some ev =>
+        let (ctx2, regs2) ←
+          dispatch.return_to_kernel hardwareHardwareInst ctx1 regs1 ev
+        ok (ctx2, regs2, request1)
     else
       let b1 ← trap.is_hw_irq regs.int_num
       if b1
       then
         let i2 ← lift (UScalar.cast .U8 regs.int_num)
         let t ← dispatch.ack_and_queue_irq hardwareHardwareInst ctx.hw i2
-        ok ({ ctx with hw := t }, regs)
+        ok ({ ctx with hw := t }, regs, request)
       else
         let msg ←
           match regs.int_num with
@@ -13001,14 +12824,14 @@ def dispatch.isr_handler_ring1
           | 14#uscalar => ok (toStr "Page fault in resident kernel")
           | _ => ok (toStr "Unexpected interrupt in kernel")
         hardwareHardwareInst.panic_with_regs ctx.hw ctx.state.paging msg regs
-        ok (ctx, regs)
+        ok (ctx, regs, request)
   else
     let b ← trap.is_hw_irq regs.int_num
     if b
     then
       let i2 ← lift (UScalar.cast .U8 regs.int_num)
       let t ← dispatch.ack_and_queue_irq hardwareHardwareInst ctx.hw i2
-      ok ({ ctx with hw := t }, regs)
+      ok ({ ctx with hw := t }, regs, request)
     else
       let msg ←
         match regs.int_num with
@@ -13016,7 +12839,7 @@ def dispatch.isr_handler_ring1
         | 14#uscalar => ok (toStr "Page fault in resident kernel")
         | _ => ok (toStr "Unexpected interrupt in kernel")
       hardwareHardwareInst.panic_with_regs ctx.hw ctx.state.paging msg regs
-      ok (ctx, regs)
+      ok (ctx, regs, request)
 
 /-- [arch_x86_core::trap::SYSCALL]
     Source: 'arch-x86/core/src/trap.rs', lines 8:0-8:29
@@ -13117,7 +12940,7 @@ def high_paging.fault
   else ok (false, ctx)
 
 /-- [arch_x86_core::dispatch::try_handle_page_fault]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 270:0-286:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 289:0-305:1 -/
 def dispatch.try_handle_page_fault
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -13162,21 +12985,21 @@ def dispatch.try_handle_page_fault
               i3 error legacy
 
 /-- [arch_x86_core::dispatch::guest_trap]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 210:0-243:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 221:0-258:1 -/
 def dispatch.guest_trap
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (regs : arch_abi.Regs) :
-  Result ((Option arch_abi.KernelEvent) × (core_state.Core H) ×
-    arch_abi.Regs)
+  (ctx : core_state.Core H) (regs : arch_abi.Regs) (request : call.Request E) :
+  Result ((Option arch_abi.KernelEvent) × (core_state.Core H) × arch_abi.Regs
+    × (call.Request E))
   := do
   let b ← trap.is_hw_irq regs.int_num
   if b
   then
     let i ← lift (UScalar.cast .U8 regs.int_num)
     let t ← dispatch.ack_and_queue_irq hardwareHardwareInst ctx.hw i
-    ok (some arch_abi.KernelEvent.Irq, { ctx with hw := t }, regs)
+    ok (some arch_abi.KernelEvent.Irq, { ctx with hw := t }, regs, request)
   else
     if regs.int_num = trap.VEC_PF
     then
@@ -13198,11 +13021,11 @@ def dispatch.guest_trap
         dispatch.try_handle_page_fault hardwareHardwareInst pagingEntryInst ctx
           addr regs.err_code legacy
       if b4
-      then ok (none, ctx1, { regs with frame := f })
+      then ok (none, ctx1, { regs with frame := f }, request)
       else
         let i ← lift (UScalar.cast .U32 regs.err_code)
         dispatch.reflect_or_escalate hardwareHardwareInst pagingEntryInst ctx1
-          { regs with frame := f } 14#u8 i addr
+          { regs with frame := f } request 14#u8 i addr
     else
       if regs.int_num = trap.VEC_BREAKPOINT
       then
@@ -13214,13 +13037,13 @@ def dispatch.guest_trap
         then
           let i ← lift (UScalar.cast .U32 regs.err_code)
           dispatch.reflect_or_escalate hardwareHardwareInst pagingEntryInst ctx
-            regs 3#u8 i 0#u64
+            regs request 3#u8 i 0#u64
         else
           if regs.int_num = trap.VEC_BREAKPOINT
-          then ok (some arch_abi.KernelEvent.Syscall, ctx, regs)
+          then ok (some arch_abi.KernelEvent.Syscall, ctx, regs, request)
           else
             if regs.int_num = trap.SYSCALL
-            then ok (some arch_abi.KernelEvent.Syscall, ctx, regs)
+            then ok (some arch_abi.KernelEvent.Syscall, ctx, regs, request)
             else
               if regs.int_num <= trap.LAST_EXCEPTION
               then
@@ -13238,17 +13061,17 @@ def dispatch.guest_trap
                     ok (ctx, detail1)
                 let i ← lift (UScalar.cast .U8 regs.int_num)
                 dispatch.reflect_or_escalate hardwareHardwareInst
-                  pagingEntryInst ctx1 regs i detail 0#u64
+                  pagingEntryInst ctx1 regs request i detail 0#u64
               else
                 hardwareHardwareInst.panic_with_regs ctx.hw ctx.state.paging
                   (toStr "trap vector entry.asm never produces") regs
                 fail panic
       else
         if regs.int_num = trap.VEC_BREAKPOINT
-        then ok (some arch_abi.KernelEvent.Syscall, ctx, regs)
+        then ok (some arch_abi.KernelEvent.Syscall, ctx, regs, request)
         else
           if regs.int_num = trap.SYSCALL
-          then ok (some arch_abi.KernelEvent.Syscall, ctx, regs)
+          then ok (some arch_abi.KernelEvent.Syscall, ctx, regs, request)
           else
             if regs.int_num <= trap.LAST_EXCEPTION
             then
@@ -13265,11 +13088,28 @@ def dispatch.guest_trap
                   ok (ctx, detail1)
               let i ← lift (UScalar.cast .U8 regs.int_num)
               dispatch.reflect_or_escalate hardwareHardwareInst pagingEntryInst
-                ctx1 regs i detail 0#u64
+                ctx1 regs request i detail 0#u64
             else
               hardwareHardwareInst.panic_with_regs ctx.hw ctx.state.paging
                 (toStr "trap vector entry.asm never produces") regs
               fail panic
+
+/-- [arch_x86_core::trap::privilege_from_raw]:
+    Source: 'arch-x86/core/src/trap.rs', lines 42:0-50:1
+    Visibility: public -/
+def trap.privilege_from_raw
+  (vm86 : Bool) (cs : Std.U64) : Result trap.Privilege := do
+  if vm86
+  then ok trap.Privilege.Guest
+  else
+    let i ← lift (cs &&& 3#u64)
+    if i = 3#u64
+    then ok trap.Privilege.Guest
+    else
+      let i1 ← lift (cs &&& 3#u64)
+      if i1 = 0#u64
+      then ok trap.Privilege.Arch
+      else ok trap.Privilege.Kernel
 
 /-- [arch_x86_core::x86_defs::efer::LMA]
     Source: 'arch-x86/core/src/x86_defs.rs', lines 55:4-55:33
@@ -13465,7 +13305,7 @@ def live_paging.toggle_cr3
     ok (UScalar.cast .U32 i)
 
 /-- [arch_x86_core::dispatch::toggle_mode_if_needed]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 78:0-93:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 91:0-106:1 -/
 def dispatch.toggle_mode_if_needed
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -13523,8 +13363,75 @@ def dispatch.toggle_mode_if_needed
     let _ ← core.fmt.Arguments.from_str (toStr "entry wrapper mode desynced")
     fail panic
 
+/-- [arch_x86_core::dispatch::finish_dispatch]:
+    Source: 'arch-x86/core/src/dispatch.rs', lines 69:0-89:1 -/
+def dispatch.finish_dispatch
+  {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
+  Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
+  Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
+  (ctx : core_state.Core H) (regs : arch_abi.Regs) («from» : trap.Privilege)
+  (wide : Bool) (execute : Bool) :
+  Result (Bool × (core_state.Core H) × arch_abi.Regs)
+  := do
+  let i ← arch_abi.eflags.VM_FLAG
+  let i1 ← lift (core.convert.num.FromU64U32.from i)
+  let i2 ← lift (regs.frame.rflags &&& i1)
+  let p ← trap.privilege_from_raw (i2 != 0#u64) regs.frame.cs
+  let b ←
+    trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq p trap.Privilege.Guest
+  let (ctx1, regs1) ←
+    if b
+    then
+      do
+      let b1 ← arch_ring0.SupplyCore.can_fault ctx.state.supply.core
+      if b1
+      then ok (ctx, regs)
+      else
+        dispatch.return_to_kernel hardwareHardwareInst ctx regs
+          arch_abi.KernelEvent.Irq
+    else ok (ctx, regs)
+  let (to_64, ctx2) ←
+    dispatch.toggle_mode_if_needed hardwareHardwareInst pagingEntryInst ctx1
+      regs1 wide
+  let i3 ← lift (core.convert.num.FromU64U32.from i)
+  let i4 ← lift (regs1.frame.rflags &&& i3)
+  let (ctx3, hardware_vif) ←
+    if i4 != 0#u64
+    then
+      do
+      let hardware_vif1 ← cpu.vme_enabled hardwareHardwareInst ctx2.hw
+      ok (ctx2, hardware_vif1)
+    else ok (ctx2, false)
+  let o ←
+    descriptors.guest_exit_core regs1.frame.cs regs1.frame.rflags hardware_vif
+  let i5 ←
+    match o with
+    | none => ok regs1.frame.rflags
+    | some flags => ok flags
+  let b1 ←
+    trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq «from»
+      trap.Privilege.Guest
+  if b1
+  then
+    let t ←
+      hardwareHardwareInst.time ctx3.hw
+        arch_abi.ExecutionProfileStage.Ring0ExitFrameOut
+    ok (to_64, { ctx3 with hw := t },
+      { regs1 with frame := { regs1.frame with rflags := i5 } })
+  else
+    if execute
+    then
+      let t ←
+        hardwareHardwareInst.time ctx3.hw
+          arch_abi.ExecutionProfileStage.Ring0EnterFrameOut
+      ok (to_64, { ctx3 with hw := t },
+        { regs1 with frame := { regs1.frame with rflags := i5 } })
+    else
+      ok (to_64, ctx3,
+        { regs1 with frame := { regs1.frame with rflags := i5 } })
+
 /-- [arch_x86_core::dispatch::dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 23:0-76:1
+    Source: 'arch-x86/core/src/dispatch.rs', lines 22:0-67:1
     Visibility: public -/
 def dispatch.dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -13561,152 +13468,101 @@ def dispatch.dispatch
         else ok false
       ok (regs, b2)
     else ok (regs, false)
-  let (ctx3, regs2, back) ←
-    match «from» with
-    | trap.Privilege.Arch => fail panic
-    | trap.Privilege.Kernel =>
-      if regs1.int_num = trap.VEC_BREAKPOINT
-      then
-        do
-        let ctx4 ←
-          if execute
-          then
-            do
-            let t ←
-              hardwareHardwareInst.time ctx2.hw
-                arch_abi.ExecutionProfileStage.Ring0EnterFrameIn
-            ok { ctx2 with hw := t }
-          else ok ctx2
-        let kcall ← call.KernelCall.from_regs regs1
-        let (co, ctx5, kcall1, r) ←
-          dispatch.arch_dispatch hardwareHardwareInst pagingEntryInst ctx4
-            kcall request
-        let (ctx6, regs3) ←
-          match co with
-          | call.CallOutcome.Complete =>
-            do
-            let regs4 ← call.KernelCall.write_result kcall1 regs1
-            ok (ctx5, regs4)
-          | call.CallOutcome.Execute =>
-            do
-            let ctx7 ←
-              dispatch.swap_guest_fx hardwareHardwareInst
-                { ctx5 with state := { ctx5.state with ring1_regs := regs1 } }
-            let i ← dispatch.guest_frame ctx7.state.ring1_regs.rdx
-            let regs4 ←
-              hardwareHardwareInst.X86Inst.load
-                arch_abi.Regs.Insts.CoreMarkerCopy ctx7.hw i
-            let i1 ← lift (UScalar.cast .U64 descriptors.RING1_CS)
-            let espfix ←
-              if regs4.frame.cs = i1
-              then
-                do
-                let i2 ← x86_defs.ESPFIX_SS
-                let i3 ← lift (UScalar.cast .U64 i2)
-                ok (regs4.frame.ss = i3)
-              else ok false
-            if espfix
-            then ok ()
-            else
+  match «from» with
+  | trap.Privilege.Arch => fail panic
+  | trap.Privilege.Kernel =>
+    if regs1.int_num = trap.VEC_BREAKPOINT
+    then
+      let ctx3 ←
+        if execute
+        then
+          do
+          let t ←
+            hardwareHardwareInst.time ctx2.hw
+              arch_abi.ExecutionProfileStage.Ring0EnterFrameIn
+          ok { ctx2 with hw := t }
+        else ok ctx2
+      let kcall ← call.KernelCall.from_regs regs1
+      let (co, ctx4, kcall1, request1) ←
+        dispatch.arch_dispatch hardwareHardwareInst pagingEntryInst ctx3 kcall
+          request
+      let (ctx5, regs2) ←
+        match co with
+        | call.CallOutcome.Complete =>
+          do
+          let regs3 ← call.KernelCall.write_result kcall1 regs1
+          ok (ctx4, regs3)
+        | call.CallOutcome.Execute =>
+          do
+          let ctx6 ←
+            dispatch.swap_guest_fx hardwareHardwareInst
+              { ctx4 with state := { ctx4.state with ring1_regs := regs1 } }
+          let i ← dispatch.guest_frame ctx6.state.ring1_regs.rdx
+          let regs3 ←
+            hardwareHardwareInst.X86Inst.load
+              arch_abi.Regs.Insts.CoreMarkerCopy ctx6.hw i
+          let i1 ← lift (UScalar.cast .U64 descriptors.RING1_CS)
+          let espfix ←
+            if regs3.frame.cs = i1
+            then
               do
-              let o ←
-                descriptors.guest_exit_core regs4.frame.cs regs4.frame.rflags
-                  false
-              let b2 := core.option.Option.is_some o
-              massert b2
-            ok (ctx7, regs4)
-        let c ←
-          if execute
-          then
+              let i2 ← x86_defs.ESPFIX_SS
+              let i3 ← lift (UScalar.cast .U64 i2)
+              ok (regs3.frame.ss = i3)
+            else ok false
+          if espfix
+          then ok ()
+          else
             do
-            let t ←
-              hardwareHardwareInst.time ctx6.hw
-                arch_abi.ExecutionProfileStage.Ring0EnterDispatch
-            ok { ctx6 with hw := t }
-          else ok ctx6
-        ok (c, regs3, r)
-      else
-        do
-        let (ctx4, regs3) ←
-          dispatch.isr_handler_ring1 hardwareHardwareInst pagingEntryInst ctx2
-            regs1
-        ok (ctx4, regs3, request)
-    | trap.Privilege.Guest =>
-      do
-      let t ←
-        hardwareHardwareInst.time ctx2.hw
-          arch_abi.ExecutionProfileStage.Ring0ExitFrameIn
-      let (o, ctx4, regs3) ←
-        dispatch.guest_trap hardwareHardwareInst pagingEntryInst
-          { ctx2 with hw := t } regs1
-      let (ctx5, regs4) ←
-        match o with
-        | none => ok (ctx4, regs3)
-        | some event =>
-          dispatch.return_to_kernel hardwareHardwareInst ctx4 regs3 event
-      let t1 ←
-        hardwareHardwareInst.time ctx5.hw
-          arch_abi.ExecutionProfileStage.Ring0ExitDispatch
-      ok ({ ctx5 with hw := t1 }, regs4, request)
-  let i ← arch_abi.eflags.VM_FLAG
-  let i1 ← lift (core.convert.num.FromU64U32.from i)
-  let i2 ← lift (regs2.frame.rflags &&& i1)
-  let p ← trap.privilege_from_raw (i2 != 0#u64) regs2.frame.cs
-  let b2 ←
-    trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq p trap.Privilege.Guest
-  let (ctx4, regs3) ←
-    if b2
-    then
-      do
-      let b3 ← arch_ring0.SupplyCore.can_fault ctx3.state.supply.core
-      if b3
-      then ok (ctx3, regs2)
-      else
-        dispatch.return_to_kernel hardwareHardwareInst ctx3 regs2
-          arch_abi.KernelEvent.Irq
-    else ok (ctx3, regs2)
-  let (to_64, ctx5) ←
-    dispatch.toggle_mode_if_needed hardwareHardwareInst pagingEntryInst ctx4
-      regs3 wide
-  let i3 ← lift (core.convert.num.FromU64U32.from i)
-  let i4 ← lift (regs3.frame.rflags &&& i3)
-  let (ctx6, hardware_vif) ←
-    if i4 != 0#u64
-    then
-      do
-      let hardware_vif1 ← cpu.vme_enabled hardwareHardwareInst ctx5.hw
-      ok (ctx5, hardware_vif1)
-    else ok (ctx5, false)
-  let o ←
-    descriptors.guest_exit_core regs3.frame.cs regs3.frame.rflags hardware_vif
-  let i5 ←
-    match o with
-    | none => ok regs3.frame.rflags
-    | some flags => ok flags
-  let b3 ←
-    trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq «from»
-      trap.Privilege.Guest
-  if b3
-  then
-    let t ←
-      hardwareHardwareInst.time ctx6.hw
-        arch_abi.ExecutionProfileStage.Ring0ExitFrameOut
-    ok (to_64, { ctx6 with hw := t },
-      { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
-  else
-    if execute
-    then
-      let t ←
-        hardwareHardwareInst.time ctx6.hw
-          arch_abi.ExecutionProfileStage.Ring0EnterFrameOut
-      ok (to_64, { ctx6 with hw := t },
-        { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
+            let o ←
+              descriptors.guest_exit_core regs3.frame.cs regs3.frame.rflags
+                false
+            let b2 := core.option.Option.is_some o
+            massert b2
+          ok (ctx6, regs3)
+      let ctx6 ←
+        if execute
+        then
+          do
+          let t ←
+            hardwareHardwareInst.time ctx5.hw
+              arch_abi.ExecutionProfileStage.Ring0EnterDispatch
+          ok { ctx5 with hw := t }
+        else ok ctx5
+      let (b2, ctx7, regs3) ←
+        dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst ctx6
+          regs2 trap.Privilege.Kernel wide execute
+      ok (b2, ctx7, regs3, request1)
     else
-      ok (to_64, ctx6,
-        { regs3 with frame := { regs3.frame with rflags := i5 } }, back)
+      let (ctx3, regs2, request1) ←
+        dispatch.isr_handler_ring1 hardwareHardwareInst pagingEntryInst ctx2
+          regs1 request
+      let (b2, ctx4, regs3) ←
+        dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst ctx3
+          regs2 trap.Privilege.Kernel wide execute
+      ok (b2, ctx4, regs3, request1)
+  | trap.Privilege.Guest =>
+    let t ←
+      hardwareHardwareInst.time ctx2.hw
+        arch_abi.ExecutionProfileStage.Ring0ExitFrameIn
+    let (o, ctx3, regs2, request1) ←
+      dispatch.guest_trap hardwareHardwareInst pagingEntryInst
+        { ctx2 with hw := t } regs1 request
+    let (ctx4, regs3) ←
+      match o with
+      | none => ok (ctx3, regs2)
+      | some event =>
+        dispatch.return_to_kernel hardwareHardwareInst ctx3 regs2 event
+    let t1 ←
+      hardwareHardwareInst.time ctx4.hw
+        arch_abi.ExecutionProfileStage.Ring0ExitDispatch
+    let (b2, ctx5, regs4) ←
+      dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst
+        { ctx4 with hw := t1 } regs3 trap.Privilege.Guest wide execute
+    ok (b2, ctx5, regs4, request1)
 
 /-- [arch_x86_core::dispatch::handle_ring0]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 288:0-294:1
+    Source: 'arch-x86/core/src/dispatch.rs', lines 307:0-313:1
     Visibility: public -/
 def dispatch.handle_ring0
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}

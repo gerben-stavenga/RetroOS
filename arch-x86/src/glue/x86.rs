@@ -166,7 +166,6 @@ impl<T> X86 for super::Cpu<T> {
     }
     fn copy(&mut self, dst: usize, src: usize, len: usize) { unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) } }
     fn fill(&mut self, dst: usize, byte: u8, len: usize) { unsafe { core::ptr::write_bytes(dst as *mut u8, byte, len) } }
-    fn write_bytes(&mut self, dst: usize, src: &[u8]) { unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, src.len()) } }
 }
 
 #[inline(always)]

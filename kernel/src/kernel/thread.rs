@@ -296,6 +296,14 @@ pub enum Personality<A: crate::Core> {
 }
 
 impl<A: crate::Core> Personality<A> {
+    pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
+        match self {
+            Self::Dos(d) => Some(d.trap_page.regs_mut()),
+            Self::Linux(l) => l.trap_regs_mut(),
+            Self::Windows(w) => w.trap_regs_mut(),
+        }
+    }
+
     pub fn surface_buffer<'a>(
         &'a self,
         key: crate::kernel::gui::SurfaceKey,

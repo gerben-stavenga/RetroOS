@@ -136,7 +136,6 @@ noncomputable def ModelHw32.x86Inst : arch_x86_core.hardware.X86 ModelHw32 where
   swap_u64  _ _ _ := fail .panic
   copy      hw _ _ _ := ok hw
   fill      hw _ _ _ := ok hw
-  write_bytes hw _ _ := ok hw
 
 @[simp] lemma ModelHw32.load_u32 (hw : ModelHw32) (vaddr : Std.Usize) :
     ModelHw32.x86Inst.load core.marker.CopyU32 hw vaddr = hw.readU32 vaddr := by
@@ -179,7 +178,6 @@ noncomputable def ModelHw32.hardwareInst :
   queue_irq := fun hw _ => ok hw
   has_pending_irqs := fun _ => ok false
   wait_for_irq := fun hw => ok hw
-  regs_bytes := fun _ => fail Error.panic
   time := fun hw _ => ok hw
   sample_fault := fun _ => ok ()
   halt_forever := fun hw => ok hw

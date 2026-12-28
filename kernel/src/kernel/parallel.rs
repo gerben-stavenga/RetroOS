@@ -119,6 +119,7 @@ pub fn worker<A: Core>(mut machine: A, slot: &'static Slot<A>) -> ! {
         let (entry, base, limit, pages) = loan.tls;
         if entry >= 0 { machine.set_tls_entry(entry, base, limit, pages); }
         let old = machine.activate(core::mem::take(&mut loan.space));
+        loan.linux.ensure_trap_page_mapped(&mut machine);
         let old_traps = machine.swap_user_trap_config(loan.linux.trap_config());
         super::memory::ensure_ipc(&mut machine);
         let active = ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
@@ -136,7 +137,7 @@ fn run_linux<A: Core>(machine: &mut A, loan: &mut Loan<A>, slot: &Slot<A>) -> Ke
     loop {
         if slot.cancel.load(Ordering::Acquire) { return KernelEvent::Irq; }
         super::platform::refresh_kernel_mappings();
-        let (event, supply) = machine.execute(&mut loan.regs, &mut loan.fx, &arch_abi::IoPolicy::deny_all(), core::time::Duration::from_nanos(loan.deadline.saturating_sub(machine.now())));
+        let (event, supply) = machine.execute(&mut loan.regs, &mut loan.fx, loan.linux.trap_regs_mut(), &arch_abi::IoPolicy::deny_all(), core::time::Duration::from_nanos(loan.deadline.saturating_sub(machine.now())));
         super::memory::replenish(machine, supply);
         let event = KernelEvent::from_arch(event, &loan.regs);
         if matches!(event, KernelEvent::Irq) {

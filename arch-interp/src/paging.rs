@@ -540,27 +540,6 @@ pub(crate) fn copy_resolve(vaddr: u32, write: bool) -> Option<*mut u8> {
     Some(unsafe { phys::frame_ptr(u64::from(physical >> 12)).add((physical & 4095) as usize) })
 }
 
-/// Host pointer for a byte the software CPU itself writes (an interrupt
-/// gate's frame push), resolved exactly as the CPU's own `#PF` would be:
-/// demand-zero and copy-on-write consume the fault reserve. `None` is a
-/// genuine fault. Never panics on a guest-chosen address.
-pub(crate) fn cpu_write_resolve(vaddr: u32) -> Option<*mut u8> {
-    let writable = || {
-        let pd = active_pd();
-        let raw = pte_raw(pd, vaddr);
-        raw & PRESENT != 0 && raw & WRITABLE != 0 && raw & COW == 0
-            && read_entry(pd, pde_index(vaddr)) & COW == 0
-    };
-    if vaddr >= 0xC000_0000 || !phys::can_fault() { return None; }
-    if !writable() {
-        let resolved = if translate(active_pd(), vaddr).is_some() { space_cow_fault(vaddr) }
-            else { space_demand(vaddr) && (writable() || space_cow_fault(vaddr)) };
-        if !resolved || !writable() { return None; }
-    }
-    let physical = translate(active_pd(), vaddr)?;
-    Some(unsafe { phys::frame_ptr(u64::from(physical >> 12)).add((physical & 4095) as usize) })
-}
-
 /// Resolve user bytes through the active directory, consuming only donated
 /// fault pages when necessary. Callers bound transfers and replenish between them.
 pub fn space_resolve(vaddr: u32) -> *mut u8 {
@@ -777,7 +756,7 @@ mod space_ops {
         let mut finished = false;
         let mut fx = arch_abi::FxState::default();
         for _ in 0..1000 {
-            let (event, supply) = machine.execute(&mut regs, &mut fx, &arch_abi::IoPolicy::default(), std::time::Duration::from_millis(10));
+            let (event, supply) = machine.execute(&mut regs, &mut fx, None, &arch_abi::IoPolicy::default(), std::time::Duration::from_millis(10));
             assert_eq!(supply, phys::supply_status());
             match event {
                 KernelEvent::Irq => {

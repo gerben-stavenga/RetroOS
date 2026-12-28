@@ -1993,8 +1993,14 @@ fn event_loop<A: crate::Core>(
                 }
                 ctx.prepare_io(bios_workspace, &threads[ctx.tid].personality);
                 machine.execution_profile_time(arch_abi::ExecutionProfileStage::PolicyLookup);
-                let (event, supply) = machine.execute(&mut ctx.regs, &mut threads[ctx.tid].kernel.fx_state, &ctx.io_policy,
-                    core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())));
+                let thread_mut = &mut threads[ctx.tid];
+                let (event, supply) = machine.execute(
+                    &mut ctx.regs,
+                    &mut thread_mut.kernel.fx_state,
+                    thread_mut.personality.trap_regs_mut(),
+                    &ctx.io_policy,
+                    core::time::Duration::from_nanos(loan_deadline.unwrap().saturating_sub(machine.now())),
+                );
                 super::memory::replenish(machine, supply);
                 ctx.device_cycles = super::dos::planar::collect();
                 crate::KernelEvent::from_arch(event, &ctx.regs)

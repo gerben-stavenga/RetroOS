@@ -22,14 +22,14 @@ fn execute_reports_supply_without_running_and_after_retiring_pages() {
     regs.set_ip32(0x1234);
     let io = arch_abi::IoPolicy::deny_all();
     let mut fx = arch_abi::FxState::default();
-    let (_, before) = machine.execute(&mut regs, &mut fx, &io, core::time::Duration::ZERO);
+    let (_, before) = machine.execute(&mut regs, &mut fx, None, &io, core::time::Duration::ZERO);
     assert_eq!(before.needed, machine.supply_pages(PageInput::new()).0);
     assert_eq!(before.returned, 0);
     for index in 0..SUPPLY_CAPACITY * 3 {
         assert_eq!(machine.copy_to(HI as u64 + (index * 4096) as u64, &[1], test_memory::input(5)).0, Some(()));
     }
     machine.free_user_pages();
-    let (event, supply) = machine.execute(&mut regs, &mut fx, &io, core::time::Duration::ZERO);
+    let (event, supply) = machine.execute(&mut regs, &mut fx, None, &io, core::time::Duration::ZERO);
     assert!(matches!(event, KernelEvent::Irq));
     assert_eq!(regs.ip32(), 0x1234);
     assert!(supply.returned > SUPPLY_CAPACITY, "retired frames must span multiple batches");
@@ -41,7 +41,7 @@ fn execute_reports_supply_without_running_and_after_retiring_pages() {
         returned -= pages.len();
         while let Some(page) = pages.take() { test_memory::free_phys_page(arch_ring0::page_number(page)); }
     }
-    let (_, after) = machine.execute(&mut regs, &mut fx, &io, core::time::Duration::ZERO);
+    let (_, after) = machine.execute(&mut regs, &mut fx, None, &io, core::time::Duration::ZERO);
     assert_eq!(after.needed, supply.needed);
     assert_eq!(after.returned, 0);
 }

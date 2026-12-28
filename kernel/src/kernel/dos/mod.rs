@@ -289,6 +289,8 @@ pub struct DosState<A: crate::Core> {
     pub runtime: DosRuntime,
     /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
     pub low_mem: crate::kernel::platform::SharedPages,
+    /// Kernel-aliased page backing `DOS.DLL`'s `_arch_regs_page` (`trap_stack_page`).
+    pub trap_page: crate::kernel::platform::TrapRegsPage,
     /// Optional 3-page RO custom codepage font mapped at `0xFC000..0xFF000`.
     pub custom_font: Option<crate::kernel::platform::SharedPages>,
     /// Staged DOS boot image (`DOS_BOOT_IMAGE_BASE`) kept alive while mapped.
@@ -374,11 +376,12 @@ impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let runtime = DosRuntime::allocate(machine);
         DosRuntime::set_fallback_now(machine, machine.now());
-        let (low_mem, custom_font) = dos::setup_instance_mem(machine);
+        let (low_mem, custom_font, trap_page) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             runtime,
             low_mem,
+            trap_page,
             custom_font,
             boot_image: None,
             boot_meta: None,
@@ -420,6 +423,8 @@ impl<A: crate::Core> DosState<A> {
         }
         low_mem.map(machine, 0, low_pages, true);
         low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
+        let trap_page = crate::kernel::platform::TrapRegsPage::allocate();
+        trap_page.map(machine, (dos::dos_dll_header().trap_stack_page as usize) >> 12);
         let mut ldt = fresh_ldt();
         ldt.copy_from_slice(&self.ldt[..]);
         let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
@@ -438,6 +443,7 @@ impl<A: crate::Core> DosState<A> {
         let mut child = Box::init(init!(Self {
             runtime,
             low_mem,
+            trap_page,
             custom_font: self.custom_font.clone(),
             boot_image: None,
             boot_meta: None,

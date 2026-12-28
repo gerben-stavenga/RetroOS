@@ -30,7 +30,18 @@ fn kvm_available() -> bool {
 /// Run until a non-Irq event, allowing unrelated wakeups to interleave.
 fn run_to_event_fx(fx: &mut crate::machine::FxState) -> KernelEvent {
     for _ in 0..10_000 {
-        match execute(fx, core::time::Duration::from_millis(100)) {
+        match execute(fx, None, core::time::Duration::from_millis(100)) {
+            KernelEvent::Irq => continue,
+            ev => return ev,
+        }
+    }
+    panic!("guest made no progress (10k Irq slices)");
+}
+
+fn run_to_event_with_trap(mut trap_regs: Option<&mut Regs>) -> KernelEvent {
+    let mut fx = crate::machine::clean_fx_template();
+    for _ in 0..10_000 {
+        match execute(&mut fx, trap_regs.as_deref_mut(), core::time::Duration::from_millis(100)) {
             KernelEvent::Irq => continue,
             ev => return ev,
         }
@@ -40,7 +51,7 @@ fn run_to_event_fx(fx: &mut crate::machine::FxState) -> KernelEvent {
 
 fn exec(max_time: core::time::Duration) -> KernelEvent {
     let mut fx = crate::machine::clean_fx_template();
-    execute(&mut fx, max_time)
+    execute(&mut fx, None, max_time)
 }
 
 fn run_to_event() -> KernelEvent {
@@ -115,7 +126,11 @@ fn kvm_engine_proofs() {
         ..Default::default()
     });
     set_regs(r);
-    assert!(matches!(run_to_event(), KernelEvent::Exception(6)));
+    let mut budget = [const { None }; 4];
+    let stack_buf = mem.user_page_mut(UserPage::new(stack_page).unwrap(), &mut budget).unwrap();
+    let trap_off = 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
+    let trap_slot = unsafe { &mut *(stack_buf.as_mut_ptr().add(trap_off).cast::<Regs>()) };
+    assert!(matches!(run_to_event_with_trap(Some(trap_slot)), KernelEvent::Exception(6)));
     let nested = regs();
     assert_eq!(nested.frame.rip, handler);
     assert_eq!(nested.frame.rsp, stack_page + 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE);
@@ -314,11 +329,11 @@ fn kvm_engine_proofs() {
     crate::phys::refill_test_reserve();
     let io = arch_abi::IoPolicy::deny_all();
     let mut fx = arch_abi::FxState::default();
-    let (_, before) = mem.execute(&mut r, &mut fx, &io, core::time::Duration::ZERO);
+    let (_, before) = mem.execute(&mut r, &mut fx, None, &io, core::time::Duration::ZERO);
     assert_eq!(before.needed, 0);
     let mut finished = false;
     for _ in 0..1000 {
-        let (event, supply) = mem.execute(&mut r, &mut fx, &io, core::time::Duration::from_millis(100));
+        let (event, supply) = mem.execute(&mut r, &mut fx, None, &io, core::time::Duration::from_millis(100));
         assert_eq!(supply.needed, mem.supply_pages(PageInput::new()).0);
         if matches!(event, KernelEvent::Irq) { continue; }
         assert!(matches!(event, KernelEvent::Syscall), "PM int 0x80: {event:?}");

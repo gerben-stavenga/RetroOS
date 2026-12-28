@@ -15,6 +15,7 @@ static mut REGIONS: [arch_ring0::FrameRegion; 256] =
     [arch_ring0::FrameRegion { first: 0, end: 0, offset: 0 }; 256];
 // Up to 2M frame counters at four bytes each, with 512 PTEs per PAE table.
 static mut COUNTS_TABLES: [paging::RawPage; 4] = [const { paging::RawPage([0; 4096]) }; 4];
+static mut TRAP_TABLE: paging::RawPage = paging::RawPage([0; 4096]);
 static mut LDT: [u64; 8192] = [0; 8192];
 
 /// Called once by the loader's shared assembly startup, before any app runs.
@@ -78,6 +79,15 @@ fn configure_ring0(message: &mut Exchange) {
             Some(table),
         );
     }
+    let trap_table = paging::physical_page((&raw const TRAP_TABLE) as usize);
+    paging::map_supervisor(
+        arch_abi::DEVICE_WINDOW_BASE / 4096,
+        1,
+        0,
+        arch_abi::KernelMapMode::Unmap,
+        true,
+        Some(trap_table),
+    );
     // The host maps `count` zeroed counters at COUNTS_VIRTUAL for this VM's life.
     let (regions, counts) = unsafe {
         (
@@ -107,6 +117,8 @@ fn handoff() {
 
 /// Trivial Ring-1 proxy loop: `out 0xf4` (VM exit to host) → real `int 0x80` into Ring 0.
 fn ring1_loop() -> ! {
+    const TRAP_ALIAS_VA: usize = arch_abi::DEVICE_WINDOW_BASE;
+    let mut mapped_trap_pfn: u64 = u64::MAX;
     loop {
         handoff();
         let message = unsafe { &mut *exchange() };
@@ -115,7 +127,24 @@ fn ring1_loop() -> ! {
             // No physical device passthrough in this VM; all guest ports trap.
             descriptors::install_io_policy(&arch_abi::IoPolicy::deny_all());
             let mut fx = arch_x86::x86::FxState(message.fx);
-            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs, &mut fx);
+            let trap_regs = if message.args[0] != 0 {
+                let pa = message.args[0];
+                let pfn = pa / 4096;
+                let off = (pa & 4095) as usize;
+                if pfn != mapped_trap_pfn {
+                    arch_x86::calls::arch_map_kernel_physical(
+                        TRAP_ALIAS_VA / 4096,
+                        1,
+                        pfn,
+                        arch_abi::KernelMapMode::Cacheable,
+                    );
+                    mapped_trap_pfn = pfn;
+                }
+                Some(unsafe { &mut *((TRAP_ALIAS_VA + off) as *mut arch_abi::Regs) })
+            } else {
+                None
+            };
+            let (event, extra) = arch_x86::calls::do_arch_execute_raw(&mut message.regs, &mut fx, trap_regs);
             message.fx = fx.0;
             message.result = [event as u64, extra, 0];
             continue;

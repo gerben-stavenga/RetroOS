@@ -460,14 +460,14 @@ def Pair.Insts.CoreCmpPartialEqPair {U : Type _} {T : Type _} (cmpPartialEqInst
 }
 
 /-- [bytemuck::bytes_of]:
-    Source: '/tmp/tmp.SKDCde0VBx/bytemuck.rs', lines 3:0-3:35
+    Source: '/tmp/tmp.o4ZgQ9lXEb/bytemuck.rs', lines 3:0-3:35
     Name pattern: [bytemuck::bytes_of]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of"]
 axiom bytemuck.bytes_of {T : Type _} : T → Result (Slice Std.U8)
 
 /-- [bytemuck::bytes_of_mut]:
-    Source: '/tmp/tmp.SKDCde0VBx/bytemuck.rs', lines 4:0-4:47
+    Source: '/tmp/tmp.o4ZgQ9lXEb/bytemuck.rs', lines 4:0-4:47
     Name pattern: [bytemuck::bytes_of_mut]
     Visibility: public -/
 @[rust_fun "bytemuck::bytes_of_mut"]
@@ -1448,7 +1448,7 @@ structure page_supply.SupplyStatus where
   returned : Std.Usize
 
 /-- [arch_abi::ExecutionProfileStage]
-    Source: 'arch-abi/src/lib.rs', lines 688:0-702:1
+    Source: 'arch-abi/src/lib.rs', lines 694:0-708:1
     Visibility: public -/
 @[discriminant isize]
 inductive ExecutionProfileStage where
@@ -1467,7 +1467,7 @@ inductive ExecutionProfileStage where
 | Decode : ExecutionProfileStage
 
 /-- [arch_abi::ExecutionProfile]
-    Source: 'arch-abi/src/lib.rs', lines 648:0-667:1
+    Source: 'arch-abi/src/lib.rs', lines 654:0-673:1
     Visibility: public -/
 structure ExecutionProfile where
   calls : Std.U64
@@ -1490,7 +1490,7 @@ structure ExecutionProfile where
   kernel_fault_cycles : Std.U64
 
 /-- Trait declaration: [arch_abi::Diagnostics]
-    Source: 'arch-abi/src/lib.rs', lines 704:0-710:1
+    Source: 'arch-abi/src/lib.rs', lines 710:0-716:1
     Visibility: public -/
 structure Diagnostics (Self : Type _) where
   execution_profile_set : Self → Bool → Result Self
@@ -1500,7 +1500,7 @@ structure Diagnostics (Self : Type _) where
   execution_profile : Self → Result ExecutionProfile
 
 /-- [arch_abi::KernelEvent]
-    Source: 'arch-abi/src/lib.rs', lines 573:0-577:1
+    Source: 'arch-abi/src/lib.rs', lines 579:0-583:1
     Visibility: public -/
 @[discriminant isize]
 inductive KernelEvent where
@@ -1608,7 +1608,7 @@ inductive mapping.MappingError where
 def mapping.UserPage := Std.U64
 
 /-- Trait declaration: [arch_abi::Memory]
-    Source: 'arch-abi/src/lib.rs', lines 506:0-546:1
+    Source: 'arch-abi/src/lib.rs', lines 512:0-552:1
     Visibility: public -/
 structure Memory (Self : Type _) (Self_AddressSpace : Type _) where
   coredefaultDefaultInst : core.default.Default Self_AddressSpace
@@ -1638,14 +1638,14 @@ structure Memory (Self : Type _) (Self_AddressSpace : Type _) where
     page_supply.OwnedPage) 4#usize))
 
 /-- [arch_abi::trap_config::UserTrapConfig]
-    Source: 'arch-abi/src/lib.rs', lines 616:4-619:5
+    Source: 'arch-abi/src/lib.rs', lines 622:4-625:5
     Visibility: public -/
 structure trap_config.UserTrapConfig where
   handler32 : Option (Std.U32 × Std.U32)
   handler64 : Option (Std.U64 × Std.U64)
 
 /-- Trait declaration: [arch_abi::X86]
-    Source: 'arch-abi/src/lib.rs', lines 483:0-503:1
+    Source: 'arch-abi/src/lib.rs', lines 489:0-509:1
     Visibility: public -/
 structure X86 (Self : Type _) where
   inb : Self → Std.U16 → Result (Std.U8 × Self)
@@ -1662,15 +1662,15 @@ structure X86 (Self : Type _) where
     (trap_config.UserTrapConfig × Self)
 
 /-- Trait declaration: [arch_abi::Core]
-    Source: 'arch-abi/src/lib.rs', lines 451:0-480:1
+    Source: 'arch-abi/src/lib.rs', lines 451:0-486:1
     Visibility: public -/
 structure Core (Self : Type _) (Self_Clause1_AddressSpace : Type _) where
   X86Inst : X86 Self
   MemoryInst : Memory Self Self_Clause1_AddressSpace
   DiagnosticsInst : Diagnostics Self
-  execute : Self → Regs → FxState → IoPolicy → core.time.Duration →
-    Result ((KernelEvent × page_supply.SupplyStatus) × Self × Regs ×
-    FxState)
+  execute : Self → Regs → FxState → Option Regs → IoPolicy →
+    core.time.Duration → Result ((KernelEvent × page_supply.SupplyStatus) ×
+    Self × Regs × FxState × (Option Regs))
   idle : Self → core.time.Duration → Result (KernelEvent × Self)
   interrupt_processor : Self → Std.U32 → Result Self
   now : Self → Result Std.U64
@@ -1679,7 +1679,7 @@ structure Core (Self : Type _) (Self_Clause1_AddressSpace : Type _) where
   halt_forever : Self → Result (Never × Self)
 
 /-- [arch_abi::Core::interrupt_processor]:
-    Source: 'arch-abi/src/lib.rs', lines 467:4-467:57
+    Source: 'arch-abi/src/lib.rs', lines 473:4-473:57
     Visibility: public -/
 @[trait_default]
 def Core.interrupt_processor.default
@@ -1690,7 +1690,7 @@ def Core.interrupt_processor.default
   ok self
 
 /-- [arch_abi::Core::tsc_clock]:
-    Source: 'arch-abi/src/lib.rs', lines 473:4-473:54
+    Source: 'arch-abi/src/lib.rs', lines 479:4-479:54
     Visibility: public -/
 @[trait_default]
 def Core.tsc_clock.default
@@ -1700,14 +1700,14 @@ def Core.tsc_clock.default
   ok none
 
 /-- [arch_abi::Vcpu]
-    Source: 'arch-abi/src/lib.rs', lines 549:0-552:1
+    Source: 'arch-abi/src/lib.rs', lines 555:0-558:1
     Visibility: public -/
 structure Vcpu (A : Type _) (Clause0_Clause1_AddressSpace : Type _) where
   regs : Regs
   space : Clause0_Clause1_AddressSpace
 
 /-- [arch_abi::{impl core::ops::deref::Deref<arch_abi::Regs> for arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}::deref]:
-    Source: 'arch-abi/src/lib.rs', lines 556:4-556:43
+    Source: 'arch-abi/src/lib.rs', lines 562:4-562:43
     Visibility: public -/
 def Vcpu.Insts.CoreOpsDerefDerefRegs.deref
   {A : Type _} {Clause0_Clause1_AddressSpace : Type _} (CoreInst : Core A
@@ -1717,7 +1717,7 @@ def Vcpu.Insts.CoreOpsDerefDerefRegs.deref
   ok self.regs
 
 /-- Trait implementation: [arch_abi::{impl core::ops::deref::Deref<arch_abi::Regs> for arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}]
-    Source: 'arch-abi/src/lib.rs', lines 554:0-557:1 -/
+    Source: 'arch-abi/src/lib.rs', lines 560:0-563:1 -/
 @[reducible]
 def Vcpu.Insts.CoreOpsDerefDerefRegs {A : Type _} {Clause0_Clause1_AddressSpace
   : Type _} (CoreInst : Core A Clause0_Clause1_AddressSpace) :
@@ -1726,7 +1726,7 @@ def Vcpu.Insts.CoreOpsDerefDerefRegs {A : Type _} {Clause0_Clause1_AddressSpace
 }
 
 /-- [arch_abi::{impl core::ops::deref::DerefMut<arch_abi::Regs> for arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}::deref_mut]:
-    Source: 'arch-abi/src/lib.rs', lines 559:4-559:59
+    Source: 'arch-abi/src/lib.rs', lines 565:4-565:59
     Visibility: public -/
 def Vcpu.Insts.CoreOpsDerefDerefMutRegs.deref_mut
   {A : Type _} {Clause0_Clause1_AddressSpace : Type _} (CoreInst : Core A
@@ -1737,7 +1737,7 @@ def Vcpu.Insts.CoreOpsDerefDerefMutRegs.deref_mut
   ok (self.regs, back)
 
 /-- Trait implementation: [arch_abi::{impl core::ops::deref::DerefMut<arch_abi::Regs> for arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}]
-    Source: 'arch-abi/src/lib.rs', lines 558:0-560:1 -/
+    Source: 'arch-abi/src/lib.rs', lines 564:0-566:1 -/
 @[reducible]
 def Vcpu.Insts.CoreOpsDerefDerefMutRegs {A : Type _}
   {Clause0_Clause1_AddressSpace : Type _} (CoreInst : Core A
@@ -1748,7 +1748,7 @@ def Vcpu.Insts.CoreOpsDerefDerefMutRegs {A : Type _}
 }
 
 /-- [arch_abi::{arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}::new]:
-    Source: 'arch-abi/src/lib.rs', lines 563:4-563:89
+    Source: 'arch-abi/src/lib.rs', lines 569:4-569:89
     Visibility: public -/
 def Vcpu.new
   {A : Type _} {Clause0_Clause1_AddressSpace : Type _} (CoreInst : Core A
@@ -1759,7 +1759,7 @@ def Vcpu.new
   ok { regs, space }
 
 /-- [arch_abi::{arch_abi::Vcpu<A, Clause0_Clause1_AddressSpace>}::empty]:
-    Source: 'arch-abi/src/lib.rs', lines 564:4-564:94
+    Source: 'arch-abi/src/lib.rs', lines 570:4-570:94
     Visibility: public -/
 def Vcpu.empty
   {A : Type _} {Clause0_Clause1_AddressSpace : Type _} (CoreInst : Core A
@@ -1771,28 +1771,28 @@ def Vcpu.empty
   ok { regs := r, space := t }
 
 /-- [arch_abi::{impl core::clone::Clone for arch_abi::KernelEvent}::clone]:
-    Source: 'arch-abi/src/lib.rs', lines 572:15-572:20
+    Source: 'arch-abi/src/lib.rs', lines 578:15-578:20
     Visibility: public -/
 def KernelEvent.Insts.CoreCloneClone.clone
   (self : KernelEvent) : Result KernelEvent := do
   ok self
 
 /-- Trait implementation: [arch_abi::{impl core::clone::Clone for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:15-572:20 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:15-578:20 -/
 @[reducible]
 def KernelEvent.Insts.CoreCloneClone : core.clone.Clone KernelEvent := {
   clone := KernelEvent.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [arch_abi::{impl core::marker::Copy for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:9-572:13 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:9-578:13 -/
 @[reducible]
 def KernelEvent.Insts.CoreMarkerCopy : core.marker.Copy KernelEvent := {
   cloneInst := KernelEvent.Insts.CoreCloneClone
 }
 
 /-- [arch_abi::{impl core::fmt::Debug for arch_abi::KernelEvent}::fmt]:
-    Source: 'arch-abi/src/lib.rs', lines 572:22-572:27
+    Source: 'arch-abi/src/lib.rs', lines 578:22-578:27
     Visibility: public -/
 axiom KernelEvent.Insts.CoreFmtDebug.fmt
   :
@@ -1800,14 +1800,14 @@ axiom KernelEvent.Insts.CoreFmtDebug.fmt
     core.fmt.Error) × core.fmt.Formatter)
 
 /-- Trait implementation: [arch_abi::{impl core::fmt::Debug for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:22-572:27 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:22-578:27 -/
 @[reducible]
 def KernelEvent.Insts.CoreFmtDebug : core.fmt.Debug KernelEvent := {
   fmt := KernelEvent.Insts.CoreFmtDebug.fmt
 }
 
 /-- [arch_abi::{impl core::cmp::PartialEq<arch_abi::KernelEvent> for arch_abi::KernelEvent}::eq]:
-    Source: 'arch-abi/src/lib.rs', lines 572:29-572:38
+    Source: 'arch-abi/src/lib.rs', lines 578:29-578:38
     Visibility: public -/
 def KernelEvent.Insts.CoreCmpPartialEqKernelEvent.eq
   (self : KernelEvent) (other : KernelEvent) : Result Bool := do
@@ -1827,7 +1827,7 @@ def KernelEvent.Insts.CoreCmpPartialEqKernelEvent.eq
   else ok false
 
 /-- Trait implementation: [arch_abi::{impl core::cmp::PartialEq<arch_abi::KernelEvent> for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:29-572:38 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:29-578:38 -/
 @[reducible]
 def KernelEvent.Insts.CoreCmpPartialEqKernelEvent : core.cmp.PartialEq
   KernelEvent KernelEvent := {
@@ -1835,21 +1835,21 @@ def KernelEvent.Insts.CoreCmpPartialEqKernelEvent : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [arch_abi::{impl core::marker::StructuralPartialEq for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:29-572:38 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:29-578:38 -/
 @[reducible]
 def KernelEvent.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq KernelEvent := {
 }
 
 /-- [arch_abi::{impl core::cmp::Eq for arch_abi::KernelEvent}::assert_fields_are_eq]:
-    Source: 'arch-abi/src/lib.rs', lines 572:40-572:42
+    Source: 'arch-abi/src/lib.rs', lines 578:40-578:42
     Visibility: public -/
 def KernelEvent.Insts.CoreCmpEq.assert_fields_are_eq
   (self : KernelEvent) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [arch_abi::{impl core::cmp::Eq for arch_abi::KernelEvent}]
-    Source: 'arch-abi/src/lib.rs', lines 572:40-572:42 -/
+    Source: 'arch-abi/src/lib.rs', lines 578:40-578:42 -/
 @[reducible]
 def KernelEvent.Insts.CoreCmpEq : core.cmp.Eq KernelEvent := {
   partialEqInst := KernelEvent.Insts.CoreCmpPartialEqKernelEvent
@@ -1857,19 +1857,19 @@ def KernelEvent.Insts.CoreCmpEq : core.cmp.Eq KernelEvent := {
 }
 
 /-- [arch_abi::{arch_abi::KernelEvent}::IRQ]
-    Source: 'arch-abi/src/lib.rs', lines 580:4-580:29 -/
+    Source: 'arch-abi/src/lib.rs', lines 586:4-586:29 -/
 @[global_simps, irreducible] def KernelEvent.IRQ : Std.U32 := 1#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::SYSCALL]
-    Source: 'arch-abi/src/lib.rs', lines 581:4-581:29 -/
+    Source: 'arch-abi/src/lib.rs', lines 587:4-587:29 -/
 @[global_simps, irreducible] def KernelEvent.SYSCALL : Std.U32 := 2#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::EXCEPTION]
-    Source: 'arch-abi/src/lib.rs', lines 582:4-582:29 -/
+    Source: 'arch-abi/src/lib.rs', lines 588:4-588:29 -/
 @[global_simps, irreducible] def KernelEvent.EXCEPTION : Std.U32 := 3#u32
 
 /-- [arch_abi::{arch_abi::KernelEvent}::encode]:
-    Source: 'arch-abi/src/lib.rs', lines 585:4-591:5
+    Source: 'arch-abi/src/lib.rs', lines 591:4-597:5
     Visibility: public -/
 def KernelEvent.encode (self : KernelEvent) : Result (Std.U32 × Std.U64) := do
   match self with
@@ -1882,7 +1882,7 @@ def KernelEvent.encode (self : KernelEvent) : Result (Std.U32 × Std.U64) := do
     ok (i2, 0#u64)
 
 /-- [arch_abi::{arch_abi::KernelEvent}::try_decode]:
-    Source: 'arch-abi/src/lib.rs', lines 593:4-600:5 -/
+    Source: 'arch-abi/src/lib.rs', lines 599:4-606:5 -/
 def KernelEvent.try_decode
   (event : Std.U32) (_extra : Std.U64) : Result (Option KernelEvent) := do
   let i ← lift (event &&& 255#u32)
@@ -1897,7 +1897,7 @@ def KernelEvent.try_decode
   | _ => ok none
 
 /-- [arch_abi::{arch_abi::KernelEvent}::decode]:
-    Source: 'arch-abi/src/lib.rs', lines 602:4-604:5
+    Source: 'arch-abi/src/lib.rs', lines 608:4-610:5
     Visibility: public -/
 def KernelEvent.decode
   (event : Std.U32) (extra : Std.U64) : Result KernelEvent := do
@@ -1905,14 +1905,14 @@ def KernelEvent.decode
   core.option.Option.expect o (toStr "KernelEvent::decode: unknown tag")
 
 /-- [arch_abi::trap_config::{impl core::clone::Clone for arch_abi::trap_config::UserTrapConfig}::clone]:
-    Source: 'arch-abi/src/lib.rs', lines 615:19-615:24
+    Source: 'arch-abi/src/lib.rs', lines 621:19-621:24
     Visibility: public -/
 def trap_config.UserTrapConfig.Insts.CoreCloneClone.clone
   (self : trap_config.UserTrapConfig) : Result trap_config.UserTrapConfig := do
   ok self
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::clone::Clone for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:19-615:24 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:19-621:24 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreCloneClone : core.clone.Clone
   trap_config.UserTrapConfig := {
@@ -1920,7 +1920,7 @@ def trap_config.UserTrapConfig.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::marker::Copy for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:13-615:17 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:13-621:17 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreMarkerCopy : core.marker.Copy
   trap_config.UserTrapConfig := {
@@ -1928,7 +1928,7 @@ def trap_config.UserTrapConfig.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [arch_abi::trap_config::{impl core::fmt::Debug for arch_abi::trap_config::UserTrapConfig}::fmt]:
-    Source: 'arch-abi/src/lib.rs', lines 615:26-615:31
+    Source: 'arch-abi/src/lib.rs', lines 621:26-621:31
     Visibility: public -/
 def trap_config.UserTrapConfig.Insts.CoreFmtDebug.fmt
   (self : trap_config.UserTrapConfig) (f : core.fmt.Formatter) :
@@ -1945,7 +1945,7 @@ def trap_config.UserTrapConfig.Insts.CoreFmtDebug.fmt
     "UserTrapConfig handler32 handler64") dyn dyn1
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::fmt::Debug for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:26-615:31 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:26-621:31 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreFmtDebug : core.fmt.Debug
   trap_config.UserTrapConfig := {
@@ -1953,7 +1953,7 @@ def trap_config.UserTrapConfig.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- [arch_abi::trap_config::{impl core::default::Default for arch_abi::trap_config::UserTrapConfig}::default]:
-    Source: 'arch-abi/src/lib.rs', lines 615:33-615:40
+    Source: 'arch-abi/src/lib.rs', lines 621:33-621:40
     Visibility: public -/
 def trap_config.UserTrapConfig.Insts.CoreDefaultDefault.default
   : Result trap_config.UserTrapConfig := do
@@ -1964,7 +1964,7 @@ def trap_config.UserTrapConfig.Insts.CoreDefaultDefault.default
   ok { handler32 := o, handler64 := o1 }
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::default::Default for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:33-615:40 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:33-621:40 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreDefaultDefault : core.default.Default
   trap_config.UserTrapConfig := {
@@ -1972,7 +1972,7 @@ def trap_config.UserTrapConfig.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [arch_abi::trap_config::{impl core::cmp::PartialEq<arch_abi::trap_config::UserTrapConfig> for arch_abi::trap_config::UserTrapConfig}::eq]:
-    Source: 'arch-abi/src/lib.rs', lines 615:42-615:51
+    Source: 'arch-abi/src/lib.rs', lines 621:42-621:51
     Visibility: public -/
 def trap_config.UserTrapConfig.Insts.CoreCmpPartialEqUserTrapConfig.eq
   (self : trap_config.UserTrapConfig) (other : trap_config.UserTrapConfig) :
@@ -1990,7 +1990,7 @@ def trap_config.UserTrapConfig.Insts.CoreCmpPartialEqUserTrapConfig.eq
   else ok false
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::cmp::PartialEq<arch_abi::trap_config::UserTrapConfig> for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:42-615:51 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:42-621:51 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreCmpPartialEqUserTrapConfig :
   core.cmp.PartialEq trap_config.UserTrapConfig trap_config.UserTrapConfig := {
@@ -1998,21 +1998,21 @@ def trap_config.UserTrapConfig.Insts.CoreCmpPartialEqUserTrapConfig :
 }
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::marker::StructuralPartialEq for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:42-615:51 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:42-621:51 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq trap_config.UserTrapConfig := {
 }
 
 /-- [arch_abi::trap_config::{impl core::cmp::Eq for arch_abi::trap_config::UserTrapConfig}::assert_fields_are_eq]:
-    Source: 'arch-abi/src/lib.rs', lines 615:53-615:55
+    Source: 'arch-abi/src/lib.rs', lines 621:53-621:55
     Visibility: public -/
 def trap_config.UserTrapConfig.Insts.CoreCmpEq.assert_fields_are_eq
   (self : trap_config.UserTrapConfig) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [arch_abi::trap_config::{impl core::cmp::Eq for arch_abi::trap_config::UserTrapConfig}]
-    Source: 'arch-abi/src/lib.rs', lines 615:53-615:55 -/
+    Source: 'arch-abi/src/lib.rs', lines 621:53-621:55 -/
 @[reducible]
 def trap_config.UserTrapConfig.Insts.CoreCmpEq : core.cmp.Eq
   trap_config.UserTrapConfig := {
@@ -2023,7 +2023,7 @@ def trap_config.UserTrapConfig.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [arch_abi::trap_config::{arch_abi::trap_config::UserTrapConfig}::assert_well_formed]:
-    Source: 'arch-abi/src/lib.rs', lines 622:8-629:9
+    Source: 'arch-abi/src/lib.rs', lines 628:8-635:9
     Visibility: public -/
 def trap_config.UserTrapConfig.assert_well_formed
   (self : trap_config.UserTrapConfig) : Result Unit := do
@@ -2076,7 +2076,7 @@ def trap_config.UserTrapConfig.assert_well_formed
       fail panic
 
 /-- [arch_abi::trap_config::REGS_FRAME_STACK_SIZE]
-    Source: 'arch-abi/src/lib.rs', lines 633:4-633:60
+    Source: 'arch-abi/src/lib.rs', lines 639:4-639:60
     Visibility: public -/
 @[global_simps, irreducible]
 def trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64 := do
@@ -2085,14 +2085,14 @@ def trap_config.REGS_FRAME_STACK_SIZE : Result Std.U64 := do
   ok (i &&& i1)
 
 /-- [arch_abi::trap_config::_]
-    Source: 'arch-abi/src/lib.rs', lines 635:4-635:63 -/
+    Source: 'arch-abi/src/lib.rs', lines 641:4-641:63 -/
 @[global_simps, irreducible]
 def trap_config._ : Result Unit := do
   let i ← core.mem.size_of Regs
   massert (i = 216#usize)
 
 /-- [arch_abi::trap_config::in_stack_page]:
-    Source: 'arch-abi/src/lib.rs', lines 638:4-640:5
+    Source: 'arch-abi/src/lib.rs', lines 644:4-646:5
     Visibility: public -/
 def trap_config.in_stack_page
   (rsp : Std.U64) (stack_page : Std.U64) : Result Bool := do
@@ -2104,14 +2104,14 @@ def trap_config.in_stack_page
   else ok false
 
 /-- [arch_abi::{impl core::clone::Clone for arch_abi::ExecutionProfile}::clone]:
-    Source: 'arch-abi/src/lib.rs', lines 647:9-647:14
+    Source: 'arch-abi/src/lib.rs', lines 653:9-653:14
     Visibility: public -/
 def ExecutionProfile.Insts.CoreCloneClone.clone
   (self : ExecutionProfile) : Result ExecutionProfile := do
   ok self
 
 /-- Trait implementation: [arch_abi::{impl core::clone::Clone for arch_abi::ExecutionProfile}]
-    Source: 'arch-abi/src/lib.rs', lines 647:9-647:14 -/
+    Source: 'arch-abi/src/lib.rs', lines 653:9-653:14 -/
 @[reducible]
 def ExecutionProfile.Insts.CoreCloneClone : core.clone.Clone ExecutionProfile
   := {
@@ -2119,7 +2119,7 @@ def ExecutionProfile.Insts.CoreCloneClone : core.clone.Clone ExecutionProfile
 }
 
 /-- Trait implementation: [arch_abi::{impl core::marker::Copy for arch_abi::ExecutionProfile}]
-    Source: 'arch-abi/src/lib.rs', lines 647:16-647:20 -/
+    Source: 'arch-abi/src/lib.rs', lines 653:16-653:20 -/
 @[reducible]
 def ExecutionProfile.Insts.CoreMarkerCopy : core.marker.Copy ExecutionProfile
   := {
@@ -2127,7 +2127,7 @@ def ExecutionProfile.Insts.CoreMarkerCopy : core.marker.Copy ExecutionProfile
 }
 
 /-- [arch_abi::{impl core::default::Default for arch_abi::ExecutionProfile}::default]:
-    Source: 'arch-abi/src/lib.rs', lines 647:22-647:29
+    Source: 'arch-abi/src/lib.rs', lines 653:22-653:29
     Visibility: public -/
 def ExecutionProfile.Insts.CoreDefaultDefault.default
   : Result ExecutionProfile := do
@@ -2154,7 +2154,7 @@ def ExecutionProfile.Insts.CoreDefaultDefault.default
     }
 
 /-- Trait implementation: [arch_abi::{impl core::default::Default for arch_abi::ExecutionProfile}]
-    Source: 'arch-abi/src/lib.rs', lines 647:22-647:29 -/
+    Source: 'arch-abi/src/lib.rs', lines 653:22-653:29 -/
 @[reducible]
 def ExecutionProfile.Insts.CoreDefaultDefault : core.default.Default
   ExecutionProfile := {
@@ -2162,7 +2162,7 @@ def ExecutionProfile.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [arch_abi::{arch_abi::ExecutionProfile}::total_cycles]:
-    Source: 'arch-abi/src/lib.rs', lines 670:4-684:5
+    Source: 'arch-abi/src/lib.rs', lines 676:4-690:5
     Visibility: public -/
 def ExecutionProfile.total_cycles
   (self : ExecutionProfile) : Result Std.U64 := do
@@ -2180,14 +2180,14 @@ def ExecutionProfile.total_cycles
   ok (core.num.U64.wrapping_add i10 self.decode)
 
 /-- [arch_abi::{impl core::clone::Clone for arch_abi::ExecutionProfileStage}::clone]:
-    Source: 'arch-abi/src/lib.rs', lines 687:9-687:14
+    Source: 'arch-abi/src/lib.rs', lines 693:9-693:14
     Visibility: public -/
 def ExecutionProfileStage.Insts.CoreCloneClone.clone
   (self : ExecutionProfileStage) : Result ExecutionProfileStage := do
   ok self
 
 /-- Trait implementation: [arch_abi::{impl core::clone::Clone for arch_abi::ExecutionProfileStage}]
-    Source: 'arch-abi/src/lib.rs', lines 687:9-687:14 -/
+    Source: 'arch-abi/src/lib.rs', lines 693:9-693:14 -/
 @[reducible]
 def ExecutionProfileStage.Insts.CoreCloneClone : core.clone.Clone
   ExecutionProfileStage := {
@@ -2195,7 +2195,7 @@ def ExecutionProfileStage.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [arch_abi::{impl core::marker::Copy for arch_abi::ExecutionProfileStage}]
-    Source: 'arch-abi/src/lib.rs', lines 687:16-687:20 -/
+    Source: 'arch-abi/src/lib.rs', lines 693:16-693:20 -/
 @[reducible]
 def ExecutionProfileStage.Insts.CoreMarkerCopy : core.marker.Copy
   ExecutionProfileStage := {
@@ -2203,7 +2203,7 @@ def ExecutionProfileStage.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [arch_abi::Diagnostics::execution_profile_set]:
-    Source: 'arch-abi/src/lib.rs', lines 705:4-705:58
+    Source: 'arch-abi/src/lib.rs', lines 711:4-711:58
     Visibility: public -/
 @[trait_default]
 def Diagnostics.execution_profile_set.default
@@ -2211,7 +2211,7 @@ def Diagnostics.execution_profile_set.default
   ok self
 
 /-- [arch_abi::Diagnostics::execution_profile_reset]:
-    Source: 'arch-abi/src/lib.rs', lines 706:4-706:44
+    Source: 'arch-abi/src/lib.rs', lines 712:4-712:44
     Visibility: public -/
 @[trait_default]
 def Diagnostics.execution_profile_reset.default
@@ -2219,7 +2219,7 @@ def Diagnostics.execution_profile_reset.default
   ok self
 
 /-- [arch_abi::Diagnostics::execution_profile_begin]:
-    Source: 'arch-abi/src/lib.rs', lines 707:4-707:44
+    Source: 'arch-abi/src/lib.rs', lines 713:4-713:44
     Visibility: public -/
 @[trait_default]
 def Diagnostics.execution_profile_begin.default
@@ -2227,7 +2227,7 @@ def Diagnostics.execution_profile_begin.default
   ok self
 
 /-- [arch_abi::Diagnostics::execution_profile_time]:
-    Source: 'arch-abi/src/lib.rs', lines 708:4-708:74
+    Source: 'arch-abi/src/lib.rs', lines 714:4-714:74
     Visibility: public -/
 @[trait_default]
 def Diagnostics.execution_profile_time.default
@@ -2237,7 +2237,7 @@ def Diagnostics.execution_profile_time.default
   ok self
 
 /-- [arch_abi::Diagnostics::execution_profile]:
-    Source: 'arch-abi/src/lib.rs', lines 709:4-709:83
+    Source: 'arch-abi/src/lib.rs', lines 715:4-715:83
     Visibility: public -/
 @[trait_default]
 def Diagnostics.execution_profile.default
@@ -2245,13 +2245,13 @@ def Diagnostics.execution_profile.default
   ExecutionProfile.Insts.CoreDefaultDefault.default
 
 /-- [arch_abi::raw::IO_POLICY_BYTES]
-    Source: 'arch-abi/src/lib.rs', lines 717:4-717:68
+    Source: 'arch-abi/src/lib.rs', lines 723:4-723:68
     Visibility: public -/
 @[global_simps, irreducible]
 def raw.IO_POLICY_BYTES : Result Std.Usize := IO_POLICY_BYTES_INNER
 
 /-- [arch_abi::raw::io_policy_bitmap]:
-    Source: 'arch-abi/src/lib.rs', lines 719:4-721:5
+    Source: 'arch-abi/src/lib.rs', lines 725:4-727:5
     Visibility: public -/
 def raw.io_policy_bitmap
   (policy : IoPolicy) : Result (Array Std.U8 124#usize) := do
@@ -2262,7 +2262,7 @@ def raw.io_policy_bitmap
 axiom page_supply.OwnedPage.new : Std.U64 → Result page_supply.OwnedPage
 
 /-- [arch_abi::raw::owned_page]:
-    Source: 'arch-abi/src/lib.rs', lines 722:4-722:74
+    Source: 'arch-abi/src/lib.rs', lines 728:4-728:74
     Visibility: public -/
 def raw.owned_page (number : Std.U64) : Result page_supply.OwnedPage := do
   page_supply.OwnedPage.new number
@@ -2272,7 +2272,7 @@ def raw.owned_page (number : Std.U64) : Result page_supply.OwnedPage := do
 axiom page_supply.OwnedPage.number : page_supply.OwnedPage → Result Std.U64
 
 /-- [arch_abi::raw::owned_frame]:
-    Source: 'arch-abi/src/lib.rs', lines 723:4-723:65
+    Source: 'arch-abi/src/lib.rs', lines 729:4-729:65
     Visibility: public -/
 def raw.owned_frame (page : page_supply.OwnedPage) : Result Std.U64 := do
   page_supply.OwnedPage.number page
@@ -2284,7 +2284,7 @@ def page_supply.OwnedPage.into_number
   page_supply.OwnedPage.number self
 
 /-- [arch_abi::raw::page_number]:
-    Source: 'arch-abi/src/lib.rs', lines 724:4-724:69
+    Source: 'arch-abi/src/lib.rs', lines 730:4-730:69
     Visibility: public -/
 def raw.page_number (page : page_supply.OwnedPage) : Result Std.U64 := do
   page_supply.OwnedPage.into_number page
@@ -2298,7 +2298,7 @@ def page_supply.PageInput.numbers
     { «end» := self.count }
 
 /-- [arch_abi::raw::page_numbers]:
-    Source: 'arch-abi/src/lib.rs', lines 725:4-725:72
+    Source: 'arch-abi/src/lib.rs', lines 731:4-731:72
     Visibility: public -/
 def raw.page_numbers
   (pages : page_supply.PageInput) : Result (Slice Std.U64) := do
@@ -2320,7 +2320,7 @@ def page_supply.PageInput.from_raw_parts
   ok { pages, count }
 
 /-- [arch_abi::raw::page_input]:
-    Source: 'arch-abi/src/lib.rs', lines 726:4-728:5
+    Source: 'arch-abi/src/lib.rs', lines 732:4-734:5
     Visibility: public -/
 def raw.page_input
   (pages : Array Std.U64 64#usize) (count : Std.Usize) :
@@ -2329,13 +2329,13 @@ def raw.page_input
   page_supply.PageInput.from_raw_parts pages count
 
 /-- [arch_abi::raw::fx_bytes]:
-    Source: 'arch-abi/src/lib.rs', lines 729:4-729:68
+    Source: 'arch-abi/src/lib.rs', lines 735:4-735:68
     Visibility: public -/
 def raw.fx_bytes (fx : FxState) : Result (Array Std.U8 512#usize) := do
   ok fx.bytes
 
 /-- [arch_abi::raw::fx_bytes_mut]:
-    Source: 'arch-abi/src/lib.rs', lines 730:4-730:84
+    Source: 'arch-abi/src/lib.rs', lines 736:4-736:84
     Visibility: public -/
 def raw.fx_bytes_mut
   (fx : FxState) :
@@ -2345,13 +2345,13 @@ def raw.fx_bytes_mut
   ok (fx.bytes, back)
 
 /-- [arch_abi::raw::fx_is_initialized]:
-    Source: 'arch-abi/src/lib.rs', lines 731:4-731:76
+    Source: 'arch-abi/src/lib.rs', lines 737:4-737:76
     Visibility: public -/
 def raw.fx_is_initialized (fx : FxState) : Result Bool := do
   ok fx.initialized
 
 /-- [arch_abi::raw::fx_set_initialized]:
-    Source: 'arch-abi/src/lib.rs', lines 732:4-732:81
+    Source: 'arch-abi/src/lib.rs', lines 738:4-738:81
     Visibility: public -/
 def raw.fx_set_initialized (fx : FxState) : Result FxState := do
   ok { fx with initialized := true }

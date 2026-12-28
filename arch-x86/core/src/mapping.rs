@@ -228,31 +228,6 @@ fn direct_page<E: Entry>(hw: &impl Hardware<Slot = E>, page: UserPage, write: bo
     }
 }
 
-pub(crate) fn write_user_bytes<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>, mut va: u64, mut bytes: &[u8]) -> bool {
-    if bytes.is_empty() { return true; }
-    let Ok(first) = UserPage::new(va & !4095) else { return false; };
-    if bytes.len() <= 4096 - (va as usize & 4095) && direct_page(&ctx.hw, first, true) {
-        ctx.hw.write_bytes(va as usize, bytes);
-        return true;
-    }
-    let _guard = ctx.hw.lock();
-    if !ctx.state.supply.core.can_fault() { return false; }
-    ctx.state.supply.core.fault_enter();
-    let mut ok = true;
-    while !bytes.is_empty() {
-        let Ok(page) = UserPage::new(va & !4095) else { ok = false; break; };
-        let Ok(base) = resolve_user_page_in(ctx, page, true) else { ok = false; break; };
-        let offset = va as usize & 4095;
-        let count = (4096 - offset).min(bytes.len());
-        ctx.hw.write_bytes(base + offset, &bytes[..count]);
-        if va >= crate::high_paging::START { paging::clear_high_user_alias_in(&mut ctx.hw); }
-        bytes = &bytes[count..];
-        va += count as u64;
-    }
-    ctx.state.supply.core.fault_exit();
-    ok
-}
-
 pub(crate) fn resolve_user_page_in<H: Hardware<Slot = E>, E: Entry>(
     ctx: &mut Core<H>,
     page: UserPage,

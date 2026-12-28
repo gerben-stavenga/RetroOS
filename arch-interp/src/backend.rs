@@ -162,7 +162,7 @@ impl Memory for Interp {
 
 impl Core for Interp {
     #[allow(clippy::deref_addrof)]
-    fn execute(&mut self, regs: &mut Regs, fx: &mut arch_abi::FxState, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
+    fn execute(&mut self, regs: &mut Regs, fx: &mut arch_abi::FxState, trap_regs: Option<&mut Regs>, _io: &arch_abi::IoPolicy, max_time: core::time::Duration) -> (KernelEvent, arch_abi::page_supply::SupplyStatus) {
         crate::suite_control::gate();
         let mut guest_fx = if arch_ring0::fx_is_initialized(fx) {
             crate::machine::FxState(*arch_ring0::fx_bytes(fx))
@@ -171,7 +171,7 @@ impl Core for Interp {
         };
         let live = unsafe { &mut *(&raw mut vcpu::REGS) };
         core::mem::swap(&mut live.regs, regs);
-        let ev = crate::engine::execute(&mut guest_fx, max_time);
+        let ev = crate::engine::execute(&mut guest_fx, trap_regs, max_time);
         *arch_ring0::fx_bytes_mut(fx) = guest_fx.0;
         arch_ring0::fx_set_initialized(fx);
         core::mem::swap(&mut live.regs, regs);
@@ -233,7 +233,7 @@ pub(crate) fn check_virtual_irq_frame(machine: &mut Interp) {
         }
         let mut pending = vm86(eflags::VIP_FLAG);
         let mut fx = arch_abi::FxState::default();
-        let (event, _) = machine.execute(&mut pending, &mut fx, &io, limit);
+        let (event, _) = machine.execute(&mut pending, &mut fx, None, &io, limit);
         assert!(matches!(event, KernelEvent::Exception(13)), "opcode {opcode:x}: {event:?}");
         assert_eq!(pending.ip32(), CODE as u32, "opcode {opcode:x}: ring 0 never decodes the instruction");
     }

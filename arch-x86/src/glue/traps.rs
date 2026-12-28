@@ -124,10 +124,6 @@ impl<T: crate::paging::Entry> Hardware for Cpu<T> {
         crate::ring1::ipc_alias_va()
     }
     type FaultSample = crate::exec_profile::FaultSample;
-    fn regs_bytes(regs: &Regs) -> &[u8] {
-        // The ABI frame contains only contiguous 64-bit words.
-        unsafe { core::slice::from_raw_parts(core::ptr::from_ref(regs).cast(), core::mem::size_of::<Regs>()) }
-    }
     fn time(&mut self, stage: arch_abi::ExecutionProfileStage) {
         crate::exec_profile::time(stage)
     }

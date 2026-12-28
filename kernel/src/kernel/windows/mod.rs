@@ -234,6 +234,10 @@ impl<A: crate::Core> WindowsProcess<A> {
     }
     pub(crate) fn needs_io_poll(&self) -> bool { threads::needs_io_poll(&self.state.threads) }
 
+    pub fn trap_regs_mut(&mut self) -> Option<&mut Regs> {
+        self.dos.as_mut().map(|d| d.trap_page.regs_mut())
+    }
+
     pub fn on_resume(&mut self, machine: &mut A) {
         self.state.on_resume(machine);
         if let Some(dos) = &mut self.dos {

@@ -98,8 +98,6 @@ pub trait X86 {
     fn copy(&mut self, dst: usize, src: usize, len: usize);
     /// `rep stosb`.
     fn fill(&mut self, dst: usize, byte: u8, len: usize);
-    /// `rep movsb` from a kernel slice to `dst`.
-    fn write_bytes(&mut self, dst: usize, src: &[u8]);
 }
 
 /// Linear address of an arch table, for a descriptor base, `lgdt`/`lidt` or an MSR.
@@ -154,7 +152,6 @@ pub trait Hardware: X86 + arch_ring0::SupplyMemOps + arch_ring0::FrameRefs {
 
     // Diagnostics.
     type FaultSample;
-    fn regs_bytes(regs: &Regs) -> &[u8];
     fn time(&mut self, stage: arch_abi::ExecutionProfileStage);
     fn sample_fault(&self) -> Self::FaultSample;
     fn halt_forever(&mut self);

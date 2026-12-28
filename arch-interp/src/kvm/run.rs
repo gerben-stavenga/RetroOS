@@ -51,15 +51,27 @@ pub(super) fn until_return(cpu: &mut KvmCpu, executing: bool) {
     }
 }
 
-pub fn execute(fx: &mut crate::machine::FxState, max_time: core::time::Duration) -> KernelEvent {
+pub fn execute(fx: &mut crate::machine::FxState, trap_regs: Option<&mut arch_abi::Regs>, max_time: core::time::Duration) -> KernelEvent {
     if max_time.is_zero() { return KernelEvent::Irq; }
     crate::screendump::maybe_dump();
     crate::screendump::maybe_render_live();
     super::descriptors_ready();
+    let trap_regs_pa = match trap_regs {
+        Some(dst) => {
+            let base = crate::phys::region_base() as usize;
+            let addr = core::ptr::from_mut(dst) as usize;
+            let off = addr.checked_sub(base).expect("trap_regs outside guest RAM");
+            assert!(off + core::mem::size_of::<arch_abi::Regs>() <= crate::phys::PHYS_SIZE, "trap_regs out of guest RAM");
+            assert_eq!(off & !4095, (off + core::mem::size_of::<arch_abi::Regs>() - 1) & !4095, "trap_regs crosses page boundary");
+            off as u64
+        }
+        None => 0,
+    };
     setup::with(|cpu| {
         cpu.vcpu.set_kvm_immediate_exit(0);
         unsafe {
             (*cpu.message).operation = vm::op::EXECUTE;
+            (*cpu.message).args[0] = trap_regs_pa;
             (*cpu.message).regs = crate::vcpu::REGS.regs;
             (*cpu.message).fx = fx.0;
         }

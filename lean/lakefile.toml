@@ -1,6 +1,6 @@
 name = "retroos_arch"
 packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
-defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging", "DispatchRefinement", "SupervisorProofs", "TopLevel", "Witness"]
+defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging", "DispatchRefinement", "ForkCleanRefinement", "HighPfRefinement", "ExecuteRefinement", "BootRefinement", "SupervisorProofs", "TopLevel", "Witness"]
 
 [[require]]
 name = "aeneas"
@@ -62,6 +62,18 @@ name = "GenericPaging"
 
 [[lean_lib]]
 name = "DispatchRefinement"
+
+[[lean_lib]]
+name = "ForkCleanRefinement"
+
+[[lean_lib]]
+name = "HighPfRefinement"
+
+[[lean_lib]]
+name = "ExecuteRefinement"
+
+[[lean_lib]]
+name = "BootRefinement"
 
 [[lean_lib]]
 name = "SupervisorProofs"

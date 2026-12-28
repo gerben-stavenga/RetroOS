@@ -64,6 +64,16 @@ fn transition<E: paging::NativeEntry>(
     let request = if from == trap::Privilege::Kernel && regs.int_num == trap::VEC_BREAKPOINT {
         // Only the trusted Ring-1 stubs issue kernel INT3 calls.
         unsafe { crate::traps::decode(crate::call::KernelCall::from_regs(regs)) }
+    } else if from == trap::Privilege::Guest
+        || (from == trap::Privilege::Kernel && regs.frame.ss as u16 == crate::x86_defs::ESPFIX_SS)
+    {
+        let raw = ctx.state.ring1_regs.rbx as u32 as usize;
+        if raw != 0 {
+            assert!(raw >= crate::x86_defs::KERNEL_BASE, "EXECUTE trap_regs outside kernel half");
+            crate::call::Request::TrapRegs(unsafe { &mut *(raw as *mut arch_abi::Regs) })
+        } else {
+            crate::call::Request::Registers
+        }
     } else {
         crate::call::Request::Registers
     };

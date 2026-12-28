@@ -966,6 +966,41 @@ impl SharedPages {
     }
 }
 
+/// Uniquely owned 4 KiB kernel-aliased page backing a process's Ring-3 trap
+/// handler stack (`_arch_regs_page`). Ring 1 holds exclusive `&mut Regs`
+/// ownership of the top `REGS_FRAME_STACK_SIZE` slot and passes it to
+/// `Core::execute` so Ring 0 can write reflected frames without touching user
+/// memory.
+pub struct TrapRegsPage {
+    base: core::ptr::NonNull<u8>,
+}
+
+unsafe impl Send for TrapRegsPage {}
+unsafe impl Sync for TrapRegsPage {}
+
+impl TrapRegsPage {
+    pub(crate) fn allocate() -> Self {
+        let base = super::phys_mm::alloc_shared_pages(1);
+        unsafe { core::ptr::write_bytes(base.as_ptr(), 0, crate::PAGE_SIZE); }
+        Self { base }
+    }
+
+    pub(crate) fn map(&self, machine: &mut impl Core, vpage: usize) {
+        unsafe { map_shared_pages(machine, vpage, self.base, 1); }
+    }
+
+    pub(crate) fn regs_mut(&mut self) -> &mut arch_abi::Regs {
+        let off = crate::PAGE_SIZE - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
+        unsafe { &mut *(self.base.as_ptr().add(off).cast::<arch_abi::Regs>()) }
+    }
+}
+
+impl Drop for TrapRegsPage {
+    fn drop(&mut self) {
+        unsafe { super::phys_mm::free_shared_pages(self.base, 1); }
+    }
+}
+
 /// Borrow shared allocation pages into a user view. Ownership remains with the
 /// allocation; allocation and mapping are separate architecture mechanisms.
 /// # Safety

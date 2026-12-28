@@ -452,10 +452,16 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
     /// Run the active space with `regs` until an interruption (IRQ, syscall,
     /// exception, or monitored instruction), and return that event with the
     /// post-run registers and page-supply status.
+    ///
+    /// When Ring-3 trap reflection is active (`UserTrapConfig`), `trap_regs`
+    /// points to Ring 1's kernel-aliased `Regs` slot inside the handler's stack
+    /// page so Ring 0 can write the reflected frame through a normal `&mut Regs`
+    /// without ever touching user memory.
     fn execute(
         &mut self,
         regs: &mut Regs,
         fx: &mut FxState,
+        trap_regs: Option<&mut Regs>,
         io: &IoPolicy,
         max_time: core::time::Duration,
     ) -> (KernelEvent, page_supply::SupplyStatus);

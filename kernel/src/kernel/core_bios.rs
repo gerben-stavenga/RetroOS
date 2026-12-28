@@ -1729,7 +1729,7 @@ fn run_bios_loop<A: Core, M: crate::kernel::gp_monitor::BiosMem>(
 ) -> Result<(), BiosError> {
     let mut fx = arch_abi::FxState::default();
     loop {
-        let (event, supply) = machine.execute(regs, &mut fx, io, core::time::Duration::from_millis(10));
+        let (event, supply) = machine.execute(regs, &mut fx, None, io, core::time::Duration::from_millis(10));
         crate::kernel::memory::replenish(machine, supply);
         let event = crate::kernel::gp_monitor::resolve_bios(machine, regs, event, mem);
         if returned(regs, &event) {

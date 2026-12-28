@@ -72,7 +72,7 @@ axiom
 axiom arch_abi.page_supply.OwnedPage : Type
 
 /-- [arch_abi::raw::owned_page]:
-    Source: 'arch-abi/src/lib.rs', lines 722:4-722:47
+    Source: 'arch-abi/src/lib.rs', lines 728:4-728:47
     Name pattern: [arch_abi::raw::owned_page]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::owned_page"]
@@ -80,7 +80,7 @@ axiom arch_abi.raw.owned_page
   : Std.U64 → Result arch_abi.page_supply.OwnedPage
 
 /-- [arch_abi::raw::owned_frame]:
-    Source: 'arch-abi/src/lib.rs', lines 723:4-723:47
+    Source: 'arch-abi/src/lib.rs', lines 729:4-729:47
     Name pattern: [arch_abi::raw::owned_frame]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::owned_frame"]
@@ -88,7 +88,7 @@ axiom arch_abi.raw.owned_frame
   : arch_abi.page_supply.OwnedPage → Result Std.U64
 
 /-- [arch_abi::raw::page_number]:
-    Source: 'arch-abi/src/lib.rs', lines 724:4-724:46
+    Source: 'arch-abi/src/lib.rs', lines 730:4-730:46
     Name pattern: [arch_abi::raw::page_number]
     Visibility: public -/
 @[rust_fun "arch_abi::raw::page_number"]

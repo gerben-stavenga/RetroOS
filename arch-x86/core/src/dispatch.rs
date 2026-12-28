@@ -6,7 +6,6 @@ use crate::core_state::Core;
 use crate::descriptors::RING1_CS;
 use crate::hardware::Hardware;
 use crate::live_paging as paging;
-use crate::mapping::write_user_bytes;
 use crate::trap::{self, IrqController, Privilege, is_hw_irq};
 use crate::x86_defs::{ESPFIX_SS, KERNEL_BASE};
 use arch_abi::{ExecutionProfileStage as Stage, KernelEvent as KE, Regs, UserMode, eflags};
@@ -33,33 +32,47 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     match from {
         Privilege::Guest => {
             ctx.hw.time(Stage::Ring0ExitFrameIn);
-            if let Some(event) = guest_trap(ctx, regs) {
+            if let Some(event) = guest_trap(ctx, regs, request) {
                 return_to_kernel(ctx, regs, event);
             }
             ctx.hw.time(Stage::Ring0ExitDispatch);
+            finish_dispatch(ctx, regs, from, wide, execute)
         }
-        Privilege::Kernel if regs.int_num == trap::VEC_BREAKPOINT => {
-            if execute { ctx.hw.time(Stage::Ring0EnterFrameIn); }
-            let mut kcall = KernelCall::from_regs(regs);
-            match arch_dispatch(ctx, &mut kcall, request) {
-                CallOutcome::Complete => kcall.write_result(regs),
-                CallOutcome::Execute => {
-                    ctx.state.ring1_regs = *regs;
-                    swap_guest_fx(ctx);
-                    *regs = ctx.hw.load::<Regs>(guest_frame(ctx.state.ring1_regs.rdx));
-                    let espfix = regs.frame.cs == RING1_CS as u64 && regs.frame.ss == ESPFIX_SS as u64;
-                    assert!(
-                        espfix || crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, false).is_some(),
-                        "EXECUTE of a non-guest frame"
-                    );
+        Privilege::Kernel => {
+            if regs.int_num == trap::VEC_BREAKPOINT {
+                if execute { ctx.hw.time(Stage::Ring0EnterFrameIn); }
+                let mut kcall = KernelCall::from_regs(regs);
+                match arch_dispatch(ctx, &mut kcall, request) {
+                    CallOutcome::Complete => kcall.write_result(regs),
+                    CallOutcome::Execute => {
+                        ctx.state.ring1_regs = *regs;
+                        swap_guest_fx(ctx);
+                        *regs = ctx.hw.load::<Regs>(guest_frame(ctx.state.ring1_regs.rdx));
+                        let espfix = regs.frame.cs == RING1_CS as u64 && regs.frame.ss == ESPFIX_SS as u64;
+                        assert!(
+                            espfix || crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, false).is_some(),
+                            "EXECUTE of a non-guest frame"
+                        );
+                    }
                 }
+                if execute { ctx.hw.time(Stage::Ring0EnterDispatch); }
+                finish_dispatch(ctx, regs, from, wide, execute)
+            } else {
+                isr_handler_ring1(ctx, regs, request);
+                finish_dispatch(ctx, regs, from, wide, execute)
             }
-            if execute { ctx.hw.time(Stage::Ring0EnterDispatch); }
         }
-        Privilege::Kernel => isr_handler_ring1(ctx, regs),
         Privilege::Arch => unreachable!(),
     }
+}
 
+fn finish_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
+    regs: &mut Regs,
+    from: Privilege,
+    wide: bool,
+    execute: bool,
+) -> bool {
     if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs) == Privilege::Guest
         && !ctx.state.supply.core.can_fault()
     {
@@ -158,6 +171,7 @@ fn return_to_kernel<H: Hardware>(ctx: &mut Core<H>, regs: &mut Regs, event: KE) 
 fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
     ctx: &mut Core<H>,
     regs: &mut Regs,
+    request: Request<'_, E>,
     vector: u8,
     error_code: u32,
     cr2: u64,
@@ -165,6 +179,7 @@ fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
     regs.int_num = u64::from(vector);
     regs.err_code = u64::from(error_code);
     regs.cr2 = cr2;
+    let Request::TrapRegs(dst) = request else { return Some(KE::Exception(vector)); };
     let cfg = ctx.state.user_trap_config;
     if regs.mode() == UserMode::Mode64 {
         let Some((entry_rip, stack_page)) = cfg.handler64 else { return Some(KE::Exception(vector)); };
@@ -172,9 +187,7 @@ fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
             return Some(KE::Exception(vector));
         }
         let frame_va = stack_page.wrapping_add(4096).wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE);
-        if !write_user_bytes(ctx, frame_va, H::regs_bytes(regs)) {
-            return Some(KE::Exception(vector));
-        }
+        *dst = *regs;
         regs.frame.cs = arch_abi::USER_CS64 as u64;
         regs.frame.rip = entry_rip;
         regs.frame.ss = arch_abi::USER_DS as u64;
@@ -190,9 +203,7 @@ fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
         && arch_abi::trap_config::in_stack_page(regs.frame.rsp & 0xFFFF_FFFF, u64::from(stack_page));
     if on_stack { return Some(KE::Exception(vector)); }
     let frame_va = stack_page.wrapping_add(4096).wrapping_sub(arch_abi::trap_config::REGS_FRAME_STACK_SIZE as u32);
-    if !write_user_bytes(ctx, u64::from(frame_va), H::regs_bytes(regs)) {
-        return Some(KE::Exception(vector));
-    }
+    *dst = *regs;
     let flat_ds = arch_abi::USER_DS as u64;
     regs.frame.cs = arch_abi::USER_CS as u64;
     regs.frame.rip = u64::from(entry_eip);
@@ -207,7 +218,11 @@ fn reflect_or_escalate<H: Hardware<Slot = E>, E: paging::Entry>(
     None
 }
 
-fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>, regs: &mut Regs) -> Option<KE> {
+fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
+    regs: &mut Regs,
+    request: Request<'_, E>,
+) -> Option<KE> {
     let v = regs.int_num;
     if is_hw_irq(v) {
         ack_and_queue_irq(&mut ctx.hw, v as u8);
@@ -220,10 +235,10 @@ fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>, regs: 
         if try_handle_page_fault(ctx, addr, regs.err_code, legacy) {
             return None;
         }
-        return reflect_or_escalate(ctx, regs, 14, regs.err_code as u32, addr);
+        return reflect_or_escalate(ctx, regs, request, 14, regs.err_code as u32, addr);
     }
     if v == trap::VEC_BREAKPOINT && regs.mode() == UserMode::VM86 {
-        return reflect_or_escalate(ctx, regs, 3, regs.err_code as u32, 0);
+        return reflect_or_escalate(ctx, regs, request, 3, regs.err_code as u32, 0);
     }
     if v == trap::VEC_BREAKPOINT || v == trap::SYSCALL {
         return Some(KE::Syscall);
@@ -236,13 +251,17 @@ fn guest_trap<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>, regs: 
         } else {
             regs.err_code as u32
         };
-        return reflect_or_escalate(ctx, regs, v as u8, detail, 0);
+        return reflect_or_escalate(ctx, regs, request, v as u8, detail, 0);
     }
     ctx.hw.panic_with_regs(&ctx.state.paging, "trap vector entry.asm never produces", regs);
     panic!("trap vector entry.asm never produces")
 }
 
-fn isr_handler_ring1<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>, regs: &mut Regs) {
+fn isr_handler_ring1<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
+    regs: &mut Regs,
+    request: Request<'_, E>,
+) {
     let v = regs.int_num;
     if regs.frame.ss as u16 == ESPFIX_SS && (10..=13).contains(&v) {
         let slot = ctx.state.espfix;
@@ -252,7 +271,7 @@ fn isr_handler_ring1<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>,
         regs.frame.rflags = u64::from(slot[3]);
         regs.frame.rsp = u64::from(slot[4]);
         regs.frame.ss = u64::from(slot[5]);
-        if let Some(ev) = reflect_or_escalate(ctx, regs, v as u8, regs.err_code as u32, 0) {
+        if let Some(ev) = reflect_or_escalate(ctx, regs, request, v as u8, regs.err_code as u32, 0) {
             return_to_kernel(ctx, regs, ev);
         }
     } else if is_hw_irq(v) {
@@ -319,6 +338,7 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
             cfg.assert_well_formed();
             core::mem::swap(&mut ctx.state.user_trap_config, cfg);
         }
+        Request::TrapRegs(_) => unreachable!(),
         Request::Registers => match regs.rax {
             arch_call::REFRESH_KERNEL => {
                 paging::refresh_kernel_mappings_for(ctx);

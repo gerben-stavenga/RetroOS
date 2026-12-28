@@ -272,6 +272,30 @@ theorem build_runtime_gdt_core_safe
     rw [← hd]
     refine ⟨by assumption, by assumption, by simp_all, by assumption, by assumption⟩
 
+@[local step] private theorem gdt_tss_low_bit41_clear (base : Std.U64) (limit : Std.U32) :
+    arch_x86_core.descriptors.gdt_tss_low base limit ⦃ desc =>
+      (desc &&& ~~~(⟨1#64 <<< 41⟩ : Std.U64)) = desc ⦄ := by
+  unfold arch_x86_core.descriptors.gdt_tss_low arch_x86_core.descriptors.pack_gdt_entry
+  step*
+  apply UScalar.eq_of_val_eq
+  bv_tac 64
+
+/-- **Real Rust `build_runtime_gdt_core` places a 32-bit available TSS descriptor at slot 7
+    (bit 41 = Busy is 0, so clearing bit 41 is a no-op).** -/
+theorem build_runtime_gdt_core_tss32_bit41
+    (tss32_addr : Std.U64) (tss32_limit : Std.U32)
+    (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
+    (tss64_addr : Std.U64) (tss64_limit : Std.U32)
+    (kernel_tls_base : Std.U32) :
+    arch_x86_core.descriptors.build_runtime_gdt_core
+      tss32_addr tss32_limit espfix_base espfix_limit_low
+      tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
+      (gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) &&& ~~~(⟨1#64 <<< 41⟩ : Std.U64)) =
+        gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) ⦄ := by
+  unfold arch_x86_core.descriptors.build_runtime_gdt_core
+  step*
+  simpa [Array.make_val]
+
 /-- **Real Rust `build_runtime_gdt_core` places a Ring-3 code segment (`descDpl = 3`)
     at slot 4 (`USER_CS = 0x23`).** -/
 theorem build_runtime_gdt_core_user_cs_dpl3

@@ -93,7 +93,7 @@ structure arch_abi.Regs where
   frame : arch_abi.Frame64
 
 /-- [arch_abi::KernelEvent]
-    Source: 'arch-abi/src/lib.rs', lines 573:0-573:20
+    Source: 'arch-abi/src/lib.rs', lines 579:0-579:20
     Name pattern: [arch_abi::KernelEvent]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::KernelEvent"]
@@ -103,7 +103,7 @@ inductive arch_abi.KernelEvent where
 | Exception : Std.U8 → arch_abi.KernelEvent
 
 /-- [arch_abi::trap_config::UserTrapConfig]
-    Source: 'arch-abi/src/lib.rs', lines 616:4-616:29
+    Source: 'arch-abi/src/lib.rs', lines 622:4-622:29
     Name pattern: [arch_abi::trap_config::UserTrapConfig]
     Visibility: public -/
 @[rust_type "arch_abi::trap_config::UserTrapConfig"]
@@ -112,7 +112,7 @@ structure arch_abi.trap_config.UserTrapConfig where
   handler64 : Option (Std.U64 × Std.U64)
 
 /-- [arch_abi::ExecutionProfile]
-    Source: 'arch-abi/src/lib.rs', lines 648:0-648:27
+    Source: 'arch-abi/src/lib.rs', lines 654:0-654:27
     Name pattern: [arch_abi::ExecutionProfile]
     Visibility: public -/
 @[rust_type "arch_abi::ExecutionProfile"]
@@ -137,7 +137,7 @@ structure arch_abi.ExecutionProfile where
   kernel_fault_cycles : Std.U64
 
 /-- [arch_abi::ExecutionProfileStage]
-    Source: 'arch-abi/src/lib.rs', lines 688:0-688:30
+    Source: 'arch-abi/src/lib.rs', lines 694:0-694:30
     Name pattern: [arch_abi::ExecutionProfileStage]
     Visibility: public -/
 @[discriminant isize, rust_type "arch_abi::ExecutionProfileStage"]
@@ -463,7 +463,7 @@ structure paging.CpuPaging where
 def x86_defs.FxState := Array Std.U8 512#usize
 
 /-- Trait declaration: [arch_x86_core::hardware::X86]
-    Source: 'arch-x86/core/src/hardware.rs', lines 7:0-103:1
+    Source: 'arch-x86/core/src/hardware.rs', lines 7:0-101:1
     Visibility: public -/
 structure hardware.X86 (Self : Type _) where
   read_cr0 : Self → Result Std.U32
@@ -524,7 +524,6 @@ structure hardware.X86 (Self : Type _) where
   swap_u64 : Self → Std.Usize → Std.U64 → Result (Std.U64 × Self)
   copy : Self → Std.Usize → Std.Usize → Std.Usize → Result Self
   fill : Self → Std.Usize → Std.U8 → Std.Usize → Result Self
-  write_bytes : Self → Std.Usize → Slice Std.U8 → Result Self
 
 /-- [arch_x86_core::cpu::CpuFrequency]
     Source: 'arch-x86/core/src/cpu.rs', lines 21:0-25:1
@@ -566,7 +565,7 @@ structure core_state.Machine where
   heap_end : Std.Usize
 
 /-- Trait declaration: [arch_x86_core::hardware::Hardware]
-    Source: 'arch-x86/core/src/hardware.rs', lines 116:0-163:1
+    Source: 'arch-x86/core/src/hardware.rs', lines 114:0-160:1
     Visibility: public -/
 structure hardware.Hardware (Self : Type _) (Self_Slot : Type _) (Self_Guard :
   Type _) (Self_FaultSample : Type _) where
@@ -591,7 +590,6 @@ structure hardware.Hardware (Self : Type _) (Self_Slot : Type _) (Self_Guard :
   queue_irq : Self → Std.U8 → Result Self
   has_pending_irqs : Self → Result Bool
   wait_for_irq : Self → Result Self
-  regs_bytes : arch_abi.Regs → Result (Slice Std.U8)
   time : Self → arch_abi.ExecutionProfileStage → Result Self
   sample_fault : Self → Result Self_FaultSample
   halt_forever : Self → Result Self
@@ -703,7 +701,7 @@ structure frames.Request where
   result : Std.U64
 
 /-- [arch_x86_core::call::Request]
-    Source: 'arch-x86/core/src/call.rs', lines 79:0-93:1
+    Source: 'arch-x86/core/src/call.rs', lines 79:0-94:1
     Visibility: public -/
 @[discriminant isize]
 inductive call.Request (E : Type _) where
@@ -719,6 +717,7 @@ inductive call.Request (E : Type _) where
 | Fork : call.SavedRoot E → call.Request E
 | Frame : frames.Request → call.Request E
 | TrapConfig : arch_abi.trap_config.UserTrapConfig → call.Request E
+| TrapRegs : arch_abi.Regs → call.Request E
 | Registers : call.Request E
 
 /-- [arch_x86_core::cpu::FxFormat]
@@ -814,7 +813,7 @@ def paging.map_supervisor.closure.closure (E : Type _) (H : Type _)
   Bool
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{closure}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 345:60-345:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 365:60-365:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure (H : Type _) (E : Type _) (Clause0_Guard :
   Type _) (Clause0_FaultSample : Type _) :=

@@ -197,7 +197,6 @@ noncomputable def ModelHw.x86Inst : arch_x86_core.hardware.X86 ModelHw where
   swap_u64  := ModelHw.swapU64
   copy      := ModelHw.copyMem
   fill      hw _ _ _ := ok hw
-  write_bytes hw _ _ := ok hw
 
 /-- Concrete `arch_x86_core.arch_ring0.FrameRefs ModelHw` instance. -/
 def ModelHw.frameRefsInst : arch_x86_core.arch_ring0.FrameRefs ModelHw where
@@ -239,7 +238,6 @@ noncomputable def ModelHw.hardwareInst :
   queue_irq    hw _          := ok hw
   has_pending_irqs _         := ok false
   wait_for_irq hw            := ok hw
-  regs_bytes   _             := fail .panic
   time         hw _          := ok hw
   sample_fault _             := ok ()
   halt_forever hw            := ok hw

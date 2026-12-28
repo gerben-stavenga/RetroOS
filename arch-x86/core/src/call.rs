@@ -89,5 +89,6 @@ pub enum Request<'a, E> {
     Fork(SavedRoot<'a, E>),
     Frame(&'a mut crate::frames::Request),
     TrapConfig(&'a mut arch_abi::UserTrapConfig),
+    TrapRegs(&'a mut arch_abi::Regs),
     Registers,
 }

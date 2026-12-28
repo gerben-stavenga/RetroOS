@@ -160,6 +160,9 @@ pub struct LinuxState {
     pub vdso_size: usize,
     /// The 32-bit vDSO's ring-3 trap handler; `None` for 64-bit processes.
     trap32: Option<(u32, u32)>,
+    /// Kernel-aliased page backing `linux-vdso32.so`'s `_arch_regs_page`.
+    trap_page: Option<crate::kernel::platform::TrapRegsPage>,
+    trap_page_needs_map: bool,
     high_mappings: high_memory::State,
     occupied_ranges: alloc::vec::Vec<(usize, usize)>,
     shared_mappings: shared_mapping::State,
@@ -209,6 +212,8 @@ impl LinuxState {
             vdso_base: 0,
             vdso_size: 0,
             trap32: None,
+            trap_page: None,
+            trap_page_needs_map: false,
             high_mappings: high_memory::State::new(),
             occupied_ranges: alloc::vec::Vec::new(),
             shared_mappings: shared_mapping::State::default(),
@@ -303,12 +308,26 @@ impl LinuxState {
         arch_abi::UserTrapConfig { handler32: self.trap32, ..Default::default() }
     }
 
+    pub fn trap_regs_mut(&mut self) -> Option<&mut arch_abi::Regs> {
+        self.trap_page.as_mut().map(|p| p.regs_mut())
+    }
+
+    pub fn ensure_trap_page_mapped<A: crate::Core>(&mut self, machine: &mut A) {
+        if self.trap_page_needs_map {
+            if let (Some((_, stack_page)), Some(tp)) = (self.trap32, &self.trap_page) {
+                tp.map(machine, (stack_page as usize) >> 12);
+            }
+            self.trap_page_needs_map = false;
+        }
+    }
+
     /// Called on every swap-in (whether or not we're refocusing): rebind
     /// per-thread CPU state and finalize a deferred wait4 status write.
     pub fn on_resume<A: crate::Core>(&mut self, machine: &mut A) {
         // Linux uses no LDT descriptors; load an empty one so the previous
         // thread's never stays visible.
         machine.load_ldt(&[0]);
+        self.ensure_trap_page_mapped(machine);
         let _ = machine.swap_user_trap_config(self.trap_config());
         if self.tls_entry >= 0 {
             machine.set_tls_entry(
@@ -2638,6 +2657,12 @@ fn exec_elf_source_into<A: crate::Core>(machine: &mut A, threads: &mut thread::T
         l.vdso_base = vdso_base;
         l.vdso_size = vdso_size;
         l.trap32 = (!want_64 && vdso_base != 0).then(|| vdso::trap_handler32(vdso_base));
+        l.trap_page = l.trap32.map(|(_, stack_page)| {
+            let tp = crate::kernel::platform::TrapRegsPage::allocate();
+            tp.map(machine, (stack_page as usize) >> 12);
+            tp
+        });
+        l.trap_page_needs_map = false;
         l.on_resume(machine);
         l.high_mappings = high_memory::State::new();
         let canonical = vfs::canonical_path(path);
@@ -2755,7 +2780,7 @@ pub(crate) fn handle_fork<A: crate::Core>(
         child.personality = thread::Personality::Dos(child_dos);
     }
     if let (thread::Personality::Linux(pl), thread::Personality::Linux(cl)) =
-        (&parent.personality, &mut child.personality)
+        (&mut parent.personality, &mut child.personality)
     {
         cl.vfork_parent = shared_until_exec.then_some(parent_tid);
         cl.parent_creator = Some(async_io::current_id(&pl.async_io, parent.kernel.tid));
@@ -2765,6 +2790,17 @@ pub(crate) fn handle_fork<A: crate::Core>(
         cl.vdso_base = pl.vdso_base;
         cl.vdso_size = pl.vdso_size;
         cl.trap32 = pl.trap32;
+        if shared_until_exec {
+            cl.trap_page = pl.trap_page.take();
+            cl.trap_page_needs_map = pl.trap_page_needs_map;
+            pl.trap_page_needs_map = false;
+        } else if pl.trap32.is_some() {
+            cl.trap_page = Some(crate::kernel::platform::TrapRegsPage::allocate());
+            cl.trap_page_needs_map = true;
+        } else {
+            cl.trap_page = None;
+            cl.trap_page_needs_map = false;
+        }
         cl.high_mappings = pl.high_mappings.clone();
         cl.occupied_ranges = pl.occupied_ranges.clone();
         cl.shared_mappings = pl.shared_mappings.fork();
@@ -2810,13 +2846,16 @@ pub(crate) fn release_vfork<A: crate::Core>(machine: &mut A, threads: &mut threa
     // An exec creates an independent process which the scheduler can balance.
     child.kernel.execution_cpu = usize::MAX;
     parent.kernel.vcpu.space = shared;
-    if let (thread::Personality::Linux(cl), thread::Personality::Linux(pl)) = (&child.personality, &mut parent.personality) {
+    if let (thread::Personality::Linux(cl), thread::Personality::Linux(pl)) = (&mut child.personality, &mut parent.personality) {
         pl.heap_base = cl.heap_base;
         pl.heap_end = cl.heap_end;
         pl.mmap_cursor = cl.mmap_cursor;
         pl.vdso_base = cl.vdso_base;
         pl.vdso_size = cl.vdso_size;
         pl.trap32 = cl.trap32;
+        pl.trap_page = cl.trap_page.take();
+        pl.trap_page_needs_map = cl.trap_page_needs_map;
+        cl.trap_page_needs_map = false;
         pl.high_mappings = cl.high_mappings.clone();
         pl.occupied_ranges = cl.occupied_ranges.clone();
         let mappings = cl.shared_mappings.fork();
