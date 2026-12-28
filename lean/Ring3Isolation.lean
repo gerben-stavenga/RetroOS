@@ -296,6 +296,22 @@ theorem build_runtime_gdt_core_tss32_bit41
   step*
   simpa [Array.make_val]
 
+/-- **Real Rust `build_runtime_gdt_core` leaves slot 6 (`USER_CS64`) null (`0`)
+    until long mode is entered.** -/
+theorem build_runtime_gdt_core_user_cs64_zero
+    (tss32_addr : Std.U64) (tss32_limit : Std.U32)
+    (espfix_base : Std.U32) (espfix_limit_low : Std.U16)
+    (tss64_addr : Std.U64) (tss64_limit : Std.U32)
+    (kernel_tls_base : Std.U32) :
+    arch_x86_core.descriptors.build_runtime_gdt_core
+      tss32_addr tss32_limit espfix_base espfix_limit_low
+      tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
+      gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) = 0#u64 ⦄ := by
+  unfold arch_x86_core.descriptors.build_runtime_gdt_core arch_x86_core.descriptors.gdt_null
+  simp only [Std.bind_ok]
+  step*
+  simp [Array.make_val]
+
 /-- **Real Rust `build_runtime_gdt_core` places a Ring-3 code segment (`descDpl = 3`)
     at slot 4 (`USER_CS = 0x23`).** -/
 theorem build_runtime_gdt_core_user_cs_dpl3

@@ -937,12 +937,16 @@ private theorem build_runtime_gdt_core_safe_and_tss32
       tss64_addr tss64_limit kernel_tls_base ⦃ gdt =>
       GdtSafe (gdt.val.map (·.bv)) ∧
       (gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) &&& ~~~(⟨1#64 <<< 41⟩ : Std.U64)) =
-        gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) ⦄ :=
+        gdt.val[7]'(by rw [Array.length_eq]; scalar_tac) ∧
+      gdt.val[6]'(by rw [Array.length_eq]; scalar_tac) = 0#u64 ⦄ :=
   WP.spec_and
     (build_runtime_gdt_core_safe tss32_addr tss32_limit espfix_base espfix_limit_low
       tss64_addr tss64_limit kernel_tls_base)
-    (build_runtime_gdt_core_tss32_bit41 tss32_addr tss32_limit espfix_base espfix_limit_low
-      tss64_addr tss64_limit kernel_tls_base)
+    (WP.spec_and
+      (build_runtime_gdt_core_tss32_bit41 tss32_addr tss32_limit espfix_base espfix_limit_low
+        tss64_addr tss64_limit kernel_tls_base)
+      (build_runtime_gdt_core_user_cs64_zero tss32_addr tss32_limit espfix_base espfix_limit_low
+        tss64_addr tss64_limit kernel_tls_base))
 
 private lemma cpu_cr4_ok {E : Type} [EntryModel E] (hw : GenericHw E) :
     ∃ c4, arch_x86_core.cpu.cr4 (GenericHw.hardwareInst E) hw = ok c4 := by
@@ -994,7 +998,20 @@ theorem setup_descriptor_tables_preserves_inv_and_gdt_safe {E : Type} [EntryMode
     rw [hc]; congr 1; apply UScalar.eq_of_val_eq; scalar_tac
   rcases spec_to_ok (build_runtime_gdt_core_safe_and_tss32
     (core.convert.num.FromU64U32.from tss32_a) tss_lim espfix_a (UScalar.cast .U16 23#usize)
-    (core.convert.num.FromU64U32.from tss64_a) tss_lim 0#u32) with ⟨gdt, hgdt_eq, hgdt_safe, hgdt7_clr⟩
+    (core.convert.num.FromU64U32.from tss64_a) tss_lim 0#u32) with ⟨gdt, hgdt_eq, hgdt_safe, hgdt7_clr, hgdt6_zero⟩
+  have hgt6 : arch_x86_core.descriptors.GDT_USER_CS64 = 6#usize := by
+    unfold arch_x86_core.descriptors.GDT_USER_CS64; rfl
+  have hlt6 : (6#usize : Std.Usize).val < gdt.val.length := by rw [Array.length_eq]; scalar_tac
+  have hgdt_upd6 : Array.update gdt arch_x86_core.descriptors.GDT_USER_CS64 0#u64 = ok gdt := by
+    rw [hgt6]
+    rcases spec_to_ok (Array.update_spec gdt 6#usize 0#u64 hlt6) with ⟨gdt', hgdt'_eq, hgdt'_v⟩
+    rw [hgdt'_eq]
+    congr 1
+    have hval_eq : gdt'.val = gdt.val := by
+      rw [hgdt'_v, ← hgdt6_zero]
+      simpa [Array.set] using List.set_getElem_self hlt6
+    rw [← Array.val_from gdt' (by simp), ← Array.val_from gdt (by simp)]
+    simp [hval_eq]
   have hgt7 : arch_x86_core.descriptors.GDT_TSS32 = 7#usize := by
     unfold arch_x86_core.descriptors.GDT_TSS32; rfl
   have hlt7 : (7#usize : Std.Usize).val < gdt.val.length := by rw [Array.length_eq]; scalar_tac
@@ -1125,7 +1142,7 @@ theorem setup_descriptor_tables_preserves_inv_and_gdt_safe {E : Type} [EntryMode
       simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp
     simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift,
                hidt_a, hmul, hsub, hsh41, st1]
-    rw [hd7_idx, result_bind_ok, hgdt_upd, result_bind_ok]
+    rw [hgdt_upd6, result_bind_ok, hd7_idx, result_bind_ok, hgdt_upd, result_bind_ok]
   refine ⟨{ hw := hw_f, state := { st1 with clean_fx := fx_c } }, ?_, hc0'_pg, hinv_f, hgdt_safe⟩
   unfold arch_x86_core.segments.setup_descriptor_tables
   have htp : (GenericHw.hardwareInst E).X86Inst.thread_pointer ctx.hw = ok 0#u32 := rfl

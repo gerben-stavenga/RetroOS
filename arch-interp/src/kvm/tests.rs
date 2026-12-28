@@ -147,6 +147,37 @@ fn kvm_engine_proofs() {
     assert_eq!((saved.int_num, saved.frame.rip, saved.frame.rsp), (13, 0x7C03, 0x7000));
     assert_ne!(saved.frame.rflags & u64::from(eflags::VM_FLAG), 0);
 
+    // ── Protected-mode 32-bit `jmp far USER_CS64:target64` right after VM86
+    // (CPU is in PAE protected mode with gdt[USER_CS64] == 0): arch must
+    // transparently promote PAE → Compat on #GP(0x30) and retry the jump
+    // without surfacing any #GP to Ring 3 or Ring 1.
+    let pm_entry: u32 = 0x7D00;
+    let target64: u32 = 0x7D20;
+    // EA <target64:u32> <USER_CS64:u16>  (jmp far 0x33:0x7D20)
+    let mut jmp_far = [0u8; 7];
+    jmp_far[0] = 0xEA;
+    jmp_far[1..5].copy_from_slice(&target64.to_le_bytes());
+    jmp_far[5..7].copy_from_slice(&arch_abi::USER_CS64.to_le_bytes());
+    mem.copy_to(u64::from(pm_entry), &jmp_far, test_memory::input(5));
+    // 48 B8 <imm64>  movabs rax, 0x1122_3344_5566_7788
+    // CC             int3
+    let mut code64 = [0u8; 11];
+    code64[0] = 0x48;
+    code64[1] = 0xB8;
+    code64[2..10].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    code64[10] = 0xCC;
+    mem.copy_to(u64::from(target64), &code64, test_memory::input(5));
+    let mut pm = Regs::empty();
+    pm.init_user_process(pm_entry, 0x7000);
+    set_regs(pm);
+    match run_to_event() {
+        KernelEvent::Syscall => {}
+        ev => panic!("PM jmp far USER_CS64: expected Syscall, got {ev:?}"),
+    }
+    let post64 = regs();
+    assert_eq!(post64.mode(), arch_abi::UserMode::Mode64, "entered 64-bit mode");
+    assert_eq!(post64.rax, 0x1122_3344_5566_7788, "64-bit movabs retired");
+
     // Absolute one-shot alarms must preempt guest-only computation. An
     // interruption is supplied by the host timer, not a deadline pre-check.
     crate::machine::install_input_sink(receive_input);

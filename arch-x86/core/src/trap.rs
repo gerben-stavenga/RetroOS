@@ -3,6 +3,7 @@
 
 pub const VEC_DEBUG: u64 = 1;
 pub const VEC_BREAKPOINT: u64 = 3;
+pub const VEC_GP: u64 = 13;
 pub const VEC_PF: u64 = 14;
 pub const LAST_EXCEPTION: u64 = 0x13;
 pub const SYSCALL: u64 = 256;

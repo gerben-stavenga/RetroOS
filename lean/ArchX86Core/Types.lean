@@ -423,7 +423,7 @@ def paging.Entry32 := Std.U32
 def paging.Entry64 := Std.U64
 
 /-- [arch_x86_core::trap::IrqController]
-    Source: 'arch-x86/core/src/trap.rs', lines 27:0-32:1
+    Source: 'arch-x86/core/src/trap.rs', lines 28:0-33:1
     Visibility: public -/
 @[discriminant u8]
 inductive trap.IrqController where
@@ -739,7 +739,7 @@ def cpu.piix4_soft_off.closure (T0 : Type _) (T1 : Type _) (T2 : Type _) :=
   T1 × T0
 
 /-- [arch_x86_core::trap::Privilege]
-    Source: 'arch-x86/core/src/trap.rs', lines 36:0-40:1
+    Source: 'arch-x86/core/src/trap.rs', lines 37:0-41:1
     Visibility: public -/
 @[discriminant isize]
 inductive trap.Privilege where
@@ -812,7 +812,7 @@ def paging.map_supervisor.closure.closure (E : Type _) (H : Type _)
   Bool
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{closure}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 357:60-357:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure (H : Type _) (E : Type _) (Clause0_Guard :
   Type _) (Clause0_FaultSample : Type _) :=
@@ -904,7 +904,7 @@ def native_frame.Frame32.expand.closure := native_frame.Vm86Segs
 def x86_defs.GdtEntry := Std.U64
 
 /-- [arch_x86_core::trap::EntryPath]
-    Source: 'arch-x86/core/src/trap.rs', lines 53:0-58:1
+    Source: 'arch-x86/core/src/trap.rs', lines 54:0-59:1
     Visibility: public -/
 @[discriminant isize]
 inductive trap.EntryPath where

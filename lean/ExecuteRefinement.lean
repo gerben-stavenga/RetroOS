@@ -416,7 +416,8 @@ def GuestTrapSpec {E : Type} [EntryModel E] (_ctx : arch_x86_core.core_state.Cor
   (regs.int_num = arch_x86_core.trap.VEC_BREAKPOINT) ∨
   (regs.int_num ≤ arch_x86_core.trap.LAST_EXCEPTION ∧
     regs.int_num ≠ arch_x86_core.trap.VEC_PF ∧
-    regs.int_num ≠ arch_x86_core.trap.VEC_BREAKPOINT)
+    regs.int_num ≠ arch_x86_core.trap.VEC_BREAKPOINT ∧
+    (regs.int_num ≠ arch_x86_core.trap.VEC_GP ∨ regs.err_code ≠ 0x30#u64))
 
 private lemma regs_mode_ok (regs : arch_x86_core.arch_abi.Regs) :
     ∃ um, arch_x86_core.arch_abi.Regs.mode regs = ok um := by
@@ -463,7 +464,7 @@ lemma guest_trap_generic {E : Type} [EntryModel E]
         ctx regs arch_x86_core.call.Request.Registers =
         ok (some ev, ctx, regs', arch_x86_core.call.Request.Registers) := by
   unfold arch_x86_core.dispatch.guest_trap
-  rcases htrap with hsys | hbp | ⟨hle, hnpf, hnbp⟩
+  rcases htrap with hsys | hbp | ⟨hle, hnpf, hnbp, _⟩
   · -- Case 1: SYSCALL (256)
     have hirq : arch_x86_core.trap.is_hw_irq regs.int_num = ok false := by
       rw [hsys]; exact is_hw_irq_false arch_x86_core.trap.SYSCALL (Or.inr (by
@@ -591,7 +592,7 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
            arch_x86_core.arch_abi.UserMode.read_discriminant
     simp
   have htoggle : arch_x86_core.dispatch.toggle_mode_if_needed
-      (GenericHw.hardwareInst E) EntryModel.inst ctx' r_out wide = ok (wide, ctx') := by
+      (GenericHw.hardwareInst E) EntryModel.inst ctx' r_out wide false = ok (wide, ctx') := by
     unfold arch_x86_core.dispatch.toggle_mode_if_needed
     unfold arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
            arch_x86_core.paging.CoreCpuMode.read_discriminant
@@ -639,22 +640,59 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     rw [hrefresh, result_bind_ok, hpeq_gk, result_bind_ok]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2]
+    have hnot_promote :
+        (if regs.int_num = arch_x86_core.trap.VEC_GP then do
+          let i ← lift (~~~ 3#u16)
+          let i1 ← lift (arch_x86_core.arch_abi.USER_CS64 &&& i)
+          let i2 ← lift (core.convert.num.FromU64U16.from i1)
+          if regs.err_code = i2 then
+            let b2 ← arch_x86_core.arch_abi.Regs.is_vm86 regs
+            if b2 then ok (ctx.state, false)
+            else
+              let b3 ← arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
+                ctx.state.paging.mode arch_x86_core.paging.CoreCpuMode.Pae
+              let b4 ← if b3 then do
+                let m ← (GenericHw.hardwareInst E).machine ctx.hw
+                arch_x86_core.cpu.CpuCapabilities.long_mode m.caps
+              else ok false
+              ok (ctx.state, b4)
+          else ok (ctx.state, false)
+        else ok (ctx.state, false)) = ok (ctx.state, false) := by
+      have hne_gp_or_err : regs.int_num ≠ arch_x86_core.trap.VEC_GP ∨ regs.err_code ≠ 0x30#u64 := by
+        rcases htrap with hsys | hbp | ⟨_, _, _, hgp⟩
+        · left; rw [hsys]; unfold arch_x86_core.trap.SYSCALL arch_x86_core.trap.VEC_GP; decide
+        · left; rw [hbp]; unfold arch_x86_core.trap.VEC_BREAKPOINT arch_x86_core.trap.VEC_GP; decide
+        · exact hgp
+      have hsel30 : (core.convert.num.FromU64U16.from (arch_x86_core.arch_abi.USER_CS64 &&& ~~~3#u16) : Std.U64) = 0x30#u64 := by
+        unfold arch_x86_core.arch_abi.USER_CS64; decide
+      rcases hne_gp_or_err with hngp | hn30
+      · simp [hngp]
+      · by_cases hgp : regs.int_num = arch_x86_core.trap.VEC_GP
+        · simp only [hgp, ↓reduceIte, lift, Std.bind_ok, hsel30, hn30]
+        · simp only [hgp, ↓reduceIte]
+    rw [hnot_promote, result_bind_ok2]
+    simp only [Bool.false_eq_true, ↓reduceIte]
     have hgt' : arch_x86_core.dispatch.guest_trap (GenericHw.hardwareInst E) EntryModel.inst
         { hw := ctx.hw, state := ctx.state } regs arch_x86_core.call.Request.Registers =
         ok (some ev, ctx, regs_t, arch_x86_core.call.Request.Registers) := hgt
     have hbind4 : ∀ {α β γ δ ε : Type} (a : α) (b : β) (c : γ) (d : δ)
         (f : α → β → γ → δ → Result ε),
         (do let (x, y, z, w) ← ok (a, b, c, d); f x y z w) = f a b c d := fun _ _ _ _ _ => by simp [Std.bind_ok]
+    have hbind3 : ∀ {α β γ δ : Type} (a : α) (b : β) (c : γ)
+        (f : α → β → γ → Result δ),
+        (do let (x, y, z) ← ok (a, b, c); f x y z) = f a b c := fun _ _ _ _ => by simp [Std.bind_ok]
     rw [hgt', hbind4]
     dsimp only
     rw [hret, result_bind_ok2]
+    rw [hbind3]
+    dsimp only
     unfold arch_x86_core.dispatch.finish_dispatch
     rw [hvm_sh]; simp only [bind_ok, lift, hvm_zero, bne_self_eq_false]
     rw [hpriv, result_bind_ok, hpeq_kg, result_bind_ok]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2]
     have htoggle' : arch_x86_core.dispatch.toggle_mode_if_needed (GenericHw.hardwareInst E) EntryModel.inst
-        { hw := { ctx.hw with savedFx := some fx1, savedRegs := some regs_t }, state := ctx.state } r_out wide =
+        { hw := { ctx.hw with savedFx := some fx1, savedRegs := some regs_t }, state := ctx.state } r_out wide false =
         ok (wide, ctx') := htoggle
     rw [htoggle', result_bind_ok2]
     simp only [hvm_zero, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]

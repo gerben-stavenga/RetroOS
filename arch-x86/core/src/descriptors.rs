@@ -14,6 +14,7 @@ pub const RING1_CS: u16 = 0x51;
 pub const RING1_DS: u16 = 0x59;
 pub const TSS64_SEL: u16 = 0x80;
 
+pub const GDT_USER_CS64: usize = 6;
 pub const GDT_TSS32: usize = 7;
 pub const GDT_ESPFIX_SS: usize = 9;
 pub const GDT_LDT: usize = 12;
@@ -63,7 +64,7 @@ pub const fn gdt_segment32(is_code: bool, dpl: u8, base: u32) -> u64 {
     )
 }
 
-const fn gdt_segment64(dpl: u8) -> u64 {
+pub(crate) const fn gdt_segment64(dpl: u8) -> u64 {
     let access: u8 = 0x80 | ((dpl & 3) << 5) | 0x10 | 0x0A;
     let granularity: u8 = 0xAF;
     pack_gdt_entry(0xFFFF, 0, 0, access, granularity, 0)
@@ -145,7 +146,7 @@ pub fn build_runtime_gdt_core(
         gdt_segment32(false, 0, 0),                    // 0x18: Kernel Data (Ring 0, SYSCALL SS)
         gdt_segment32(true, 3, 0),                     // 0x20: User Code 32-bit (Ring 3)
         gdt_segment32(false, 3, 0),                    // 0x28: User Data (Ring 3)
-        gdt_segment64(3),                              // 0x30: User Code 64-bit (Ring 3)
+        gdt_null(),                                    // 0x30: User Code 64-bit (enabled only in long mode)
         gdt_tss_low(tss32_addr, tss32_limit),          // 0x38: TSS32 (DPL=0, S=0, Type=9)
         gdt_segment32(false, 3, 0x400),                // 0x40: BIOS Data Area alias (Ring 3 data)
         gdt_espfix_ss(espfix_base, espfix_limit_low),  // 0x48: Ring-1 espfix 16-bit SS

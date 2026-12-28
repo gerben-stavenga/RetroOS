@@ -32,11 +32,18 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     match from {
         Privilege::Guest => {
             ctx.hw.time(Stage::Ring0ExitFrameIn);
-            if let Some(event) = guest_trap(ctx, regs, request) {
-                return_to_kernel(ctx, regs, event);
+            let promote_compat = regs.int_num == trap::VEC_GP
+                && regs.err_code == u64::from(arch_abi::USER_CS64 & !3)
+                && !regs.is_vm86()
+                && ctx.state.paging.mode == paging::CpuMode::Pae
+                && ctx.hw.machine().caps.long_mode();
+            if !promote_compat {
+                if let Some(event) = guest_trap(ctx, regs, request) {
+                    return_to_kernel(ctx, regs, event);
+                }
             }
             ctx.hw.time(Stage::Ring0ExitDispatch);
-            finish_dispatch(ctx, regs, from, wide, execute)
+            finish_dispatch(ctx, regs, from, wide, execute, promote_compat)
         }
         Privilege::Kernel => {
             if regs.int_num == trap::VEC_BREAKPOINT {
@@ -56,10 +63,10 @@ pub fn dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
                     }
                 }
                 if execute { ctx.hw.time(Stage::Ring0EnterDispatch); }
-                finish_dispatch(ctx, regs, from, wide, execute)
+                finish_dispatch(ctx, regs, from, wide, execute, false)
             } else {
                 isr_handler_ring1(ctx, regs, request);
-                finish_dispatch(ctx, regs, from, wide, execute)
+                finish_dispatch(ctx, regs, from, wide, execute, false)
             }
         }
         Privilege::Arch => unreachable!(),
@@ -72,13 +79,14 @@ fn finish_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     from: Privilege,
     wide: bool,
     execute: bool,
+    force_compat: bool,
 ) -> bool {
     if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs) == Privilege::Guest
         && !ctx.state.supply.core.can_fault()
     {
         return_to_kernel(ctx, regs, KE::Irq);
     }
-    let to_64 = toggle_mode_if_needed(ctx, regs, wide);
+    let to_64 = toggle_mode_if_needed(ctx, regs, wide, force_compat);
     let hardware_vif = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0 && crate::cpu::vme_enabled(&ctx.hw);
     if let Some(flags) = crate::descriptors::guest_exit_core(regs.frame.cs, regs.frame.rflags, hardware_vif) {
         regs.frame.rflags = flags;
@@ -88,13 +96,18 @@ fn finish_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     to_64
 }
 
-fn toggle_mode_if_needed<H: Hardware<Slot = E>, E: paging::Entry>(ctx: &mut Core<H>, regs: &Regs, is_long: bool) -> bool {
+fn toggle_mode_if_needed<H: Hardware<Slot = E>, E: paging::Entry>(
+    ctx: &mut Core<H>,
+    regs: &Regs,
+    is_long: bool,
+    force_compat: bool,
+) -> bool {
     let mode = ctx.state.paging.mode;
     debug_assert_eq!(is_long, mode == paging::CpuMode::Compat, "entry wrapper mode desynced");
     let (want_64, is_vm86) = (regs.mode() == UserMode::Mode64, regs.is_vm86());
     let to_64 = match mode {
         paging::CpuMode::Legacy => { assert!(!want_64, "64-bit guest on legacy CPU"); return false; }
-        paging::CpuMode::Pae => if want_64 { true } else { return false; }
+        paging::CpuMode::Pae => if want_64 || force_compat { true } else { return false; }
         paging::CpuMode::Compat => if is_vm86 { false } else { return true; }
     };
     paging::flush_tlb_for(ctx);

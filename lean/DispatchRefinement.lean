@@ -1258,9 +1258,9 @@ private theorem finish_dispatch_sanitizes_ring3_rflags {H E G F : Type}
     (ctx : arch_x86_core.core_state.Core H)
     (regs : arch_x86_core.arch_abi.Regs)
     (fromPriv : arch_x86_core.trap.Privilege)
-    (wide execute : Bool)
+    (wide execute force_compat : Bool)
     (to_64 : Bool) (ctx' : arch_x86_core.core_state.Core H) (regs' : arch_x86_core.arch_abi.Regs)
-    (hrun : arch_x86_core.dispatch.finish_dispatch HI EI ctx regs fromPriv wide execute =
+    (hrun : arch_x86_core.dispatch.finish_dispatch HI EI ctx regs fromPriv wide execute force_compat =
       ok (to_64, ctx', regs'))
     (hring3 : (regs'.frame.cs.bv &&& 3#64) = 3#64 ∨ (regs'.frame.rflags.bv &&& 0x20000#64) ≠ 0#64) :
     rflagsIopl regs'.frame.rflags.bv = 1 ∧ rflagsIf regs'.frame.rflags.bv = true := by
@@ -1336,13 +1336,13 @@ theorem dispatch_always_sanitizes_ring3_rflags {H E G F : Type}
   cases fromPriv with
   | Guest =>
     rcases result_bind_eq_ok hrun with ⟨t, _, hrun⟩
-    rcases result_bind_eq_ok hrun with ⟨⟨o, ctx3, regs2, req2⟩, _, hrun⟩
-    rcases result_bind_eq_ok hrun with ⟨⟨ctx4, regs3⟩, _, hrun⟩
+    rcases result_bind_eq_ok hrun with ⟨⟨ctx2, promote⟩, _, hrun⟩
+    rcases result_bind_eq_ok hrun with ⟨⟨ctx4, regs3, req2⟩, _, hrun⟩
     rcases result_bind_eq_ok hrun with ⟨t2, _, hrun⟩
     rcases result_bind_eq_ok hrun with ⟨⟨to_64', ctx5, regs4⟩, hfin, hrun⟩
     have hok := Result.ok_injective hrun
     have hreq : regs4 = regs' := by cases hok; rfl
-    exact finish_dispatch_sanitizes_ring3_rflags HI EI _ regs3 _ wide execute to_64' ctx5 regs' (hreq ▸ hfin) hring3
+    exact finish_dispatch_sanitizes_ring3_rflags HI EI _ regs3 _ wide execute promote to_64' ctx5 regs' (hreq ▸ hfin) hring3
   | Kernel =>
     by_cases hbp : regs1.int_num = arch_x86_core.trap.VEC_BREAKPOINT
     · simp [hbp] at hrun
@@ -1354,13 +1354,13 @@ theorem dispatch_always_sanitizes_ring3_rflags {H E G F : Type}
       rcases result_bind_eq_ok hrun with ⟨⟨to_64', ctx7, regs4⟩, hfin, hrun⟩
       have hok := Result.ok_injective hrun
       have hreq : regs4 = regs' := by cases hok; rfl
-      exact finish_dispatch_sanitizes_ring3_rflags HI EI ctx6 regs2 _ wide execute to_64' ctx7 regs' (hreq ▸ hfin) hring3
+      exact finish_dispatch_sanitizes_ring3_rflags HI EI ctx6 regs2 _ wide execute false to_64' ctx7 regs' (hreq ▸ hfin) hring3
     · simp [hbp] at hrun
       rcases result_bind_eq_ok hrun with ⟨⟨ctx3, regs2, req2⟩, _, hrun⟩
       rcases result_bind_eq_ok hrun with ⟨⟨to_64', ctx4, regs4⟩, hfin, hrun⟩
       have hok := Result.ok_injective hrun
       have hreq : regs4 = regs' := by cases hok; rfl
-      exact finish_dispatch_sanitizes_ring3_rflags HI EI ctx3 regs2 _ wide execute to_64' ctx4 regs' (hreq ▸ hfin) hring3
+      exact finish_dispatch_sanitizes_ring3_rflags HI EI ctx3 regs2 _ wide execute false to_64' ctx4 regs' (hreq ▸ hfin) hring3
   | Arch =>
     simp at hrun
 
@@ -1467,7 +1467,7 @@ theorem dispatch_kernel_replace_refines {E : Type} [EntryModel E]
            arch_x86_core.arch_abi.UserMode.read_discriminant
     simp
   have htoggle : arch_x86_core.dispatch.toggle_mode_if_needed
-      (GenericHw.hardwareInst E) EntryModel.inst ctx_final regs wide = ok (wide, ctx_final) := by
+      (GenericHw.hardwareInst E) EntryModel.inst ctx_final regs wide false = ok (wide, ctx_final) := by
     unfold arch_x86_core.dispatch.toggle_mode_if_needed
     rw [hmode_pres]
     have hcm : arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq

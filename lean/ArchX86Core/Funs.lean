@@ -5043,47 +5043,53 @@ def cpu.power_off
     Visibility: public -/
 @[global_simps, irreducible] def descriptors.TSS64_SEL : Std.U16 := 128#u16
 
+/-- [arch_x86_core::descriptors::GDT_USER_CS64]
+    Source: 'arch-x86/core/src/descriptors.rs', lines 17:0-17:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def descriptors.GDT_USER_CS64 : Std.Usize := 6#usize
+
 /-- [arch_x86_core::descriptors::GDT_TSS32]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 17:0-17:31
+    Source: 'arch-x86/core/src/descriptors.rs', lines 18:0-18:31
     Visibility: public -/
 @[global_simps, irreducible] def descriptors.GDT_TSS32 : Std.Usize := 7#usize
 
 /-- [arch_x86_core::descriptors::GDT_ESPFIX_SS]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 18:0-18:35
+    Source: 'arch-x86/core/src/descriptors.rs', lines 19:0-19:35
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.GDT_ESPFIX_SS : Std.Usize := 9#usize
 
 /-- [arch_x86_core::descriptors::GDT_LDT]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 19:0-19:30
+    Source: 'arch-x86/core/src/descriptors.rs', lines 20:0-20:30
     Visibility: public -/
 @[global_simps, irreducible] def descriptors.GDT_LDT : Std.Usize := 12#usize
 
 /-- [arch_x86_core::descriptors::GDT_TLS_START]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 20:0-20:32 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 21:0-21:32 -/
 @[global_simps, irreducible]
 def descriptors.GDT_TLS_START : Std.Usize := 13#usize
 
 /-- [arch_x86_core::descriptors::GDT_TSS64_LO]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 21:0-21:35
+    Source: 'arch-x86/core/src/descriptors.rs', lines 22:0-22:35
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.GDT_TSS64_LO : Std.Usize := 16#usize
 
 /-- [arch_x86_core::descriptors::GDT_KERNEL_TLS]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 22:0-22:37
+    Source: 'arch-x86/core/src/descriptors.rs', lines 23:0-23:37
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.GDT_KERNEL_TLS : Std.Usize := 18#usize
 
 /-- [arch_x86_core::descriptors::GDT_ENTRIES]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 23:0-23:34
+    Source: 'arch-x86/core/src/descriptors.rs', lines 24:0-24:34
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.GDT_ENTRIES : Std.Usize := 20#usize
 
 /-- [arch_x86_core::descriptors::IOPB_SIZE]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 25:0-25:61
+    Source: 'arch-x86/core/src/descriptors.rs', lines 26:0-26:61
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.IOPB_SIZE : Result Std.Usize := do
@@ -5091,13 +5097,13 @@ def descriptors.IOPB_SIZE : Result Std.Usize := do
   i + 1#usize
 
 /-- [arch_x86_core::descriptors::SYSCALL_FMASK]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 27:0-27:39
+    Source: 'arch-x86/core/src/descriptors.rs', lines 28:0-28:39
     Visibility: public -/
 @[global_simps, irreducible]
 def descriptors.SYSCALL_FMASK : Std.U64 := 292608#u64
 
 /-- [arch_x86_core::descriptors::SHADOW_FLAGS_U64]
-    Source: 'arch-x86/core/src/descriptors.rs', lines 29:0-29:64 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 30:0-30:64 -/
 @[global_simps, irreducible]
 def descriptors.SHADOW_FLAGS_U64 : Result Std.U64 := do
   let i ← 1#u64 <<< 32#i32
@@ -5107,7 +5113,7 @@ def descriptors.SHADOW_FLAGS_U64 : Result Std.U64 := do
   ok (i2 ||| i3)
 
 /-- [arch_x86_core::descriptors::pack_gdt_entry]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 32:0-46:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 33:0-47:1 -/
 def descriptors.pack_gdt_entry
   (limit_low : Std.U16) (base_low : Std.U16) (base_mid : Std.U8)
   (access : Std.U8) (granularity : Std.U8) (base_high : Std.U8) :
@@ -5131,12 +5137,12 @@ def descriptors.pack_gdt_entry
   ok (i12 ||| i14)
 
 /-- [arch_x86_core::descriptors::gdt_null]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 48:0-50:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 49:0-51:1 -/
 def descriptors.gdt_null : Result Std.U64 := do
   ok 0#u64
 
 /-- [arch_x86_core::descriptors::gdt_segment32]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 52:0-64:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 53:0-65:1
     Visibility: public -/
 def descriptors.gdt_segment32
   (is_code : Bool) (dpl : Std.U8) (base : Std.U32) : Result Std.U64 := do
@@ -5156,7 +5162,7 @@ def descriptors.gdt_segment32
   descriptors.pack_gdt_entry 65535#u16 i4 i6 access 207#u8 i8
 
 /-- [arch_x86_core::descriptors::gdt_segment64]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 66:0-70:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 67:0-71:1 -/
 def descriptors.gdt_segment64 (dpl : Std.U8) : Result Std.U64 := do
   let i ← lift (dpl &&& 3#u8)
   let i1 ← i <<< 5#i32
@@ -5166,7 +5172,7 @@ def descriptors.gdt_segment64 (dpl : Std.U8) : Result Std.U64 := do
   descriptors.pack_gdt_entry 65535#u16 0#u16 0#u8 access 175#u8 0#u8
 
 /-- [arch_x86_core::descriptors::gdt_tss_low]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 72:0-83:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 73:0-84:1 -/
 def descriptors.gdt_tss_low
   (base : Std.U64) (limit : Std.U32) : Result Std.U64 := do
   let i ← limit >>> 16#i32
@@ -5181,7 +5187,7 @@ def descriptors.gdt_tss_low
   descriptors.pack_gdt_entry i2 i3 i5 137#u8 granularity i7
 
 /-- [arch_x86_core::descriptors::gdt_espfix_ss]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 85:0-95:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 86:0-96:1 -/
 def descriptors.gdt_espfix_ss
   (base : Std.U32) (limit_low : Std.U16) : Result Std.U64 := do
   let i ← 1#u8 <<< 5#i32
@@ -5196,7 +5202,7 @@ def descriptors.gdt_espfix_ss
   descriptors.pack_gdt_entry limit_low i3 i5 access 0#u8 i7
 
 /-- [arch_x86_core::descriptors::gdt_ldt_desc]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 97:0-108:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 98:0-109:1 -/
 def descriptors.gdt_ldt_desc
   (base : Std.U32) (limit : Std.U32) : Result Std.U64 := do
   let i ← limit >>> 16#i32
@@ -5211,7 +5217,7 @@ def descriptors.gdt_ldt_desc
   descriptors.pack_gdt_entry i2 i3 i5 130#u8 granularity i7
 
 /-- [arch_x86_core::descriptors::gdt_tls_desc]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 110:0-129:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 111:0-130:1 -/
 def descriptors.gdt_tls_desc
   (base : Std.U32) (limit : Std.U32) (limit_in_pages : Bool) :
   Result Std.U64
@@ -5243,7 +5249,7 @@ def descriptors.gdt_tls_desc
   descriptors.pack_gdt_entry i7 i8 i10 access granularity i12
 
 /-- [arch_x86_core::descriptors::build_runtime_gdt_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 132:0-163:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 133:0-164:1
     Visibility: public -/
 def descriptors.build_runtime_gdt_core
   (tss32_addr : Std.U64) (tss32_limit : Std.U32) (espfix_base : Std.U32)
@@ -5257,22 +5263,20 @@ def descriptors.build_runtime_gdt_core
   let i3 ← descriptors.gdt_segment32 false 0#u8 0#u32
   let i4 ← descriptors.gdt_segment32 true 3#u8 0#u32
   let i5 ← descriptors.gdt_segment32 false 3#u8 0#u32
-  let i6 ← descriptors.gdt_segment64 3#u8
-  let i7 ← descriptors.gdt_tss_low tss32_addr tss32_limit
-  let i8 ← descriptors.gdt_segment32 false 3#u8 1024#u32
-  let i9 ← descriptors.gdt_espfix_ss espfix_base espfix_limit_low
-  let i10 ← descriptors.gdt_segment32 true 1#u8 0#u32
-  let i11 ← descriptors.gdt_segment32 false 1#u8 0#u32
-  let i12 ← descriptors.gdt_tss_low tss64_addr tss64_limit
-  let i13 ← descriptors.gdt_segment32 false 1#u8 kernel_tls_base
+  let i6 ← descriptors.gdt_tss_low tss32_addr tss32_limit
+  let i7 ← descriptors.gdt_segment32 false 3#u8 1024#u32
+  let i8 ← descriptors.gdt_espfix_ss espfix_base espfix_limit_low
+  let i9 ← descriptors.gdt_segment32 true 1#u8 0#u32
+  let i10 ← descriptors.gdt_segment32 false 1#u8 0#u32
+  let i11 ← descriptors.gdt_tss_low tss64_addr tss64_limit
+  let i12 ← descriptors.gdt_segment32 false 1#u8 kernel_tls_base
   ok
     (Array.make 20#usize [
-      i, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i, i, i, i, i12, i, i13,
-      i
+      i, i1, i2, i3, i4, i5, i, i6, i7, i8, i9, i10, i, i, i, i, i11, i, i12, i
       ])
 
 /-- [arch_x86_core::descriptors::set_tls_entry_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 167:0-183:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 168:0-184:1
     Visibility: public -/
 def descriptors.set_tls_entry_core
   (gdt : Array Std.U64 20#usize) (index : Std.I32) (base : Std.U32)
@@ -5299,7 +5303,7 @@ def descriptors.set_tls_entry_core
     else ok ((-1)#i32, gdt)
 
 /-- [arch_x86_core::descriptors::load_ldt_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 186:0-188:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 187:0-189:1
     Visibility: public -/
 def descriptors.load_ldt_core
   (gdt : Array Std.U64 20#usize) (base : Std.U32) (limit : Std.U32) :
@@ -5309,7 +5313,7 @@ def descriptors.load_ldt_core
   Array.update gdt descriptors.GDT_LDT i
 
 /-- [arch_x86_core::descriptors::pack_idt32_gate]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 191:0-196:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 192:0-197:1 -/
 def descriptors.pack_idt32_gate
   (offset : Std.U32) (selector : Std.U16) (type_attr : Std.U8) :
   Result Std.U64
@@ -5329,14 +5333,14 @@ def descriptors.pack_idt32_gate
   ok (i7 ||| i11)
 
 /-- [arch_x86_core::descriptors::gate_dpl]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 201:0-203:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 202:0-204:1 -/
 def descriptors.gate_dpl (vec : Std.Usize) : Result Std.U8 := do
   if vec = 3#usize
   then ok 3#u8
   else ok 0#u8
 
 /-- [arch_x86_core::descriptors::build_idt32_entry_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 206:0-210:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 207:0-211:1
     Visibility: public -/
 def descriptors.build_idt32_entry_core
   (vec : Std.Usize) (vector_base_32 : Std.U32) : Result Std.U64 := do
@@ -5351,7 +5355,7 @@ def descriptors.build_idt32_entry_core
   descriptors.pack_idt32_gate handler descriptors.KERNEL_CS type_attr
 
 /-- [arch_x86_core::descriptors::build_idt64_entry_lo_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 213:0-218:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 214:0-219:1
     Visibility: public -/
 def descriptors.build_idt64_entry_lo_core
   (vec : Std.Usize) (vector_base_32 : Std.U32) : Result Std.U64 := do
@@ -5366,7 +5370,7 @@ def descriptors.build_idt64_entry_lo_core
   descriptors.pack_idt32_gate handler descriptors.KERNEL_CS64 type_attr
 
 /-- [arch_x86_core::descriptors::build_syscall_star_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 221:0-223:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 222:0-224:1
     Visibility: public -/
 def descriptors.build_syscall_star_core
   (user_cs : Std.U16) : Result Std.U64 := do
@@ -5379,7 +5383,7 @@ def descriptors.build_syscall_star_core
   ok (i3 ||| i5)
 
 /-- [arch_x86_core::descriptors::sanitize_ring3_rflags_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 232:0-239:1 -/
+    Source: 'arch-x86/core/src/descriptors.rs', lines 233:0-240:1 -/
 def descriptors.sanitize_ring3_rflags_core
   (rflags : Std.U64) (hardware_vif : Bool) : Result Std.U64 := do
   let rflags1 ←
@@ -5407,7 +5411,7 @@ def descriptors.sanitize_ring3_rflags_core
   ok (i7 ||| i8)
 
 /-- [arch_x86_core::descriptors::guest_exit_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 245:0-251:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 246:0-252:1
     Visibility: public -/
 def descriptors.guest_exit_core
   (cs : Std.U64) (rflags : Std.U64) (hardware_vif : Bool) :
@@ -5429,7 +5433,7 @@ def descriptors.guest_exit_core
     else ok none
 
 /-- [arch_x86_core::descriptors::install_io_policy_core]: loop 0:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 257:4-260:5
+    Source: 'arch-x86/core/src/descriptors.rs', lines 258:4-261:5
     Visibility: public -/
 @[rust_loop]
 def descriptors.install_io_policy_core_loop
@@ -5448,7 +5452,7 @@ def descriptors.install_io_policy_core_loop
 partial_fixpoint
 
 /-- [arch_x86_core::descriptors::install_io_policy_core]:
-    Source: 'arch-x86/core/src/descriptors.rs', lines 254:0-262:1
+    Source: 'arch-x86/core/src/descriptors.rs', lines 255:0-263:1
     Visibility: public -/
 def descriptors.install_io_policy_core
   (denied : Array Std.U8 124#usize) : Result (Array Std.U8 125#usize) := do
@@ -5509,13 +5513,18 @@ def x86_defs.ESPFIX_SS : Result Std.U16 := do
   ok (i1 ||| 1#u16)
 
 /-- [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::Privilege> for arch_x86_core::trap::Privilege}::eq]:
-    Source: 'arch-x86/core/src/trap.rs', lines 35:22-35:31
+    Source: 'arch-x86/core/src/trap.rs', lines 36:22-36:31
     Visibility: public -/
 def trap.Privilege.Insts.CoreCmpPartialEqPrivilege.eq
   (self : trap.Privilege) (other : trap.Privilege) : Result Bool := do
   let self1 := read_discriminant self
   let other1 := read_discriminant other
   ok (self1 = other1)
+
+/-- [arch_x86_core::trap::VEC_GP]
+    Source: 'arch-x86/core/src/trap.rs', lines 6:0-6:27
+    Visibility: public -/
+@[global_simps, irreducible] def trap.VEC_GP : Std.U64 := 13#u64
 
 /-- [arch_x86_core::trap::VEC_BREAKPOINT]
     Source: 'arch-x86/core/src/trap.rs', lines 5:0-5:34
@@ -5587,7 +5596,7 @@ def x86_defs.KERNEL_BASE : Std.Usize := 3232759808#usize
 @[global_simps, irreducible] def x86_defs.LDT_SEL : Std.U16 := 96#u16
 
 /-- [arch_x86_core::segments::load_ldt]:
-    Source: 'arch-x86/core/src/segments.rs', lines 107:0-110:1
+    Source: 'arch-x86/core/src/segments.rs', lines 109:0-112:1
     Visibility: public -/
 def segments.load_ldt
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -5601,7 +5610,7 @@ def segments.load_ldt
   ok { hw := t, state := { ctx.state with gdt := a } }
 
 /-- [arch_x86_core::segments::set_tls_entry]:
-    Source: 'arch-x86/core/src/segments.rs', lines 103:0-105:1
+    Source: 'arch-x86/core/src/segments.rs', lines 105:0-107:1
     Visibility: public -/
 def segments.set_tls_entry
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -12116,7 +12125,7 @@ def frames.handle
   | _ => ok (ctx, { request with result := 0#u64 })
 
 /-- [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}::call_once]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 357:60-357:107 -/
 def
   dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12131,7 +12140,7 @@ def
   ok (tupled_args <= i1)
 
 /-- Trait implementation: [arch_x86_core::dispatch::arch_dispatch::{impl core::ops::function::FnOnce<(usize,), bool> for arch_x86_core::dispatch::arch_dispatch::{closure}<'_0, '_1, '_2, H, E, Clause0_Guard, Clause0_FaultSample>}]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 344:60-344:107 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 357:60-357:107 -/
 @[reducible]
 def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
   : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -12145,7 +12154,7 @@ def dispatch.arch_dispatch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool {H
 }
 
 /-- [arch_x86_core::dispatch::is_allowed_ring1_msr]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 298:0-300:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 311:0-313:1 -/
 def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   let ri ← core.ops.range.RangeInclusive.new 2048#u32 2111#u32
   let b ←
@@ -12156,7 +12165,7 @@ def dispatch.is_allowed_ring1_msr (msr : Std.U32) : Result Bool := do
   else ok (msr = 1760#u32)
 
 /-- [arch_x86_core::dispatch::arch_dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 303:0-374:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 316:0-387:1 -/
 def dispatch.arch_dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12331,17 +12340,17 @@ def dispatch.arch_dispatch
     | _ => fail panic
 
 /-- [arch_x86_core::trap::HW_IRQ_LAST]
-    Source: 'arch-x86/core/src/trap.rs', lines 13:0-13:34
+    Source: 'arch-x86/core/src/trap.rs', lines 14:0-14:34
     Visibility: public -/
 @[global_simps, irreducible] def trap.HW_IRQ_LAST : Std.U64 := 62#u64
 
 /-- [arch_x86_core::trap::HW_IRQ_FIRST]
-    Source: 'arch-x86/core/src/trap.rs', lines 12:0-12:35
+    Source: 'arch-x86/core/src/trap.rs', lines 13:0-13:35
     Visibility: public -/
 @[global_simps, irreducible] def trap.HW_IRQ_FIRST : Std.U64 := 32#u64
 
 /-- [arch_x86_core::trap::is_hw_irq]:
-    Source: 'arch-x86/core/src/trap.rs', lines 16:0-18:1
+    Source: 'arch-x86/core/src/trap.rs', lines 17:0-19:1
     Visibility: public -/
 def trap.is_hw_irq (vector : Std.U64) : Result Bool := do
   if vector >= trap.HW_IRQ_FIRST
@@ -12349,7 +12358,7 @@ def trap.is_hw_irq (vector : Std.U64) : Result Bool := do
   else ok false
 
 /-- [arch_x86_core::dispatch::reflect_or_escalate]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 171:0-202:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 184:0-215:1 -/
 def dispatch.reflect_or_escalate
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12483,7 +12492,7 @@ def x86_defs.FxState.Insts.CoreMarkerCopy : core.marker.Copy x86_defs.FxState
 }
 
 /-- [arch_x86_core::dispatch::guest_frame]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 108:0-111:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 121:0-124:1 -/
 def dispatch.guest_frame (address : Std.U64) : Result Std.Usize := do
   let i ← lift (UScalar.cast .U32 address)
   let i1 ← lift (UScalar.cast .Usize i)
@@ -12492,7 +12501,7 @@ def dispatch.guest_frame (address : Std.U64) : Result Std.Usize := do
   ok (UScalar.cast .Usize i2)
 
 /-- [arch_x86_core::dispatch::swap_guest_fx]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 152:0-157:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 165:0-170:1 -/
 def dispatch.swap_guest_fx
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
@@ -12510,7 +12519,7 @@ def dispatch.swap_guest_fx
   ok { ctx1 with hw := t }
 
 /-- [arch_x86_core::dispatch::return_to_kernel]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 159:0-167:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 172:0-180:1 -/
 def dispatch.return_to_kernel
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
@@ -12532,7 +12541,7 @@ def dispatch.return_to_kernel
     { ctx1.state.ring1_regs with rdx := i3, rcx := i4, rax := i1 })
 
 /-- [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::IrqController> for arch_x86_core::trap::IrqController}::eq]:
-    Source: 'arch-x86/core/src/trap.rs', lines 25:22-25:31
+    Source: 'arch-x86/core/src/trap.rs', lines 26:22-26:31
     Visibility: public -/
 def trap.IrqController.Insts.CoreCmpPartialEqIrqController.eq
   (self : trap.IrqController) (other : trap.IrqController) : Result Bool := do
@@ -12541,12 +12550,12 @@ def trap.IrqController.Insts.CoreCmpPartialEqIrqController.eq
   ok (self1 = other1)
 
 /-- [arch_x86_core::dispatch::ack_and_queue_irq::EOI]
-    Source: 'arch-x86/core/src/dispatch.rs', lines 120:4-120:25 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 133:4-133:25 -/
 @[global_simps, irreducible]
 def dispatch.ack_and_queue_irq.EOI : Std.U8 := 32#u8
 
 /-- [arch_x86_core::dispatch::lapic_eoi]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 113:0-115:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 126:0-128:1 -/
 def dispatch.lapic_eoi
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware T0
@@ -12560,7 +12569,7 @@ def dispatch.lapic_eoi
       dispatch.LAPIC_EOI 0#u32
 
 /-- [arch_x86_core::dispatch::ack_and_queue_irq]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 119:0-149:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 132:0-162:1 -/
 def dispatch.ack_and_queue_irq
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware T0
@@ -12678,7 +12687,7 @@ def dispatch.ack_and_queue_irq
   else ok hw
 
 /-- [arch_x86_core::dispatch::isr_handler_ring1]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 243:0-270:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 256:0-283:1 -/
 def dispatch.isr_handler_ring1
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12758,17 +12767,17 @@ def dispatch.isr_handler_ring1
       ok (ctx, regs, request)
 
 /-- [arch_x86_core::trap::SYSCALL]
-    Source: 'arch-x86/core/src/trap.rs', lines 8:0-8:29
+    Source: 'arch-x86/core/src/trap.rs', lines 9:0-9:29
     Visibility: public -/
 @[global_simps, irreducible] def trap.SYSCALL : Std.U64 := 256#u64
 
 /-- [arch_x86_core::trap::LAST_EXCEPTION]
-    Source: 'arch-x86/core/src/trap.rs', lines 7:0-7:37
+    Source: 'arch-x86/core/src/trap.rs', lines 8:0-8:37
     Visibility: public -/
 @[global_simps, irreducible] def trap.LAST_EXCEPTION : Std.U64 := 19#u64
 
 /-- [arch_x86_core::trap::VEC_PF]
-    Source: 'arch-x86/core/src/trap.rs', lines 6:0-6:27
+    Source: 'arch-x86/core/src/trap.rs', lines 7:0-7:27
     Visibility: public -/
 @[global_simps, irreducible] def trap.VEC_PF : Std.U64 := 14#u64
 
@@ -12856,7 +12865,7 @@ def high_paging.fault
   else ok (false, ctx)
 
 /-- [arch_x86_core::dispatch::try_handle_page_fault]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 272:0-288:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 285:0-301:1 -/
 def dispatch.try_handle_page_fault
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -12901,7 +12910,7 @@ def dispatch.try_handle_page_fault
               i3 error legacy
 
 /-- [arch_x86_core::dispatch::guest_trap]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 204:0-241:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 217:0-254:1 -/
 def dispatch.guest_trap
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
@@ -13011,7 +13020,7 @@ def dispatch.guest_trap
               fail panic
 
 /-- [arch_x86_core::trap::privilege_from_raw]:
-    Source: 'arch-x86/core/src/trap.rs', lines 42:0-50:1
+    Source: 'arch-x86/core/src/trap.rs', lines 43:0-51:1
     Visibility: public -/
 def trap.privilege_from_raw
   (vm86 : Bool) (cs : Std.U64) : Result trap.Privilege := do
@@ -13034,7 +13043,7 @@ def trap.privilege_from_raw
 def x86_defs.efer.LMA : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [arch_x86_core::trap::IDT_ENTRIES]
-    Source: 'arch-x86/core/src/trap.rs', lines 9:0-9:34
+    Source: 'arch-x86/core/src/trap.rs', lines 10:0-10:34
     Visibility: public -/
 @[global_simps, irreducible] def trap.IDT_ENTRIES : Std.Usize := 64#usize
 
@@ -13056,38 +13065,43 @@ def segments.load_task
   ok { hw := t, state := { ctx.state with gdt := a } }
 
 /-- [arch_x86_core::segments::load_long_mode_descriptors]:
-    Source: 'arch-x86/core/src/segments.rs', lines 97:0-101:1 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 98:0-103:1 -/
 def segments.load_long_mode_descriptors
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
+  let i ← descriptors.gdt_segment64 3#u8
+  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 i
   let m ← hardwareHardwareInst.machine ctx.hw
   let base ← hardware.address_of m.idt64
-  let i ← trap.IDT_ENTRIES * 16#usize
-  let i1 ← i - 1#usize
-  let i2 ← lift (UScalar.cast .U16 i1)
-  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i2
-  segments.load_task hardwareHardwareInst { ctx with hw := t }
-    descriptors.GDT_TSS64_LO descriptors.TSS64_SEL
+  let i1 ← trap.IDT_ENTRIES * 16#usize
+  let i2 ← i1 - 1#usize
+  let i3 ← lift (UScalar.cast .U16 i2)
+  let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i3
+  segments.load_task hardwareHardwareInst
+    { hw := t, state := { ctx.state with gdt := a } } descriptors.GDT_TSS64_LO
+    descriptors.TSS64_SEL
 
 /-- [arch_x86_core::segments::load_prot_mode_descriptors]:
-    Source: 'arch-x86/core/src/segments.rs', lines 91:0-95:1 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 91:0-96:1 -/
 def segments.load_prot_mode_descriptors
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
   Clause0_Slot Clause0_Guard Clause0_FaultSample) (ctx : core_state.Core H) :
   Result (core_state.Core H)
   := do
+  let a ← Array.update ctx.state.gdt descriptors.GDT_USER_CS64 0#u64
   let m ← hardwareHardwareInst.machine ctx.hw
   let base ← hardware.address_of m.idt32
   let i ← trap.IDT_ENTRIES * 8#usize
   let i1 ← i - 1#usize
   let i2 ← lift (UScalar.cast .U16 i1)
   let t ← hardwareHardwareInst.X86Inst.lidt ctx.hw base i2
-  segments.load_task hardwareHardwareInst { ctx with hw := t }
-    descriptors.GDT_TSS32 descriptors.TSS32_SEL
+  segments.load_task hardwareHardwareInst
+    { hw := t, state := { ctx.state with gdt := a } } descriptors.GDT_TSS32
+    descriptors.TSS32_SEL
 
 /-- [arch_x86_core::paging::{arch_x86_core::paging::CpuPaging}::set_long_mode_active]:
     Source: 'arch-x86/core/src/paging.rs', lines 540:4-542:5
@@ -13099,7 +13113,7 @@ def paging.CpuPaging.set_long_mode_active
   else ok { self with mode := paging.CoreCpuMode.Pae }
 
 /-- [arch_x86_core::segments::toggle_mode]:
-    Source: 'arch-x86/core/src/segments.rs', lines 147:0-175:1
+    Source: 'arch-x86/core/src/segments.rs', lines 149:0-177:1
     Visibility: public -/
 def segments.toggle_mode
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -13221,12 +13235,13 @@ def live_paging.toggle_cr3
     ok (UScalar.cast .U32 i)
 
 /-- [arch_x86_core::dispatch::toggle_mode_if_needed]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 91:0-106:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 99:0-119:1 -/
 def dispatch.toggle_mode_if_needed
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
-  (ctx : core_state.Core H) (regs : arch_abi.Regs) (is_long : Bool) :
+  (ctx : core_state.Core H) (regs : arch_abi.Regs) (is_long : Bool)
+  (force_compat : Bool) :
   Result (Bool × (core_state.Core H))
   := do
   let right_val ←
@@ -13257,7 +13272,23 @@ def dispatch.toggle_mode_if_needed
           live_paging.clear_trampoline hardwareHardwareInst pagingEntryInst
             ctx3 saved
         ok (true, ctx4)
-      else ok (false, ctx)
+      else
+        if force_compat
+        then
+          let ctx1 ←
+            live_paging.flush_tlb_for hardwareHardwareInst pagingEntryInst ctx
+          let (saved, ctx2) ←
+            live_paging.ensure_trampoline_mapped hardwareHardwareInst
+              pagingEntryInst ctx1
+          let new_cr3 ←
+            live_paging.toggle_cr3 hardwareHardwareInst pagingEntryInst ctx2
+              true
+          let ctx3 ← segments.toggle_mode hardwareHardwareInst ctx2 new_cr3
+          let ctx4 ←
+            live_paging.clear_trampoline hardwareHardwareInst pagingEntryInst
+              ctx3 saved
+          ok (true, ctx4)
+        else ok (false, ctx)
     | paging.CoreCpuMode.Compat =>
       if is_vm86
       then
@@ -13280,13 +13311,13 @@ def dispatch.toggle_mode_if_needed
     fail panic
 
 /-- [arch_x86_core::dispatch::finish_dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 69:0-89:1 -/
+    Source: 'arch-x86/core/src/dispatch.rs', lines 76:0-97:1 -/
 def dispatch.finish_dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
   Type _} (hardwareHardwareInst : hardware.Hardware H E Clause0_Guard
   Clause0_FaultSample) (pagingEntryInst : paging.Entry E)
   (ctx : core_state.Core H) (regs : arch_abi.Regs) («from» : trap.Privilege)
-  (wide : Bool) (execute : Bool) :
+  (wide : Bool) (execute : Bool) (force_compat : Bool) :
   Result (Bool × (core_state.Core H) × arch_abi.Regs)
   := do
   let i ← arch_abi.eflags.VM_FLAG
@@ -13308,7 +13339,7 @@ def dispatch.finish_dispatch
     else ok (ctx, regs)
   let (to_64, ctx2) ←
     dispatch.toggle_mode_if_needed hardwareHardwareInst pagingEntryInst ctx1
-      regs1 wide
+      regs1 wide force_compat
   let i3 ← lift (core.convert.num.FromU64U32.from i)
   let i4 ← lift (regs1.frame.rflags &&& i3)
   let (ctx3, hardware_vif) ←
@@ -13347,7 +13378,7 @@ def dispatch.finish_dispatch
         { regs1 with frame := { regs1.frame with rflags := i5 } })
 
 /-- [arch_x86_core::dispatch::dispatch]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 22:0-67:1
+    Source: 'arch-x86/core/src/dispatch.rs', lines 22:0-74:1
     Visibility: public -/
 def dispatch.dispatch
   {H : Type _} {E : Type _} {Clause0_Guard : Type _} {Clause0_FaultSample :
@@ -13447,7 +13478,7 @@ def dispatch.dispatch
         else ok ctx5
       let (b2, ctx7, regs3) ←
         dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst ctx6
-          regs2 trap.Privilege.Kernel wide execute
+          regs2 trap.Privilege.Kernel wide execute false
       ok (b2, ctx7, regs3, request1)
     else
       let (ctx3, regs2, request1) ←
@@ -13455,30 +13486,63 @@ def dispatch.dispatch
           regs1 request
       let (b2, ctx4, regs3) ←
         dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst ctx3
-          regs2 trap.Privilege.Kernel wide execute
+          regs2 trap.Privilege.Kernel wide execute false
       ok (b2, ctx4, regs3, request1)
   | trap.Privilege.Guest =>
     let t ←
       hardwareHardwareInst.time ctx2.hw
         arch_abi.ExecutionProfileStage.Ring0ExitFrameIn
-    let (o, ctx3, regs2, request1) ←
-      dispatch.guest_trap hardwareHardwareInst pagingEntryInst
-        { ctx2 with hw := t } regs1 request
-    let (ctx4, regs3) ←
-      match o with
-      | none => ok (ctx3, regs2)
-      | some event =>
-        dispatch.return_to_kernel hardwareHardwareInst ctx3 regs2 event
+    let (cs, promote_compat) ←
+      if regs1.int_num = trap.VEC_GP
+      then
+        do
+        let i ← lift (~~~ 3#u16)
+        let i1 ← lift (arch_abi.USER_CS64 &&& i)
+        let i2 ← lift (core.convert.num.FromU64U16.from i1)
+        if regs1.err_code = i2
+        then
+          let b2 ← arch_abi.Regs.is_vm86 regs1
+          if b2
+          then ok (ctx2.state, false)
+          else
+            let b3 ←
+              paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
+                ctx2.state.paging.mode paging.CoreCpuMode.Pae
+            let b4 ←
+              if b3
+              then
+                do
+                let m ← hardwareHardwareInst.machine t
+                cpu.CpuCapabilities.long_mode m.caps
+              else ok false
+            ok (ctx2.state, b4)
+        else ok (ctx2.state, false)
+      else ok (ctx2.state, false)
+    let (ctx3, regs2, back) ←
+      if promote_compat
+      then ok (({ hw := t, state := cs } : core_state.Core H), regs1, request)
+      else
+        do
+        let (o, ctx4, regs3, r) ←
+          dispatch.guest_trap hardwareHardwareInst pagingEntryInst
+            { hw := t, state := cs } regs1 request
+        let (c, r1) ←
+          match o with
+          | none => ok (ctx4, regs3)
+          | some event =>
+            dispatch.return_to_kernel hardwareHardwareInst ctx4 regs3 event
+        ok (c, r1, r)
     let t1 ←
-      hardwareHardwareInst.time ctx4.hw
+      hardwareHardwareInst.time ctx3.hw
         arch_abi.ExecutionProfileStage.Ring0ExitDispatch
-    let (b2, ctx5, regs4) ←
+    let (b2, ctx4, regs3) ←
       dispatch.finish_dispatch hardwareHardwareInst pagingEntryInst
-        { ctx4 with hw := t1 } regs3 trap.Privilege.Guest wide execute
-    ok (b2, ctx5, regs4, request1)
+        { ctx3 with hw := t1 } regs2 trap.Privilege.Guest wide execute
+        promote_compat
+    ok (b2, ctx4, regs3, back)
 
 /-- [arch_x86_core::dispatch::handle_ring0]:
-    Source: 'arch-x86/core/src/dispatch.rs', lines 290:0-296:1
+    Source: 'arch-x86/core/src/dispatch.rs', lines 303:0-309:1
     Visibility: public -/
 def dispatch.handle_ring0
   {T0 : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -14438,7 +14502,7 @@ def x86_defs.cr0.EM : Result Std.U32 := 1#u32 <<< 2#i32
 def x86_defs.cr0.MP : Result Std.U32 := 1#u32 <<< 1#i32
 
 /-- [arch_x86_core::segments::ESPFIX_SLOT_BYTES]
-    Source: 'arch-x86/core/src/segments.rs', lines 201:0-201:36 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 203:0-203:36 -/
 @[global_simps, irreducible]
 def segments.ESPFIX_SLOT_BYTES : Std.Usize := 24#usize
 
@@ -14556,7 +14620,7 @@ def segments.setup_descriptor_tables
   segments.load_prot_mode_descriptors hardwareHardwareInst ctx2
 
 /-- [arch_x86_core::segments::descriptor_base]:
-    Source: 'arch-x86/core/src/segments.rs', lines 112:0-114:1 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 114:0-116:1 -/
 def segments.descriptor_base (desc : Std.U64) : Result Std.U32 := do
   let i ← desc >>> 16#i32
   let i1 ← lift (UScalar.cast .U32 i)
@@ -14567,7 +14631,7 @@ def segments.descriptor_base (desc : Std.U64) : Result Std.U32 := do
   ok (i2 ||| i5)
 
 /-- [arch_x86_core::segments::read_descriptor]:
-    Source: 'arch-x86/core/src/segments.rs', lines 117:0-135:1 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 119:0-137:1 -/
 def segments.read_descriptor
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
   {Clause0_FaultSample : Type _} (hardwareHardwareInst : hardware.Hardware H
@@ -14623,15 +14687,15 @@ def segments.read_descriptor
         ok (i16, ctx)
 
 /-- [arch_x86_core::segments::STAR_MSR]
-    Source: 'arch-x86/core/src/segments.rs', lines 178:0-178:33 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 180:0-180:33 -/
 @[global_simps, irreducible] def segments.STAR_MSR : Std.U32 := 3221225601#u32
 
 /-- [arch_x86_core::segments::LSTAR_MSR]
-    Source: 'arch-x86/core/src/segments.rs', lines 179:0-179:34 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 181:0-181:34 -/
 @[global_simps, irreducible] def segments.LSTAR_MSR : Std.U32 := 3221225602#u32
 
 /-- [arch_x86_core::segments::FMASK_MSR]
-    Source: 'arch-x86/core/src/segments.rs', lines 180:0-180:34 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 182:0-182:34 -/
 @[global_simps, irreducible] def segments.FMASK_MSR : Std.U32 := 3221225604#u32
 
 /-- [arch_x86_core::x86_defs::efer::SCE]
@@ -14641,7 +14705,7 @@ def segments.read_descriptor
 def x86_defs.efer.SCE : Result Std.U64 := 1#u64 <<< 0#i32
 
 /-- [arch_x86_core::segments::setup_syscall]:
-    Source: 'arch-x86/core/src/segments.rs', lines 184:0-198:1
+    Source: 'arch-x86/core/src/segments.rs', lines 186:0-200:1
     Visibility: public -/
 def segments.setup_syscall
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -14672,14 +14736,14 @@ def segments.setup_syscall
   else ok ctx
 
 /-- [arch_x86_core::segments::_]
-    Source: 'arch-x86/core/src/segments.rs', lines 202:0-202:77 -/
+    Source: 'arch-x86/core/src/segments.rs', lines 204:0-204:77 -/
 @[global_simps, irreducible]
 def segments._ : Result Unit := do
   let i ← core.mem.size_of (Array Std.U32 6#usize)
   massert (i = segments.ESPFIX_SLOT_BYTES)
 
 /-- [arch_x86_core::segments::prepare_return]:
-    Source: 'arch-x86/core/src/segments.rs', lines 208:0-242:1
+    Source: 'arch-x86/core/src/segments.rs', lines 210:0-244:1
     Visibility: public -/
 def segments.prepare_return
   {H : Type _} {Clause0_Slot : Type _} {Clause0_Guard : Type _}
@@ -15218,19 +15282,19 @@ def segments.prepare_return
             ok (ctx, { frame with rip := i6, rsp := 0#u64 })
 
 /-- [arch_x86_core::trap::LAST_IDT_VECTOR]
-    Source: 'arch-x86/core/src/trap.rs', lines 10:0-10:52 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 11:0-11:52 -/
 @[global_simps, irreducible]
 def trap.LAST_IDT_VECTOR : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 trap.IDT_ENTRIES)
   i - 1#u64
 
 /-- [arch_x86_core::trap::SPURIOUS_IRQ]
-    Source: 'arch-x86/core/src/trap.rs', lines 14:0-14:35
+    Source: 'arch-x86/core/src/trap.rs', lines 15:0-15:35
     Visibility: public -/
 @[global_simps, irreducible] def trap.SPURIOUS_IRQ : Std.U64 := 63#u64
 
 /-- [arch_x86_core::trap::normalize_vector_core]:
-    Source: 'arch-x86/core/src/trap.rs', lines 20:0-22:1
+    Source: 'arch-x86/core/src/trap.rs', lines 21:0-23:1
     Visibility: public -/
 def trap.normalize_vector_core (raw : Std.U64) : Result Std.U64 := do
   if raw = trap.SYSCALL
@@ -15239,14 +15303,14 @@ def trap.normalize_vector_core (raw : Std.U64) : Result Std.U64 := do
        ok (raw &&& i)
 
 /-- [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::IrqController}::clone]:
-    Source: 'arch-x86/core/src/trap.rs', lines 25:15-25:20
+    Source: 'arch-x86/core/src/trap.rs', lines 26:15-26:20
     Visibility: public -/
 def trap.IrqController.Insts.CoreCloneClone.clone
   (self : trap.IrqController) : Result trap.IrqController := do
   ok self
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::IrqController}]
-    Source: 'arch-x86/core/src/trap.rs', lines 25:15-25:20 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 26:15-26:20 -/
 @[reducible]
 def trap.IrqController.Insts.CoreCloneClone : core.clone.Clone
   trap.IrqController := {
@@ -15254,7 +15318,7 @@ def trap.IrqController.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::Copy for arch_x86_core::trap::IrqController}]
-    Source: 'arch-x86/core/src/trap.rs', lines 25:9-25:13 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 26:9-26:13 -/
 @[reducible]
 def trap.IrqController.Insts.CoreMarkerCopy : core.marker.Copy
   trap.IrqController := {
@@ -15262,7 +15326,7 @@ def trap.IrqController.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::IrqController> for arch_x86_core::trap::IrqController}]
-    Source: 'arch-x86/core/src/trap.rs', lines 25:22-25:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 26:22-26:31 -/
 @[reducible]
 impl_def trap.IrqController.Insts.CoreCmpPartialEqIrqController :
   core.cmp.PartialEq trap.IrqController trap.IrqController := {
@@ -15272,14 +15336,14 @@ impl_def trap.IrqController.Insts.CoreCmpPartialEqIrqController :
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::StructuralPartialEq for arch_x86_core::trap::IrqController}]
-    Source: 'arch-x86/core/src/trap.rs', lines 25:22-25:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 26:22-26:31 -/
 @[reducible]
 def trap.IrqController.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq trap.IrqController := {
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::Eq for arch_x86_core::trap::IrqController}]
-    Source: 'arch-x86/core/src/trap.rs', lines 25:33-25:35 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 26:33-26:35 -/
 @[reducible]
 impl_def trap.IrqController.Insts.CoreCmpEq : core.cmp.Eq trap.IrqController
   := {
@@ -15289,28 +15353,28 @@ impl_def trap.IrqController.Insts.CoreCmpEq : core.cmp.Eq trap.IrqController
 }
 
 /-- [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::Privilege}::clone]:
-    Source: 'arch-x86/core/src/trap.rs', lines 35:15-35:20
+    Source: 'arch-x86/core/src/trap.rs', lines 36:15-36:20
     Visibility: public -/
 def trap.Privilege.Insts.CoreCloneClone.clone
   (self : trap.Privilege) : Result trap.Privilege := do
   ok self
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::Privilege}]
-    Source: 'arch-x86/core/src/trap.rs', lines 35:15-35:20 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 36:15-36:20 -/
 @[reducible]
 def trap.Privilege.Insts.CoreCloneClone : core.clone.Clone trap.Privilege := {
   clone := trap.Privilege.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::Copy for arch_x86_core::trap::Privilege}]
-    Source: 'arch-x86/core/src/trap.rs', lines 35:9-35:13 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 36:9-36:13 -/
 @[reducible]
 def trap.Privilege.Insts.CoreMarkerCopy : core.marker.Copy trap.Privilege := {
   cloneInst := trap.Privilege.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::Privilege> for arch_x86_core::trap::Privilege}]
-    Source: 'arch-x86/core/src/trap.rs', lines 35:22-35:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 36:22-36:31 -/
 @[reducible]
 impl_def trap.Privilege.Insts.CoreCmpPartialEqPrivilege : core.cmp.PartialEq
   trap.Privilege trap.Privilege := {
@@ -15320,14 +15384,14 @@ impl_def trap.Privilege.Insts.CoreCmpPartialEqPrivilege : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::StructuralPartialEq for arch_x86_core::trap::Privilege}]
-    Source: 'arch-x86/core/src/trap.rs', lines 35:22-35:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 36:22-36:31 -/
 @[reducible]
 def trap.Privilege.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq trap.Privilege := {
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::Eq for arch_x86_core::trap::Privilege}]
-    Source: 'arch-x86/core/src/trap.rs', lines 35:33-35:35 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 36:33-36:35 -/
 @[reducible]
 impl_def trap.Privilege.Insts.CoreCmpEq : core.cmp.Eq trap.Privilege := {
   partialEqInst := trap.Privilege.Insts.CoreCmpPartialEqPrivilege
@@ -15336,28 +15400,28 @@ impl_def trap.Privilege.Insts.CoreCmpEq : core.cmp.Eq trap.Privilege := {
 }
 
 /-- [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::EntryPath}::clone]:
-    Source: 'arch-x86/core/src/trap.rs', lines 52:9-52:14
+    Source: 'arch-x86/core/src/trap.rs', lines 53:9-53:14
     Visibility: public -/
 def trap.EntryPath.Insts.CoreCloneClone.clone
   (self : trap.EntryPath) : Result trap.EntryPath := do
   ok self
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::clone::Clone for arch_x86_core::trap::EntryPath}]
-    Source: 'arch-x86/core/src/trap.rs', lines 52:9-52:14 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 53:9-53:14 -/
 @[reducible]
 def trap.EntryPath.Insts.CoreCloneClone : core.clone.Clone trap.EntryPath := {
   clone := trap.EntryPath.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::Copy for arch_x86_core::trap::EntryPath}]
-    Source: 'arch-x86/core/src/trap.rs', lines 52:16-52:20 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 53:16-53:20 -/
 @[reducible]
 def trap.EntryPath.Insts.CoreMarkerCopy : core.marker.Copy trap.EntryPath := {
   cloneInst := trap.EntryPath.Insts.CoreCloneClone
 }
 
 /-- [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::EntryPath> for arch_x86_core::trap::EntryPath}::eq]:
-    Source: 'arch-x86/core/src/trap.rs', lines 52:22-52:31
+    Source: 'arch-x86/core/src/trap.rs', lines 53:22-53:31
     Visibility: public -/
 def trap.EntryPath.Insts.CoreCmpPartialEqEntryPath.eq
   (self : trap.EntryPath) (other : trap.EntryPath) : Result Bool := do
@@ -15388,7 +15452,7 @@ def trap.EntryPath.Insts.CoreCmpPartialEqEntryPath.eq
   else ok false
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::PartialEq<arch_x86_core::trap::EntryPath> for arch_x86_core::trap::EntryPath}]
-    Source: 'arch-x86/core/src/trap.rs', lines 52:22-52:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 53:22-53:31 -/
 @[reducible]
 impl_def trap.EntryPath.Insts.CoreCmpPartialEqEntryPath : core.cmp.PartialEq
   trap.EntryPath trap.EntryPath := {
@@ -15398,21 +15462,21 @@ impl_def trap.EntryPath.Insts.CoreCmpPartialEqEntryPath : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::marker::StructuralPartialEq for arch_x86_core::trap::EntryPath}]
-    Source: 'arch-x86/core/src/trap.rs', lines 52:22-52:31 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 53:22-53:31 -/
 @[reducible]
 def trap.EntryPath.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq trap.EntryPath := {
 }
 
 /-- [arch_x86_core::trap::{impl core::cmp::Eq for arch_x86_core::trap::EntryPath}::assert_fields_are_eq]:
-    Source: 'arch-x86/core/src/trap.rs', lines 52:33-52:35
+    Source: 'arch-x86/core/src/trap.rs', lines 53:33-53:35
     Visibility: public -/
 def trap.EntryPath.Insts.CoreCmpEq.assert_fields_are_eq
   (self : trap.EntryPath) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [arch_x86_core::trap::{impl core::cmp::Eq for arch_x86_core::trap::EntryPath}]
-    Source: 'arch-x86/core/src/trap.rs', lines 52:33-52:35 -/
+    Source: 'arch-x86/core/src/trap.rs', lines 53:33-53:35 -/
 @[reducible]
 def trap.EntryPath.Insts.CoreCmpEq : core.cmp.Eq trap.EntryPath := {
   partialEqInst := trap.EntryPath.Insts.CoreCmpPartialEqEntryPath
@@ -15420,7 +15484,7 @@ def trap.EntryPath.Insts.CoreCmpEq : core.cmp.Eq trap.EntryPath := {
 }
 
 /-- [arch_x86_core::trap::entry_path]:
-    Source: 'arch-x86/core/src/trap.rs', lines 60:0-72:1
+    Source: 'arch-x86/core/src/trap.rs', lines 61:0-73:1
     Visibility: public -/
 def trap.entry_path
   (raw : Std.U64) (cs : Std.U64) (vm86 : Bool) (wide : Bool) :
