@@ -1,12 +1,39 @@
 /-!
 # `arch-abi` Abstract Machine Specification (`ArchAbiSpec`)
 
-Pure, architecture-independent specification of `arch-abi` (`arch-abi/src/`):
-- **No** x86 page tables, **no** privilege rings, **no** Copy-on-Write, **no** refcounts.
-- `privatePage` belongs exclusively to one address space by value (`userFork` copies it).
-- `sharedPage` explicitly aliases an authorized frame in `sharedRam`.
-- Every mapping op is bounded to a single 2 MiB (512-page) leaf PT window (`withinPtWindow`).
-- `fx` is passed explicitly into `execute` (no separate `switch_fx` state).
+## What this file is
+
+This file is the **ground-truth specification** of the boundary between the
+architecture-independent Ring-1 kernel and any architecture backend (`arch-x86`,
+`arch-interp`, etc.).  You can read it without knowing anything about x86 page
+tables, GDTs, or Lean tactics.
+
+### Mental model in 5 bullets
+
+1. **No x86 details here.** There are no page tables, no privilege rings, no
+   Copy-on-Write (COW), no reference counts, and no TLBs.  Those are all
+   implementation details inside `arch-x86` that [TopLevel.lean](TopLevel.lean)
+   proves refine this simpler model.
+2. **Each address space is just a map `va ↦ PageState`.** A user virtual page is
+   either `absent`, `intercepted`, a `privatePage` (owned by value — `userFork`
+   conceptually copies its data), or a `sharedPage` (explicitly aliasing an
+   authorized physical frame in `sharedRam`).
+3. **Why sandboxing falls out of refinement:** Because `Execute` can only modify
+   mapped writable user pages in the `active` space (`writePage`), proving that
+   `arch-x86` refines `ArchAbiSpec` *automatically* implies Ring-3 guest code
+   cannot corrupt Ring-0/Ring-1 memory or another process's private pages.
+4. **Why preemption falls out of refinement:** `Execute` is indexed by a finite
+   step budget; at `budget = 0` it *must* exit with `KernelEvent.irq`. On x86,
+   that forces `arch-x86` to keep `IF = 1` and `IOPL < 3` on every Ring-3 exit
+   so the guest can never execute `CLI` or block timer interrupts.
+5. **Correspondence to Rust (`arch-abi/src/`):**
+   - `validUserPage` / `withinPtWindow` ↔ `arch_abi::mapping::UserPage`
+   - `Protection`, `CacheMode`, `Edit` ↔ `arch_abi::mapping::{Protection, CacheMode, EditOp}`
+   - `mapRange`, `editRange`, `activate`, `userFork`, `freeUserPages` ↔ `arch_abi::Memory`
+   - `Execute`, `KernelEvent` ↔ `arch_abi::KernelEvent` / `arch_call::EXECUTE`
+
+---
+## Section 1: User Virtual Addresses, Protections, and Page States
 -/
 
 namespace ArchAbiSpec
@@ -15,7 +42,11 @@ namespace ArchAbiSpec
 def PAGE_SIZE : Nat := 4096
 def PT_WINDOW_PAGES : Nat := 512
 
-/-- Valid user virtual page address, matching `arch_abi::mapping::UserPage::new`. -/
+/-- Valid user virtual page address, matching `arch_abi::mapping::UserPage::new`.
+    Must be 4 KiB-aligned (`va & 0xFFF = 0`) and lie in either:
+    - the low 32-bit user half `[0, 3 GiB)` (`va < 0xC000_0000`), or
+    - the high 64-bit canonical user range `[512 GiB, 128 TiB)` (`2^39 ≤ va < 2^47`).
+    The kernel lives in `[3 GiB, 4 GiB)` (`0xC000_0000 .. 0xFFFF_FFFF`), which is excluded. -/
 def validUserPage (va : BitVec 64) : Prop :=
   va &&& 0xFFF#64 = 0#64 ∧
   (va.toNat < 0xC000_0000 ∨ (2 ^ 39 ≤ va.toNat ∧ va.toNat < 2 ^ 47))
@@ -64,6 +95,18 @@ inductive Edit where
   | intercept
   | unmap
   deriving DecidableEq, Repr
+
+/-!
+## Section 2: Abstract Machine State & Well-Formedness
+
+The entire observable memory state of the OS across all user address spaces is
+captured by `State SpaceId Data`:
+- `active` — which user address space is currently loaded on the CPU.
+- `spaces sid va` — the abstract `PageState` at virtual page `va` in space `sid`.
+- `sharedRam frame` — contents of shared / device frames (aliased by `sharedPage`).
+- `sharedResources frame` — set of physical frames the kernel authorized for sharing.
+- `zeroData` — the all-zero 4 KiB page (used by `reserveZero` and `discard`).
+-/
 
 /-- Architecture-independent user-space state. -/
 structure State (SpaceId Data : Type) where
@@ -119,9 +162,18 @@ def applyEdit {Data : Type} (zero : Data) (op : Edit) (cur : PageState Data) : P
   | .intercept => .intercepted
   | .unmap => .absent
 
--- ============================================================================
--- Abstract `arch_abi::Memory` Operations
--- ============================================================================
+/-!
+## Section 3: Abstract `arch_abi::Memory` Operations
+
+Every kernel memory call has a direct, pure functional meaning on `State`:
+- `mapPage` / `mapRange` — replace 1 or `count` consecutive pages in `active`.
+- `editPage` / `editRange` — apply an `Edit` (`reserveZero`, `protect`, `discard`,
+  `intercept`, `unmap`) to 1 or `count` consecutive pages in `active`.
+- `activate` — switch `active` to another address space.
+- `userFork` — snapshot `active` into `child` (private pages copied by value!).
+- `freeUserPages` — unmap every user page in `active`.
+- `writePage` — write to a writable mapped page in `active` (fails on read-only/unmapped).
+-/
 
 /-- `Memory::map_pages` (single page step): replace `va` in `active`. -/
 def mapPage {SpaceId Data : Type} [DecidableEq SpaceId]
@@ -203,9 +255,16 @@ def writePage {SpaceId Data : Type} [DecidableEq SpaceId]
       some { s with sharedRam := fun fr => if fr = f then data else s.sharedRam fr }
   | _ => none
 
--- ============================================================================
--- Core Abstract Properties (Invariant Preservation & Private-Memory Isolation)
--- ============================================================================
+/-!
+## Section 4: Core Abstract Properties (Invariant Preservation & Isolation)
+
+These short, self-contained theorems sanity-check the specification itself:
+1. Every memory operation preserves `WellFormed` (never creates an unauthorized
+   shared mapping or a mapping outside valid user virtual addresses).
+2. `writePage_private_isolates_other_spaces` & `fork_then_write_private_isolates_child`:
+   writing to a private page in `active` **never** changes what any other address
+   space (including a freshly forked child) reads.
+-/
 
 theorem mapPage_preserves_wellFormed {SpaceId Data : Type} [DecidableEq SpaceId]
     {s : State SpaceId Data} {va : BitVec 64} {m : PageMapping Data}
@@ -310,9 +369,17 @@ theorem fork_then_write_private_isolates_child {SpaceId Data : Type} [DecidableE
   rw [hiso]
   simp [readPage, userFork]
 
--- ============================================================================
--- Abstract Bounded Guest Execution (`execute` & `KernelEvent`)
--- ============================================================================
+/-!
+## Section 5: Abstract Bounded Guest Execution (`Execute` & `KernelEvent`)
+
+`Execute budget s s' ev` specifies what a guest (Ring-3 process) is allowed to do
+between entering `execute` and returning to Ring 1 with `ev : KernelEvent`:
+- At each step it may either do internal CPU work (`stepNop`), write to a mapped
+  writable user page in `active` (`stepWrite`), or exit with a `KernelEvent` (`exitEarly`).
+- It can **never** modify another space's private pages, kernel memory, or page tables.
+- When `budget` reaches `0`, it **must** yield `KernelEvent.irq` (`budgetExpired`),
+  modeling hardware timer preemption (or `arch-interp` cycle-slice expiration).
+-/
 
 /-- Kernel-visible exit event from `execute`, matching `arch_abi::KernelEvent`.
     `irq` represents external preemption / cycle-budget exhaustion (on `arch-interp`,

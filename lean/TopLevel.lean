@@ -1,15 +1,59 @@
 /-
-  TopLevel.lean
-  =============
-  ONE SINGLE, AIRTIGHT TOP-LEVEL REFINEMENT CONTRACT: `arch-x86-core` → `ArchAbiSpec`.
+# Top-Level Refinement Contract: `arch-x86-core` → `ArchAbiSpec`
 
-  How to audit this file without trusting anyone:
-    1. Read `BootEntryPrecondition` (the single boot assumption: `CR0.PE = 1, CR0.PG = 0`).
-    2. Read `structure ArchX86RefinesArchAbi` — every `arch-abi` operation (`boot`,
-       `map_pages`/`replace`, `edit_mappings`, bounded `Execute`, `fork`/`activate`/`clean`,
-       64-bit `high_paging`, `write_user_bytes`) with exact `ArchAbiSpec` postconditions.
-    3. Run `./tools/audit_lean.sh`. Lean's own kernel prints every remaining
-       `TopLevel.todo_*` axiom. The full refinement proof is complete iff 0 remain.
+## How to read and audit this file (in 5 minutes, without trusting anyone)
+
+This file is the **single entry point** for the formal verification of RetroOS's
+Ring-0 x86 micro-hypervisor (`arch-x86/core/`), translated from Rust to Lean 4
+via Aeneas (`ArchX86Core`).
+
+### The big picture
+
+```
+  Rust source (arch-x86/core/src/*.rs)
+       │  (Aeneas translation)
+       ▼
+  arch_x86_core.*  ── operating on ──▶  GenericHw E   (x86 RAM, CR0/CR2/CR3/CR4, TLB, EFER.LMA, refs)
+                                             │
+                                             │  absGenericHw  (abstraction function)
+                                             ▼
+                                        ArchAbiSpec.State  (pure OS spec: va ↦ PageState, no x86)
+```
+
+Everything we prove has the same shape:
+> **If** the concrete x86 hardware state `ctx.hw` satisfies the page-table invariant
+> `GenericInv ctx.hw`, **then** running the real Aeneas-extracted Rust function
+> succeeds, preserves `GenericInv`, and transforms `absGenericHw ctx.hw` exactly as
+> specified by [ArchAbiSpec.lean](ArchAbiSpec.lean).
+
+### Glossary of key symbols & x86 constants
+
+| Symbol / constant | Plain-English meaning |
+|---|---|
+| `GenericHw E` | Hardware model parameterized by page-table entry type `E` (`Entry32` = 32-bit Legacy 2-level, `Entry64` = PAE 3-level or Compat/Long 4-level). |
+| `GenericInv hw` | Structural x86 invariant: `CR0.PG = 1`, `CR4.PAE` matches `E`, recursive self-map slot valid, page tables disjoint from user data / `rootFrame` / `zeroFrame` / kernel frames, TLB coherent with hardware page walk. |
+| `absGenericHw hw` | Abstraction function mapping concrete x86 page tables + RAM to an `ArchAbiSpec.State Unit (Nat → BitVec 64)`. |
+| `GdtSafe gdt` | GDT safety invariant: Ring-3 segments cannot escalate privilege or corrupt TSS/LDT descriptors. |
+| `KernelRootValid hw` | Kernel master page-directory/PDPT slots are valid when reloading on a `kernel_generation` bump. |
+| `3221225472` (`0xC000_0000`) | 3 GiB boundary — end of the low 32-bit user address space (`786432` pages of 4 KiB). |
+| `3232759808` (`0xC0B0_0000`) | `KERNEL_BASE` — Ring-1 kernel virtual base address (Ring-1 buffers must be `≥ KERNEL_BASE`). |
+| `549755813888` (`2^39`) | `high_paging::START` (512 GiB) — start of the 64-bit high user canonical range (`PML4[1..255]`). |
+| `0x20000` | `EFLAGS.VM` (VM86 mode bit). `cs & 3 = 1` is Ring 1; `cs & 3 = 3` is Ring 3. |
+| `0x30` | `USER_CS64 & ~3` — `#NP(0x30)` error code when a PAE guest executes `jmp far 0x33:target64`. |
+
+### What is trusted & what is still `sorry`
+
+Run `./tools/audit_lean.sh` (or inspect `#print axioms` at the bottom of this file):
+- **Standard Lean axioms (3):** `propext`, `Classical.choice`, `Quot.sound`.
+- **Rust/Aeneas FFI axioms (2):** `hardware.address_of` and `core.mem.size_of` (opaque in Aeneas).
+- **Lean `bv_decide` compiler-trust axioms:** bit-vector SAT proofs checked via Lean's native evaluator.
+- **Trusted boot assumption:** `BootEntryPrecondition` (`CR0.PE = 1, CR0.PG = 0` on entry from `boot.asm`).
+- **Explicit, auditable `sorry`s (3 total, zero hidden callback hypotheses):**
+  1. `MultiPageRefinement.replace_mappings_multi_concrete` (bridging single-page `replace_low_page` across iterations `0 .. n-1`).
+  2. `MultiPageRefinement.edit_mappings_multi_concrete` (bridging single-page `edit_mappings` across iterations for all `EditOp`s).
+  3. `ExecuteExtensions.dispatch_guest_pf_resolved_concrete` (bridging `handle_low_pf` → `resolve_low_pf_core` COW resolution to `GenericInv`).
+
+---
 -/
 import ArchX86Core
 import ArchAbiSpec
@@ -41,8 +85,14 @@ open X86.IntelCpu X86.PageWalk X86.Ring3Isolation
 
 namespace TopLevel
 
--- ============================================================================
--- 0. Trusted Boot-Entry Hardware Precondition (the ONLY boot assumption)
+/-!
+## Section 1: Trusted Boot-Entry Assumption & Hardware Paging Enablement
+
+The bootloader (`boot.asm`) hands control to `arch-x86-core` in 32-bit Protected
+Mode (`CR0.PE = 1`) with Paging OFF (`CR0.PG = 0`).  `enable_legacy_hw_spec` and
+`enable_pae_hw_spec` prove that `boot_paging::enable_{legacy,pae}_hw` turns on
+`CR0.PG = 1`, `CR0.WP = 1`, `CR3 := root_phys`, and (for PAE) `CR4.PAE = 1`.
+-/
 --    The bootloader (`boot.asm`) enters `arch-x86-core` in 32-bit Protected
 --    Mode (`CR0.PE = 1`) with Paging OFF (`CR0.PG = 0`).
 -- ============================================================================
@@ -124,16 +174,39 @@ theorem enable_pae_hw_spec
   · change (((hw.cr0.bv ||| 0x8000_0000#32) ||| 0x0001_0000#32) &&& 0x0001_0000#32) = 0x0001_0000#32
     generalize hw.cr0.bv = c; clear * -; bv_decide
 
--- ============================================================================
--- 1. Zero Remaining `todo_*` Obligations!
---    All 3 former `TopLevel.todo_*` axioms (`todo_high_paging_pf_and_fill_refines`,
---    `todo_execute_dispatch_refines`, `todo_boot_establishes_inv`) have been
---    discharged by `HighPfRefinement`, `ExecuteRefinement`, and `BootRefinement`.
--- ============================================================================
+/-!
+## Section 2: The Single Top-Level Refinement Contract (`ArchX86RefinesArchAbi`)
 
--- ============================================================================
--- 2. The Single Top-Level Refinement Contract (`ArchX86RefinesArchAbi`)
--- ============================================================================
+`ArchX86RefinesArchAbi` bundles all 10 properties of `arch-x86-core` into one
+record so you can audit the entire specification in one place:
+
+1. **`boot_init`** — Legacy & PAE boot from `CR0.PE = 1, CR0.PG = 0` establishes
+   `CR0.PG = 1 ∧ GenericInv ∧ GdtSafe`.
+2. **`dispatch_ring3_rflags`** — Every Ring-3 / VM86 exit from `dispatch.dispatch`
+   enforces `IOPL = 1 < CPL = 3` and `IF = 1` (guest can never `CLI` or block IRQs).
+3. **`gdt_ldt_tls_safe`** — User-controlled `load_ldt` and `set_tls_entry` always
+   preserve `GdtSafe`.
+4. **`ring1_containment`** — Ring-1 `guest_frame` pointers below `KERNEL_BASE`
+   and disallowed `WRMSR` indices are always rejected.
+5. **`map_replace_dispatch`** — Multi-page `replace_mappings` (arbitrary `n` pages,
+   all 3 paging modes) refines `ArchAbiSpec.mapRange` and preserves `GenericInv`;
+   `refresh_kernel_mappings_for` handles arbitrary `kernel_generation` updates.
+6. **`edit_mappings_dispatch`** — Multi-page `edit_mappings` (arbitrary `count`,
+   all `EditOp`s: `Intercept`, `Unmap`, `Protect`, `Discard`, all 3 paging modes)
+   refines `ArchAbiSpec.editRange` and preserves `GenericInv`.
+7. **`execute_refines_arch_abi`** — Guest traps through `dispatch.dispatch` (both
+   `Mode32` and `Mode64` guests, arbitrary `kernel_generation`) refine
+   `ArchAbiSpec.Execute` across normal traps, concrete `#PF` escalation, concrete
+   `#PF` COW resolution, and `#NP(0x30)` `PAE → Compat` promotion.
+8. **`fork_activate_clean`** — `fork_current` preserves `absGenericHw`;
+   `free_user_pages` refines `ArchAbiSpec.freeUserPages` (all 3 paging modes).
+9. **`high_paging_64`** — 64-bit `resolve_high_pf_core` preserves `GenericInv`,
+   `HighTlbClean`, `absGenericHw`, and `ctx.state`, and resolves `some p` to the
+   exact 4-level hardware page-table walk `highWalkPage`.
+10. **`reflect_and_isr_ring1`** — Ring-3 trap reflection writes only to Ring 1's
+    kernel-aliased `Request.Trap` (never touching user memory or `ctx`), escalates
+    on nested handler-stack faults, and `isr_handler_ring1` routes hardware IRQs.
+-/
 
 /-- **THE SINGLE TOP-LEVEL CONTRACT**:
     `arch-x86-core` refines `ArchAbiSpec` across all 3 x86 paging modes
@@ -594,9 +667,14 @@ structure ArchX86RefinesArchAbi : Prop where
           (do let t ← arch_x86_core.dispatch.ack_and_queue_irq HI ctx.hw (UScalar.cast .U8 regs.int_num)
               ok ({ ctx with hw := t }, regs, request)))
 
--- ============================================================================
--- 3. THE SINGLE TOP-LEVEL THEOREM
--- ============================================================================
+/-!
+## Section 3: Proof of `ArchX86RefinesArchAbi`
+
+Each field below simply instantiates the corresponding verified theorem from the
+supporting proof modules (`BootRefinement`, `SupervisorProofs`, `Ring3Isolation`,
+`MultiPageRefinement`, `KernelGenRefinement`, `ExecuteRefinement`,
+`ExecuteExtensions`, `ForkCleanRefinement`, `HighPfRefinement`).
+-/
 
 theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
   boot_init :=
@@ -682,13 +760,25 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
        reflect_or_escalate_no_trap_regs_escalates HI EI ctx regs vec err cr2,
      fun HI EI ctx regs req hno hirq => isr_handler_ring1_hw_irq_routes HI EI ctx regs req hno hirq⟩
 
--- ============================================================================
--- 4. Non-Tautological Unified Step Relation & Multi-Step Trace Theorem
---    Notice: `ArchStep` carries ONLY concrete operational preconditions + the
---    actual Rust-extracted transition (`= ok ...`) — NO `GenericInv → GenericInv`
---    and NO `absGenericHw` fields! `arch_x86_step_refines` genuinely invokes
---    our concrete refinement theorems on every single constructor.
--- ============================================================================
+/-!
+## Section 4: Non-Tautological Multi-Step Trace Refinement (`ArchStep` & `ArchTrace`)
+
+Proving each operation preserves `GenericInv` in isolation is not enough — we
+also want a theorem over **arbitrary finite runs** of interleaved kernel calls
+and guest traps.
+
+- `ArchStep ctx ctx' rel` records a single concrete transition (`refreshKernel`,
+  `replaceMulti`, `guestExecute`, `guestPfEscalate`, `forkCurrent`,
+  `freeUserPages`) carrying **only** its concrete operational preconditions and
+  the actual Rust-extracted call (`= ok ...`) — **no** `GenericInv → GenericInv`
+  or `absGenericHw` fields!
+- `arch_x86_step_refines` proves that every `ArchStep` preserves `GenericInv`
+  and establishes `rel (absGenericHw ctx.hw) (absGenericHw ctx'.hw)` by genuinely
+  invoking our concrete refinement theorems.
+- `arch_x86_trace_refines` inducts over `ArchTrace` (any finite sequence of
+  `ArchStep`s) starting from any `GenericInv` state (such as the post-boot state
+  produced by `boot_init`).
+-/
 
 abbrev AbsState := ArchAbiSpec.State Unit (Nat → BitVec 64)
 
