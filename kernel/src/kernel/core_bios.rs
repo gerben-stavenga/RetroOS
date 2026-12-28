@@ -546,7 +546,7 @@ impl<A: Core> NativeBiosWorkspace<A> {
         // Preserve the physical VGA aperture, ROM and firmware-reserved RAM.
         // Hardware decoding and protection determine their actual permissions.
         map_physical(machine, CONVENTIONAL_PAGES, 0x60, CONVENTIONAL_PAGES as u64,
-            arch_abi::MAP_PHYS_CACHE_DISABLE);
+            crate::kernel::memory::MAP_PHYS_CACHE_DISABLE);
         let mut bios_space = A::AddressSpace::default();
         crate::kernel::memory::fork(machine, &mut bios_space);
         machine.free_user_pages();
@@ -840,7 +840,7 @@ impl<A: Core> NativeBiosWorkspace<A> {
                 0xA0000 >> 12,
                 0x10,
                 physical >> 12,
-                arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+                crate::kernel::memory::MAP_PHYS_CACHE_DISABLE | crate::kernel::memory::MAP_PHYS_FOREIGN,
             );
         } else {
             let granularity = state.mode.window_granularity_kb;

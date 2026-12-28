@@ -551,7 +551,7 @@ fn install_aperture<A: crate::Core>(
             usize::from(range.start_page),
             usize::from(range.end_page - range.start_page),
             0,
-            arch_abi::MAP_MMIO,
+            crate::kernel::memory::MAP_MMIO,
         ),
     }
 }
@@ -734,7 +734,7 @@ fn map_native_lfb<A: crate::Core>(
         SVGA_LFB_BASE >> 12,
         pages,
         u64::from(mode.physical_base) >> 12,
-        arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+        crate::kernel::memory::MAP_PHYS_CACHE_DISABLE | crate::kernel::memory::MAP_PHYS_FOREIGN,
     );
     debug_assert_eq!(offset, 0, "VBE LFB aperture must be page aligned");
 }
@@ -919,7 +919,7 @@ pub(crate) fn select_native_svga_aperture<A: crate::Core>(
                 A0000 >> 12,
                 WINDOW_PAGES,
                 (physical >> 12) as u64,
-                arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+                crate::kernel::memory::MAP_PHYS_CACHE_DISABLE | crate::kernel::memory::MAP_PHYS_FOREIGN,
             );
         }
     }

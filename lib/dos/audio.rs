@@ -1028,6 +1028,76 @@ pub(crate) fn mpu_uart_write(val: u8) {
     }
 }
 
+/// If the emulated GUS is present, return its base I/O port (`0x240` etc.) so
+/// Ring-3 burst execution can coalesce GUS DRAM uploads and register loops.
+#[inline(always)]
+pub(crate) fn gus_burst_base() -> Option<u16> {
+    let st = state_mut();
+    let gus = st.gus.as_ref()?;
+    if gus.present { Some(gus.base) } else { None }
+}
+
+/// Handle a GUS port write inside a Ring-3 burst. Returns `Ok(true)` if
+/// handled without raising an IRQ, `Ok(false)` if not a GUS burst port, or
+/// `Err(())` if an IRQ was raised and the burst should yield immediately.
+#[inline(always)]
+pub(crate) fn gus_burst_out(
+    port: u16,
+    val: u16,
+    word: bool,
+    vpic: &mut pc_chipset::vpic::VirtualPic,
+) -> Result<bool, ()> {
+    let st = state_mut();
+    let Some(gus) = st.gus.as_mut() else { return Ok(false) };
+    if !gus.present || !gus.owns(port) || (word && !gus.owns(port.wrapping_add(1))) {
+        return Ok(false);
+    }
+    let lo = val as u8;
+    gus.card.port_out(port, lo);
+    if port == gus.base.wrapping_add(0x0B)
+        && let Some(irq) = gus.card.programmed_irq()
+        && irq != gus.irq
+    {
+        gus.irq = irq;
+    }
+    if word {
+        let hi = (val >> 8) as u8;
+        let p1 = port.wrapping_add(1);
+        gus.card.port_out(p1, hi);
+        if p1 == gus.base.wrapping_add(0x0B)
+            && let Some(irq) = gus.card.programmed_irq()
+            && irq != gus.irq
+        {
+            gus.irq = irq;
+        }
+    }
+    gus.service_dma(&st.dma);
+    if gus.card.take_irq() && gus.irq < 16 {
+        vpic.raise(gus.irq);
+        return Err(());
+    }
+    Ok(true)
+}
+
+/// Handle a GUS port read inside a Ring-3 burst.
+#[inline(always)]
+pub(crate) fn gus_burst_in(port: u16, word: bool) -> Option<u32> {
+    let st = state_mut();
+    let gus = st.gus.as_mut()?;
+    if !gus.present || !gus.owns(port) {
+        return None;
+    }
+    let lo = u32::from(gus.card.port_in(port));
+    if !word {
+        return Some(lo);
+    }
+    let p1 = port.wrapping_add(1);
+    if !gus.owns(p1) {
+        return None;
+    }
+    Some(lo | (u32::from(gus.card.port_in(p1)) << 8))
+}
+
 pub(crate) fn port_in(port: u16, now_ns: u64) -> Option<u8> {
     let st = state_mut();
     let gus = st.gus_mut();

@@ -1598,19 +1598,28 @@ fn execute(
             };
             regs.set_flags32(alu_result(regs.flags32(), Alu::And, left, value, size).1);
         }
-        Operation::ShiftRegister {
+        Operation::ShiftOperand {
             shift,
-            register: destination,
+            destination,
             count,
             size,
         } => {
             let count = u32::from(count & 31);
             if count != 0 {
                 let bits = size.bytes() * 8;
-                if count >= bits {
+                let sign = 1u32 << (bits - 1);
+                let mask = sign | (sign - 1);
+                let is_rotate = matches!(shift, Shift::RotateLeft | Shift::RotateRight);
+                if !is_rotate && count >= bits {
                     return Err(Stop::Unsupported);
                 }
-                let old = register(regs, destination, size);
+                let (old, mem_addr) = if let Some(reg) = destination {
+                    (register(regs, reg, size), 0u64)
+                } else {
+                    let address = memory_address(regs, segments, decoded, operand, size, false)?;
+                    let val = read(bus, refresh, Access::Read { destination: None }, address, size)?;
+                    (val, address)
+                };
                 let (value, carry) = match shift {
                     Shift::Left => (old << count, old & (1 << (bits - count)) != 0),
                     Shift::DoubleLeft(source) => (
@@ -1618,20 +1627,46 @@ fn execute(
                         old & (1 << (bits - count)) != 0,
                     ),
                     Shift::Right => (old >> count, old & (1 << (count - 1)) != 0),
+                    Shift::RotateLeft => {
+                        let eff = count % bits;
+                        let v = if eff == 0 {
+                            old
+                        } else {
+                            ((old << eff) | (old >> (bits - eff))) & mask
+                        };
+                        (v, v & 1 != 0)
+                    }
+                    Shift::RotateRight => {
+                        let eff = count % bits;
+                        let v = if eff == 0 {
+                            old
+                        } else {
+                            ((old >> eff) | (old << (bits - eff))) & mask
+                        };
+                        (v, v & sign != 0)
+                    }
                 };
-                let sign = 1 << (bits - 1);
-                let value = value & (sign | (sign - 1));
-                let mut flags = status_flags(regs.flags32(), value, sign);
+                let value = value & mask;
+                let mut flags = if is_rotate {
+                    regs.flags32()
+                } else {
+                    status_flags(regs.flags32(), value, sign)
+                };
                 flags = (flags & !CF_FLAG) | u32::from(carry) * CF_FLAG;
                 if count == 1 {
                     let overflow = match shift {
                         Shift::Right => old & sign != 0,
+                        Shift::RotateRight => ((value & sign) != 0) != ((value & (sign >> 1)) != 0),
                         _ => (value & sign != 0) != carry,
                     };
                     flags = (flags & !OF_FLAG) | u32::from(overflow) * OF_FLAG;
                 }
                 regs.set_flags32(flags);
-                set_register(regs, destination, size, value);
+                if let Some(reg) = destination {
+                    set_register(regs, reg, size, value);
+                } else {
+                    write(bus, refresh, mem_addr, size, value)?;
+                }
             }
         }
         Operation::LoadZeroExtend {

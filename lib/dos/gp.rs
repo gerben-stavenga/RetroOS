@@ -358,11 +358,19 @@ pub(crate) extern "C" fn dos_bp_run() -> ! {
     crate::burst::resume_user_frame(&regs);
 }
 
+const _: () = assert!(core::mem::offset_of!(dos_abi::DosRuntimePage, irq_deferred) == 0x21);
+
 /// A protected-mode `INT n` / `INTO`: every IDT gate but 3 is DPL 0, so the
 /// CPU raised `#GP(n * 8 + 2)` at the instruction. Deliver it as a ring-3
 /// 32-bit trap gate would: push `[EIP, CS, EFLAGS]` on the client stack and
 /// enter `USER_INT_SEL : n * 8` (`_dpmi_vec_table`) with TF/NT/RF clear.
 fn pm_softint(mut regs: Regs, vector: u8) -> ! {
+    // If an IRQ was deferred while inside DOS.DLL, hand the faulting client
+    // frame (outside USER_INT_SEL) to the kernel so it delivers first; the
+    // client will then re-execute the `INT n`.
+    if unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().irq_deferred) } != 0 {
+        crate::burst::resume_user_frame(&regs);
+    }
     let (Some(cs), Some(ss)) = (crate::vif::seg_view(regs.code_seg()), crate::vif::seg_view(regs.stack_seg())) else {
         decline(regs, Declined::Fault, 0)
     };

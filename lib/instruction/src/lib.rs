@@ -90,6 +90,8 @@ impl Alu {
 pub enum Shift {
     Left,
     Right,
+    RotateLeft,
+    RotateRight,
     DoubleLeft(u8),
 }
 
@@ -146,9 +148,9 @@ pub enum Operation {
         source: StoreSource,
         size: IoSize,
     },
-    ShiftRegister {
+    ShiftOperand {
         shift: Shift,
-        register: u8,
+        destination: Option<u8>,
         count: u8,
         size: IoSize,
     },
@@ -734,23 +736,34 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
                 _ => return None,
             }
         }
-        0xc0 | 0xc1 if ADDRESS => {
+        0xc0 | 0xc1 | 0xd0 | 0xd1 if ADDRESS => {
             let modrm = bytes.byte()?;
             let shift = match (modrm >> 3) & 7 {
+                0 => Shift::RotateLeft,
+                1 => Shift::RotateRight,
                 4 => Shift::Left,
                 5 => Shift::Right,
                 _ => return None,
             };
-            if modrm >> 6 != 3 {
-                return None;
-            }
-            ShiftRegister {
+            let destination = if modrm >> 6 == 3 {
+                Some(modrm & 7)
+            } else {
+                bytes.memory::<ADDRESS>(modrm, address32)?;
+                None
+            };
+            let count = if opcode >= 0xd0 { 1 } else { bytes.byte()? };
+            ShiftOperand {
                 shift,
-                register: modrm & 7,
-                count: bytes.byte()?,
+                destination,
+                count,
                 size,
             }
         }
+        0xa8 | 0xa9 if ADDRESS => TestImmediate {
+            source: Some(0),
+            value: bytes.immediate(size)?,
+            size,
+        },
         0xf6 | 0xf7 if ADDRESS => {
             let modrm = bytes.byte()?;
             if modrm & 0x38 != 0 {
@@ -835,9 +848,9 @@ fn decode_inner<const ADDRESS: bool, F: ByteSource>(
                 if modrm >> 6 != 3 {
                     return None;
                 }
-                ShiftRegister {
+                ShiftOperand {
                     shift: Shift::DoubleLeft((modrm >> 3) & 7),
-                    register: modrm & 7,
+                    destination: Some(modrm & 7),
                     count: bytes.byte()?,
                     size: wide,
                 }

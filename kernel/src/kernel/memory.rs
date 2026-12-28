@@ -207,12 +207,20 @@ pub(crate) fn install_private_bytes<A: Core>(
 
 pub(crate) use super::platform::SharedPages;
 
+/// Map the range as an intercepted (emulated MMIO) guest aperture rather than
+/// backing it with physical device memory.
+pub(crate) const MAP_MMIO: u64 = 1 << 10;
+/// Disable caching (PCD) for a physical-device mapping.
+pub(crate) const MAP_PHYS_CACHE_DISABLE: u64 = 1 << 4;
+/// Marker for externally-owned physical frames (enforced by `PhysicalView`).
+pub(crate) const MAP_PHYS_FOREIGN: u64 = 1 << 11;
+
 /// Map a platform-owned physical view or an intercepted guest aperture.
 pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize, physical: u64, flags: u64) {
     if count == 0 { return; }
     let start = page(vpage);
     start.offset(count - 1).expect("invalid device mapping range");
-    if flags & arch_abi::MAP_MMIO != 0 {
+    if flags & MAP_MMIO != 0 {
         edit(machine, start, count, Edit::Intercept)
             .expect("cannot install intercepted aperture");
         return;
@@ -220,7 +228,7 @@ pub(crate) fn map_physical<A: Core>(machine: &mut A, vpage: usize, count: usize,
     let region = super::platform::PhysicalView::new(physical, count)
         .expect("physical view overlaps allocator RAM or exceeds address limits");
     let mut attributes = Attributes::EXECUTABLE;
-    for (bit, attr) in [(1 << 3, Attributes::WRITE_THROUGH), (1 << 4, Attributes::CACHE_DISABLE), (1 << 7, Attributes::PAT)] {
+    for (bit, attr) in [(1 << 3, Attributes::WRITE_THROUGH), (MAP_PHYS_CACHE_DISABLE, Attributes::CACHE_DISABLE), (1 << 7, Attributes::PAT)] {
         if flags & bit != 0 { attributes = attributes | attr; }
     }
     // Bounded batches keep bank switching to one trap/TLB flush per chunk.

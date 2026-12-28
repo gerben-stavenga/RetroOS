@@ -990,24 +990,120 @@ _dos_exc_ret_common:
 %define TF_VIF      (1 << 19)
 %define TF_VIP      (1 << 20)
 %define TF_TF       (1 << 8)
+%define TF_NT       (1 << 14)
+%define TF_RF       (1 << 16)
 %define TF_VM       (1 << 17)
+%define DOS_RUNTIME_VA          0xBFF41000
+%define DOS_RT_IRQ_DEFERRED_OFF 0x21
 
 _dos_trap_entry:
-    ; Strict-mode protected-mode CLI/STI fast path (stays on the regs page).
     cmp eax, 13
-    jne .dispatch
-    cmp dword [TF_BASE + TF_ERR], 0
-    jne .dispatch
-    cmp dword [_DOS_GP_PASSTHROUGH], 0
     jne .dispatch
     mov edx, dword [TF_BASE + TF_FL]
     test edx, TF_TF | TF_VM
     jnz .dispatch
+    mov ecx, dword [TF_BASE + TF_ERR]
+    test ecx, ecx
+    jz .check_fast_cli_sti
+
+    ; Protected-mode `INT n` fast path (`err_code = (n << 3) | 2`): stays on
+    ; the regs page without entering Rust `dos_gp_run` / `pm_softint`.
+    mov eax, ecx
+    and eax, 3
+    cmp eax, 2
+    jne .slow_gp
+    cmp ecx, 256 * 8 + 2
+    jae .slow_gp
+    cmp byte [DOS_RUNTIME_VA + DOS_RT_IRQ_DEFERRED_OFF], 0
+    jne .slow_gp
     mov edx, dword [TF_BASE + TF_CS]
     cmp edx, USER_CS
-    je .dispatch
+    je .slow_gp
     cmp edx, USER_INT_SEL
-    je .dispatch
+    je .slow_gp
+    lar eax, edx
+    jnz .slow_gp
+    test eax, 0x00008000            ; Present
+    jz .slow_gp
+    test eax, 0x00000200            ; Readable code segment
+    jz .slow_gp
+    mov esi, dword [TF_BASE + TF_EIP]
+    test eax, 0x00400000            ; CS.D (32-bit default)
+    jnz .si_cs32
+    and esi, 0xFFFF
+.si_cs32:
+    lsl edi, edx
+    cmp esi, edi
+    jae .slow_gp
+    mov es, dx
+    cmp byte [es:esi], 0xCD         ; 2-byte `INT imm8`
+    jne .slow_gp_es
+    add esi, 2
+    test eax, 0x00400000
+    jnz .si_ret_ok
+    and esi, 0xFFFF
+.si_ret_ok:
+    mov edx, dword [TF_BASE + TF_SS]
+    lar eax, edx
+    jnz .slow_gp_es
+    test eax, 0x00008000            ; Present
+    jz .slow_gp_es
+    test eax, 0x00000800            ; Must be data segment
+    jnz .slow_gp_es
+    test eax, 0x00000200            ; Writable
+    jz .slow_gp_es
+    test eax, 0x00000400            ; Expand-down -> Rust fallback
+    jnz .slow_gp_es
+    mov edi, dword [TF_BASE + TF_ESP]
+    test eax, 0x00400000            ; SS.B (32-bit SP)
+    jnz .si_ss32
+    and edi, 0xFFFF
+.si_ss32:
+    cmp edi, 12
+    jb .slow_gp_es
+    sub edi, 12
+    lsl ebx, edx
+    lea edx, [edi + 11]
+    cmp edx, ebx
+    ja .slow_gp_es
+    mov es, word [TF_BASE + TF_SS]
+    mov dword [es:edi], esi
+    mov edx, dword [TF_BASE + TF_CS]
+    and edx, 0xFFFF
+    mov dword [es:edi + 4], edx
+    mov edx, dword [TF_BASE + TF_FL]
+    and edx, ~(TF_VIF | TF_VIP | 0x3000)
+    or edx, 0x1200                  ; IF=1, IOPL=1
+    mov dword [es:edi + 8], edx
+    push ds
+    pop es
+    test eax, 0x00400000
+    jnz .si_put_esp32
+    mov word [TF_BASE + TF_ESP], di
+    jmp .si_esp_done
+.si_put_esp32:
+    mov dword [TF_BASE + TF_ESP], edi
+.si_esp_done:
+    mov dword [TF_BASE + TF_CS], USER_INT_SEL
+    and ecx, ~7                     ; (n << 3) | 2 -> n * 8
+    mov dword [TF_BASE + TF_EIP], ecx
+    and dword [TF_BASE + TF_FL], ~(TF_TF | TF_NT | TF_RF)
+    jmp _arch_regs_resume32
+
+.slow_gp_es:
+    push ds
+    pop es
+    jmp .slow_gp
+
+.check_fast_cli_sti:
+    ; Strict-mode protected-mode CLI/STI fast path (stays on the regs page).
+    cmp dword [_DOS_GP_PASSTHROUGH], 0
+    jne .slow_gp
+    mov edx, dword [TF_BASE + TF_CS]
+    cmp edx, USER_CS
+    je .slow_gp
+    cmp edx, USER_INT_SEL
+    je .slow_gp
     mov esi, dword [TF_BASE + TF_EIP]
     mov es, dx
     mov al, byte [es:esi]
@@ -1018,8 +1114,7 @@ _dos_trap_entry:
     je .fast_cli
     cmp al, 0xFB
     je .fast_sti
-    mov eax, 13
-    jmp .dispatch
+    jmp .slow_gp
 
 .fast_sti:
     ; A latched IRQ (VIP) is delivered before the STI retires: the slow path.

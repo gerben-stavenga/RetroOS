@@ -60,11 +60,6 @@ pub const USER_CS: u16 = 0x20 | 3; // Ring 3
 pub const USER_DS: u16 = 0x28 | 3; // Ring 3
 pub const USER_CS64: u16 = 0x30 | 3; // Ring 3
 
-/// LDT slot and Ring-3 selector (`TI=1, RPL=3`) of DOS.DLL's software
-/// interrupt table (`USER_INT_SEL : v * 8`), entered by DOS.DLL itself.
-pub const USER_INT_LDT_IDX: usize = 7;
-pub const USER_INT_SEL: u16 = ((USER_INT_LDT_IDX as u16) << 3) | 4 | 3;
-
 /// Architectural EFLAGS bits, also used in the low half of RFLAGS.
 pub mod eflags {
     pub const CF_FLAG: u32 = 1 << 0;
@@ -93,17 +88,6 @@ pub mod eflags {
         | IOPL_MASK | NT_FLAG | RF_FLAG | VM_FLAG | AC_FLAG | VIF_FLAG | VIP_FLAG | ID_FLAG;
 }
 
-/// Legacy physical-window flag: map the range as an **emulated MMIO aperture** —
-/// present=0 with the regular Cache-Disable (PCD) attribute the kernel already
-/// uses for device memory (NVMe BARs, AC'97/SB DMA map present+PCD). The
-/// present=0 + PCD pair is the *trapped* twin: a guest access faults to the
-/// kernel (MMIO apertures) instead of
-/// demand-committing RAM — present distinguishes passthrough device memory
-/// from an emulated one. No invented software bit. The interp must NOT ignore
-/// map flags — that silently diverges from metal the moment a flag carries
-/// meaning.
-pub const MAP_MMIO: u64 = 1 << 10;
-
 /// Cacheability / presence mode for privileged kernel-window physical mappings.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -129,15 +113,6 @@ impl KernelMapMode {
         }
     }
 }
-
-/// Legacy physical-window flag: disable caching for a present physical-device
-/// mapping. This is the safe baseline for BARs and linear framebuffers.
-pub const MAP_PHYS_CACHE_DISABLE: u64 = 1 << 4;
-
-/// Legacy physical-window flag: the mapped physical frames are externally
-/// owned and must not be returned to RetroOS's page allocator on unmap,
-/// address-space teardown, or replacement.
-pub const MAP_PHYS_FOREIGN: u64 = 1 << 11;
 
 // =============================================================================
 // Page geometry

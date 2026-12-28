@@ -1535,7 +1535,7 @@ pub fn raise_pending<A: crate::Core>(machine: &mut A, dos: &mut thread::DosState
         && ip >= dos_abi::ROM_RETF16_OFF
         && ip < u32::from(dos_abi::ROM_BRIDGE_END_OFF);
     let in_dos_dll = !vm86
-        && matches!(regs.code_seg(), arch_abi::USER_CS | arch_abi::USER_INT_SEL);
+        && matches!(regs.code_seg(), arch_abi::USER_CS | dos_abi::USER_INT_SEL);
     if at_resume_park || in_dos_dll || in_rm_bridge {
         // Never inject a virtual IRQ or mouse callback while inside Ring-3
         // DOS.DLL / trap reflection or any `rm_bridge.asm` mode/stack-switch

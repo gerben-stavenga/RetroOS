@@ -363,7 +363,7 @@ impl PcMachine {
                             dst_vpage,
                             page_count as usize,
                             phys_page,
-                            arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+                            crate::kernel::memory::MAP_PHYS_CACHE_DISABLE | crate::kernel::memory::MAP_PHYS_FOREIGN,
                         );
                         return true;
                     }
@@ -418,7 +418,7 @@ impl PcMachine {
             (virtual_base >> 12) as usize,
             page_count as usize,
             first >> 12,
-            arch_abi::MAP_PHYS_CACHE_DISABLE | arch_abi::MAP_PHYS_FOREIGN,
+            crate::kernel::memory::MAP_PHYS_CACHE_DISABLE | crate::kernel::memory::MAP_PHYS_FOREIGN,
         );
         true
     }

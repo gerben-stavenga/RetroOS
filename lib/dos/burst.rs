@@ -130,6 +130,8 @@ pub(crate) struct DosBus<'a> {
     vga_trapped_start: u64,
     vga_trapped_end: u64,
     mpu_base: u16,
+    gus_base: u16,
+    armed_deadline_ns: u64,
 }
 
 impl<'a> DosBus<'a> {
@@ -171,11 +173,23 @@ impl<'a> DosBus<'a> {
             vga_trapped_start,
             vga_trapped_end,
             mpu_base: 0,
+            gus_base: 0,
+            armed_deadline_ns: u64::MAX,
         }
     }
 
     pub(crate) fn with_mpu(mut self, mpu_base: u16) -> Self {
         self.mpu_base = mpu_base;
+        self
+    }
+
+    pub(crate) fn with_gus(mut self, gus_base: u16) -> Self {
+        self.gus_base = gus_base;
+        self
+    }
+
+    pub(crate) fn with_timer_deadline(mut self, deadline_ns: u64) -> Self {
+        self.armed_deadline_ns = deadline_ns;
         self
     }
 }
@@ -371,6 +385,15 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
             IoSize::Word => true,
             IoSize::Dword => return Err(Stop::Unsupported),
         };
+        if self.gus_base != 0 {
+            let now_ns = dos_chipset_now_ns();
+            let chipset = crate::irq::chipset_mut(now_ns);
+            match crate::audio::gus_burst_out(port, value as u16, word, &mut chipset.vpic) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(()) => return Err(Stop::DebugOrInterrupt),
+            }
+        }
         if self.vga_regs.vga_out(port, value as u16, word) {
             self.sequential = self.vga_regs.sequential_write();
             self.single_plane = single_plane(self.vga_regs, self.sequential);
@@ -384,6 +407,38 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
     fn port_in(&mut self, port: u16, size: IoSize) -> Result<(u32, bool), Stop> {
         if self.mpu_base != 0 && port == self.mpu_base.wrapping_add(1) && size == IoSize::Byte {
             return Ok((0x80, true));
+        }
+        if self.gus_base != 0 && matches!(size, IoSize::Byte | IoSize::Word) {
+            if let Some(val) = crate::audio::gus_burst_in(port, size == IoSize::Word) {
+                return Ok((val, true));
+            }
+        }
+        if (0x3C0..=0x3DF).contains(&port) {
+            if port == 0x3DA && size == IoSize::Byte {
+                let now_ns = dos_chipset_now_ns();
+                if now_ns >= self.armed_deadline_ns {
+                    return Err(Stop::DebugOrInterrupt);
+                }
+                let Some(status) = self.vga_regs.read_input_status_1(now_ns) else {
+                    return Err(Stop::Unsupported);
+                };
+                return Ok((u32::from(status), true));
+            }
+            match size {
+                IoSize::Byte => {
+                    if let Some(val) = self.vga_regs.vga_in(port) {
+                        return Ok((u32::from(val), true));
+                    }
+                }
+                IoSize::Word => {
+                    if let Some(lo) = self.vga_regs.vga_in(port)
+                        && let Some(hi) = self.vga_regs.vga_in(port.wrapping_add(1))
+                    {
+                        return Ok((u32::from(lo) | (u32::from(hi) << 8), true));
+                    }
+                }
+                IoSize::Dword => {}
+            }
         }
         Err(Stop::Unsupported)
     }
@@ -490,12 +545,15 @@ fn resume_user_frame_with(regs: &Regs, sync: Option<SyncKind>) -> ! {
             }
         }
     }
-    let can_deliver = (regs.flags32() & VIF_FLAG) != 0 || (regs.flags32() & VIP_FLAG) == 0;
+    let in_dos_dll = !vm86 && matches!(regs.code_seg(), USER_CS | dos_abi::USER_INT_SEL);
+    let can_deliver = !in_dos_dll
+        && ((regs.flags32() & VIF_FLAG) != 0 || (regs.flags32() & VIP_FLAG) == 0);
     let timer_due = can_deliver
         && dos_now_ns().is_some_and(|now| now >= crate::irq::chipset_mut(now).armed_deadline_ns());
-    if unsafe { core::ptr::read_volatile(&dos_runtime().irq_deferred) } != 0
-        || timer_due
-        || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG)
+    if !in_dos_dll
+        && (unsafe { core::ptr::read_volatile(&dos_runtime().irq_deferred) } != 0
+            || timer_due
+            || regs.flags32() & (VIF_FLAG | VIP_FLAG) == (VIF_FLAG | VIP_FLAG))
     {
         // The kernel delivers the interrupt; DOS.DLL's own stepping cannot
         // follow the client there, so the probe delay ends here.
@@ -821,6 +879,8 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         unsafe { core::ptr::write(ctx_ptr, regs) };
     }
 
+    let mut handled_io = false;
+
     // Fast Ring-3 IN reflection (`regs.cr2 = 0xFFFE_0000 | port`, `regs.err_code = size`).
     if regs.cr2 >= 0xFFFE_0000 && regs.cr2 < 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
@@ -909,35 +969,36 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 decline_user_frame();
             };
             regs.rax = (regs.rax & !0xFF) | u64::from(status);
+        } else {
+            match regs.err_code {
+                1 => {
+                    let Some(val) = vga_regs.vga_in(port) else {
+                        decline_user_frame();
+                    };
+                    regs.rax = (regs.rax & !0xFF) | u64::from(val);
+                }
+                2 => {
+                    let Some(lo) = vga_regs.vga_in(port) else {
+                        decline_user_frame();
+                    };
+                    let Some(hi) = vga_regs.vga_in(port.wrapping_add(1)) else {
+                        decline_user_frame();
+                    };
+                    regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
+                }
+                _ => decline_user_frame(),
+            }
+        }
+        if regs.flags32() & TF_FLAG != 0 {
             resume_user_frame(&regs);
         }
-        match regs.err_code {
-            1 => {
-                let Some(val) = vga_regs.vga_in(port) else {
-                    decline_user_frame();
-                };
-                regs.rax = (regs.rax & !0xFF) | u64::from(val);
-                resume_user_frame(&regs);
-            }
-            2 => {
-                let Some(lo) = vga_regs.vga_in(port) else {
-                    decline_user_frame();
-                };
-                let Some(hi) = vga_regs.vga_in(port.wrapping_add(1)) else {
-                    decline_user_frame();
-                };
-                regs.rax = (regs.rax & !0xFFFF) | u64::from(lo) | (u64::from(hi) << 8);
-                resume_user_frame(&regs);
-            }
-            _ => decline_user_frame(),
-        }
+        handled_io = true;
     }
 
     // Fast Ring-3 OUT reflection (`regs.cr2 = 0xFFFF_0000 | port`, `regs.err_code = size`).
     // If `vga_out` handles it, fall straight through into `run_bus` so a plane
     // switch / palette loop / CRTC write followed by more VGA traffic finishes
     // in one trap instead of many.
-    let mut handled_out = false;
     if regs.cr2 >= 0xFFFF_0000 {
         let port = (regs.cr2 & 0xFFFF) as u16;
         if crate::voodoo::pci_out(port, regs.err_code as u32, regs.rax as u32) {
@@ -991,6 +1052,19 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                     let segments = build_segments(&regs);
                     let mut bus = DosBus::new().with_mpu(mpu_base);
                     let _ = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+                } else if let Some(gus_base) = crate::audio::gus_burst_base()
+                    && (port.wrapping_sub(gus_base) < 0x10 || port.wrapping_sub(gus_base.wrapping_add(0x100)) < 0x10)
+                    && regs.flags32() & TF_FLAG == 0
+                {
+                    let segments = build_segments(&regs);
+                    let mut bus = DosBus::new().with_gus(gus_base);
+                    let _ = run_dos_interp(&mut regs, &segments, LOOKAHEAD, PF_MAX_WORK, &mut bus);
+                    let now_ns = dos_chipset_now_ns();
+                    let chipset = crate::irq::chipset_mut(now_ns);
+                    let dl = chipset.next_deadline_ns().min(crate::audio::next_deadline_ns(now_ns));
+                    if chipset.vpic.peek().is_some() || dl < chipset.armed_deadline_ns() {
+                        resume_user_frame_with(&regs, Some(SyncKind::Irq { force: chipset.vpic.peek().is_some() }));
+                    }
                 }
                 resume_user_frame(&regs);
             }
@@ -1071,10 +1145,10 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         if regs.flags32() & TF_FLAG != 0 {
             resume_user_frame(&regs);
         }
-        handled_out = true;
+        handled_io = true;
     }
 
-    if !handled_out {
+    if !handled_io {
         if let Some(off) = crate::voodoo::aperture_offset(regs.cr2 as u32) {
             let segments = build_segments(&regs);
             let (bases, def32) = segments.raw_bases_and_def32();
@@ -1091,14 +1165,20 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
     let orig_esi = regs.rsi as u32;
 
     let segments = build_segments(&regs);
-    let mut bus = DosBus::new();
+    let can_deliver = (regs.flags32() & VIF_FLAG) != 0 || (regs.flags32() & VIP_FLAG) == 0;
+    let armed_deadline_ns = if can_deliver {
+        dos_now_ns().map_or(u64::MAX, |now| crate::irq::chipset_mut(now).armed_deadline_ns())
+    } else {
+        u64::MAX
+    };
+    let mut bus = DosBus::new().with_timer_deadline(armed_deadline_ns);
     const PF_MAX_WORK: usize = 16384;
 
     // If a single-step (VIF learning, SB probe, or client TF) landed on a
     // trapped planar VGA instruction, strip TF for this one emulated
     // instruction so `run_dos_interp` doesn't immediately stop with
     // `Stop::DebugOrInterrupt` before executing it.
-    let had_tf = !handled_out && regs.flags32() & TF_FLAG != 0;
+    let had_tf = !handled_io && regs.flags32() & TF_FLAG != 0;
     if had_tf {
         regs.clear_flag32(TF_FLAG);
     }
@@ -1108,7 +1188,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         regs.set_flag32(TF_FLAG);
     }
 
-    let unchanged = !handled_out
+    let unchanged = !handled_io
         && regs.ip32() == orig_ip
         && regs.rcx as u32 == orig_ecx
         && regs.rdi as u32 == orig_edi

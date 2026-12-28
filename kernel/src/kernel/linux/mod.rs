@@ -494,7 +494,7 @@ pub fn handle_event<A: crate::Core>(
             vdso::enter_syscall64(machine, linux.vdso_base, kt.tid, tid, regs);
             thread::KernelAction::Done
         }
-        // 32-bit INT 0x80 enters linux-vdso32.so directly in Ring-3 via USER_INT_SEL;
+        // 32-bit INT 0x80 enters linux-vdso32.so via its Ring-3 trap handler;
         // 64-bit SYSCALL lands here only for fork/vfork/non-CLONE_VM clone.
         KE::Syscall => dispatch_action(machine, kt, linux, regs),
         KE::PageFault { .. } => unreachable!("PageFault handled in event loop"),
