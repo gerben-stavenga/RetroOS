@@ -1,5 +1,16 @@
 name = "arch_abi_spec"
+packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
 defaultTargets = ["ArchAbiSpec"]
+
+[[require]]
+name = "aeneas"
+path = "/home/priv-gerben/.aeneas/backends/lean"
 
 [[lean_lib]]
 name = "ArchAbiSpec"
+
+[[lean_lib]]
+name = "ArchRing0"
+
+[[lean_lib]]
+name = "ArchAbiProofs"

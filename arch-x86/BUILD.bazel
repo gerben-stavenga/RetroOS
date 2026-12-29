@@ -3,6 +3,7 @@
 # (`arch-interp/supervisor`) each supply the platform hooks and link entry.asm.
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rules_nasm//nasm:defs.bzl", "nasm_library")
+load("//toolchain:lean.bzl", "lean_extract")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -27,77 +28,27 @@ rust_library(
     deps = ["//arch-abi", "//arch-abi:ring0", "//arch-x86/core", "//lib", "//lib:compact_fmt"],
 )
 
-genrule(
+lean_extract(
     name = "extract_lean",
+    crate_name = "arch_x86_core",
+    crate_root = "arch-x86/core/src/lib.rs",
     srcs = [
         "//arch-abi:lean_rust_srcs",
         "//arch-x86/core:lean_rust_srcs",
     ],
-    outs = [
-        "lean/ArchX86Core/Types.lean",
-        "lean/ArchX86Core/Funs.lean",
+    out_dir = "lean/ArchX86Core",
+    deps_rlibs = [
+        ("arch_abi", "arch-abi/src/lib.rs", ["bytemuck"]),
+        ("arch_ring0", "arch-abi/ring0/lib.rs", ["arch_abi"]),
     ],
-    local = True,
-    cmd = """
-set -euo pipefail
-export HOME="$${HOME:-$$(getent passwd "$$(id -u)" | cut -d: -f6)}"
-export PATH="$$HOME/bin:$$HOME/.local/bin:$$HOME/.elan/bin:$$HOME/.cargo/bin:/usr/local/bin:$$PATH"
-
-tmp="$$(mktemp -d)"
-trap 'rm -rf "$$tmp"' EXIT
-
-miri_dir="$$(ls -d "$$HOME/.cache/charon/miri-sysroot/"* | tail -n 1)"
-toolchain="$$(basename "$$miri_dir")"
-
-cat > "$$tmp/bm_derive.rs" <<'EOF'
-extern crate proc_macro;
-use proc_macro::TokenStream;
-#[proc_macro_derive(Pod)] pub fn pod(_: TokenStream) -> TokenStream { TokenStream::new() }
-#[proc_macro_derive(Zeroable)] pub fn zeroable(_: TokenStream) -> TokenStream { TokenStream::new() }
-EOF
-rustup run "$$toolchain" rustc --crate-type=proc-macro --crate-name=bm_derive --edition=2021 \
-  "$$tmp/bm_derive.rs" -o "$$tmp/libbm_derive.so"
-cat > "$$tmp/bytemuck.rs" <<'EOF'
-#![no_std]
-pub use bm_derive::{Pod, Zeroable};
-pub fn bytes_of<T>(_v: &T) -> &[u8] { &[] }
-pub fn bytes_of_mut<T>(_v: &mut T) -> &mut [u8] { &mut [] }
-EOF
-rustup run "$$toolchain" rustc --sysroot "$$miri_dir" --crate-type=rlib --crate-name=bytemuck --edition=2021 \
-  --extern "bm_derive=$$tmp/libbm_derive.so" -L "dependency=$$tmp" \
-  "$$tmp/bytemuck.rs" -o "$$tmp/libbytemuck.rlib"
-
-rustup run "$$toolchain" rustc --sysroot "$$miri_dir" --crate-type=rlib --crate-name=arch_abi \
-  -Z always-encode-mir -Z mir-opt-level=0 --edition=2024 \
-  --extern "bytemuck=$$tmp/libbytemuck.rlib" -L "dependency=$$tmp" \
-  arch-abi/src/lib.rs -o "$$tmp/libarch_abi.rlib"
-
-rustup run "$$toolchain" rustc --sysroot "$$miri_dir" --crate-type=rlib --crate-name=arch_ring0 \
-  -Z always-encode-mir -Z mir-opt-level=0 --edition=2024 \
-  --extern "arch_abi=$$tmp/libarch_abi.rlib" -L "dependency=$$tmp" \
-  arch-abi/ring0/lib.rs -o "$$tmp/libarch_ring0.rlib"
-
-charon rustc --preset=aeneas \
-  --include 'arch_abi' \
-  --include 'arch_ring0' \
-  --opaque 'arch_abi::{impl core::fmt::Debug for _}::fmt' \
-  --opaque 'arch_abi::page_supply::{impl core::fmt::Debug for _}::fmt' \
-  --opaque 'arch_abi::page_supply::_::new' \
-  --opaque 'arch_abi::page_supply::_::number' \
-  --opaque 'arch_x86_core::hardware::address_of' \
-  --dest-file "$$tmp/arch_x86_core.llbc" \
-  -- --crate-type=lib --crate-name=arch_x86_core --edition=2024 \
-  --extern "arch_abi=$$tmp/libarch_abi.rlib" \
-  --extern "arch_ring0=$$tmp/libarch_ring0.rlib" -L "dependency=$$tmp" \
-  arch-x86/core/src/lib.rs
-
-mkdir -p "$$tmp/out"
-aeneas -backend lean -loops-to-rec -filter-trait-methods -split-files \
-  -dest "$$tmp/out" "$$tmp/arch_x86_core.llbc"
-
-cp "$$tmp/out/Types.lean" "$(location lean/ArchX86Core/Types.lean)"
-cp "$$tmp/out/Funs.lean" "$(location lean/ArchX86Core/Funs.lean)"
-""",
+    includes = ["arch_abi", "arch_ring0"],
+    opaques = [
+        "arch_abi::{impl core::fmt::Debug for _}::fmt",
+        "arch_abi::page_supply::{impl core::fmt::Debug for _}::fmt",
+        "arch_abi::page_supply::_::new",
+        "arch_abi::page_supply::_::number",
+        "arch_x86_core::hardware::address_of",
+    ],
 )
 
 sh_test(

@@ -2,6 +2,7 @@
 load("@rules_nasm//nasm:defs.bzl", "nasm_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//toolchain:host_transition.bzl", "host_platform_test")
+load("//toolchain:lean.bzl", "lean_extract")
 load("//toolchain:panic.bzl", "panic_strategy")
 
 package(default_visibility = ["//visibility:public"])
@@ -92,13 +93,56 @@ nasm_library(
 
 filegroup(
     name = "lean_spec",
-    srcs = glob(
-        ["lean/**"],
-        exclude = ["lean/.lake/**", "lean/lake-manifest.json"],
-    ),
+    srcs = [
+        "lean/ArchAbiSpec.lean",
+        "lean/lakefile.toml",
+        "lean/lean-toolchain",
+    ],
 )
 
 filegroup(
     name = "lean_rust_srcs",
     srcs = glob(["src/**/*.rs", "ring0/**/*.rs"]),
+)
+
+lean_extract(
+    name = "extract_lean",
+    crate_name = "arch_ring0",
+    crate_root = "arch-abi/ring0/lib.rs",
+    srcs = [":lean_rust_srcs"],
+    out_dir = "lean/ArchRing0",
+    deps_rlibs = [
+        ("arch_abi", "arch-abi/src/lib.rs", ["bytemuck"]),
+    ],
+    includes = ["arch_abi"],
+    opaques = [
+        "arch_abi::{impl core::fmt::Debug for _}::fmt",
+        "arch_abi::page_supply::{impl core::fmt::Debug for _}::fmt",
+        "arch_abi::page_supply::_::new",
+        "arch_abi::page_supply::_::number",
+        "arch_abi::page_supply::_::count_free",
+        "arch_abi::page_supply::_::retain",
+        "arch_abi::page_supply::_::release_shared",
+        "arch_abi::page_supply::_::release_unless_unique",
+    ],
+)
+
+sh_test(
+    name = "lean_test",
+    srcs = ["lean/verify.sh"],
+    size = "large",
+    tags = ["local"],
+    env_inherit = ["HOME"],
+    data = [
+        ":extract_lean",
+    ] + glob(
+        ["lean/**"],
+        exclude = [
+            "lean/verify.sh",
+            "lean/.lake/**",
+            "lean/lake-manifest.json",
+            "lean/ArchRing0/Types.lean",
+            "lean/ArchRing0/Funs.lean",
+        ],
+    ),
 )
