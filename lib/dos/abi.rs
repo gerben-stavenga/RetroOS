@@ -24,6 +24,8 @@ pub const SYS_DISPLAY: u32 = 322;
 /// Op 0 with `user_va != 0` negotiates a zero-copy `SharedPages` SPSC ring mapped
 /// at `user_va` (`PCM_RING_PAGES` pages: 1 header page + `PCM_RING_FRAMES` stereo i16 frames).
 pub const SYS_PCM: u32 = 323;
+/// Generic per-thread CPU duty-cycle limit (`ebx = percent`, `1..=100`, or `0` for unlimited).
+pub const SYS_SET_CPU_LIMIT: u32 = 324;
 /// Total 4 KiB pages in a negotiated shared PCM ring (1 header + 16 sample pages = 68 KiB).
 pub const PCM_RING_PAGES: usize = 17;
 /// Power-of-two capacity in stereo `i16` frames (16 * 4096 / 4 = 16,384 frames ≈ 371 ms @ 44.1 kHz).
@@ -529,19 +531,15 @@ pub const VGA_USER_VRAM_BASE: u32 = 0xBFF0_0000;
 pub const VGA_USER_REGS_BASE: u32 = 0xBFF4_0000;
 pub const DOS_RUNTIME_VA: u32 = 0xBFF4_1000;
 
-/// 4 KiB Bidirectional shared channel between Ring 1 and Ring 3 (`DOS.DLL`).
-/// Holds all live Ring-1 ↔ Ring-3 flags, fallback clock, and the hardware
-/// event ring so Ring 1 never uses `GuestBytes` during DOS execution.
+/// 4 KiB kernel→user shared channel (`DOS.DLL`).
+/// Holds live Ring-1 → Ring-3 hardware state (fallback clock, display mode,
+/// deferred-IRQ flag, event ring) and read-only platform capabilities.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct DosRuntimePage {
     pub fallback_now: u64,
     pub tsc_epoch: u64,
     pub tsc_ns_mult: u64,
-    pub voodoo_base: u32,
-    pub xms_report_limit: u16,
-    pub last_child_status: u16,
-    pub viopl: u8,
     pub irq_deferred: u8,
     pub native_vga: u8,
     pub native_sb: u8,

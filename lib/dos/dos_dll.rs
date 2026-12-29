@@ -2364,7 +2364,7 @@ fn handle_dos_int21(
         }
         // AH=4Dh: Get return code of last child process (0 traps!).
         0x4D => {
-            let status = crate::irq::dos_runtime().last_child_status;
+            let status = crate::irq::last_child_status();
             *eax = (*eax & !0xFFFF) | status as u32;
             *flags &= !EFLAGS_CF;
             true
@@ -3093,7 +3093,7 @@ fn vm86_exec_caller(frame: &TrapFrame16, rm_ss: u32, rm_sp: u32) -> loader::Exec
     regs.frame.rip = u64::from(frame.ip);
     regs.frame.ss = u64::from(rm_ss as u16);
     regs.frame.rsp = u64::from((rm_sp as u16).wrapping_add(6));
-    let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
+    let viopl = u32::from(crate::irq::viopl().clamp(1, 3));
     let vif = if u32::from(frame.flags) & arch_abi::eflags::IF_FLAG != 0 {
         arch_abi::eflags::VIF_FLAG
     } else {

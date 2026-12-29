@@ -64,7 +64,7 @@ pub(crate) const GP_EVENT: u64 = dos_abi::USER_TRAP_GP_EVENT as u64;
 pub(crate) fn install() {
     crate::exc::install();
     unsafe {
-        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::dos_runtime().viopl >= 2));
+        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::viopl() >= 2));
         core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(3), dos_bp_run as *const () as usize as u32);
         core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(13), dos_gp_run as *const () as usize as u32);
         core::ptr::write_volatile((&raw mut DOS_EXC_TABLE).cast::<u32>().add(14), dos_pf_run as *const () as usize as u32);
@@ -81,7 +81,7 @@ pub(crate) extern "C" fn dos_pf_run() -> ! {
     let runtime = crate::irq::dos_runtime();
     let planar = unsafe { core::ptr::read_volatile(&runtime.planar_vga) } != 0
         && (0xA0000..0xC0000).contains(&addr);
-    let voodoo_base = u64::from(unsafe { core::ptr::read_volatile(&runtime.voodoo_base) });
+    let voodoo_base = u64::from(crate::voodoo::linear_base());
     let voodoo = voodoo_base != 0 && addr.wrapping_sub(voodoo_base) < (16 << 20);
     if !planar && !voodoo {
         dos_unhandled_trap();
@@ -92,7 +92,7 @@ pub(crate) extern "C" fn dos_pf_run() -> ! {
 
 pub(crate) fn sync_passthrough() {
     unsafe {
-        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::dos_runtime().viopl >= 2));
+        core::ptr::write_volatile(&raw mut DOS_GP_PASSTHROUGH, u32::from(crate::irq::viopl() >= 2));
     }
 }
 
@@ -344,6 +344,37 @@ pub(crate) extern "C" fn dos_bp_run() -> ! {
             crate::burst::resume_user_frame(&regs);
         }
         if ip == u32::from(dos_abi::ROM_INT31_OFF) + 1 {
+            // AH=09h — SYNTH_SET_VIOPL: handled in Ring 3 (updates vIOPL, XMS
+            // report limit, and delegates CPU duty limit to generic SYS_SET_CPU_LIMIT).
+            if ((regs.rax >> 8) & 0xFF) == 0x09 {
+                let cx = regs.rcx as u16;
+                let viopl = match cx as u8 { 2 => 2, 3 => 3, _ => 1 };
+                let xms32k = (cx & 0x0100) != 0;
+                let cpu_percent = (cx >> 10).saturating_mul(5);
+                let cpu_percent = if cpu_percent <= 100 { cpu_percent as u8 } else { 0 };
+                crate::irq::set_viopl(viopl);
+                crate::irq::set_xms_report_limit(if xms32k { i16::MAX as u16 } else { u16::MAX });
+                sync_passthrough();
+                crate::irq::set_cpu_limit(cpu_percent);
+                // Return from the ROM INT 31h stub (IRET pops IP, CS, FLAGS from VM86 stack).
+                let stack = Stack { view: SegmentView::real_mode(regs.stack_seg()), wide_sp: false };
+                if let (Some(ret_ip), Some(ret_cs), Some(ret_fl)) =
+                    (stack.pop(&mut regs, false), stack.pop(&mut regs, false), stack.pop(&mut regs, false))
+                {
+                    regs.frame.rip = u64::from(ret_ip & 0xFFFF);
+                    regs.frame.cs = u64::from(ret_cs & 0xFFFF);
+                    let mut fl = (regs.flags32() & !(0xFFFF | VIF_FLAG))
+                        | (ret_fl & 0xFFFF & !arch_abi::eflags::CF_FLAG & !arch_abi::eflags::TF_FLAG)
+                        | arch_abi::eflags::VM_FLAG
+                        | arch_abi::eflags::IF_FLAG
+                        | 0x2;
+                    if ret_fl & arch_abi::eflags::IF_FLAG != 0 {
+                        fl |= VIF_FLAG;
+                    }
+                    regs.frame.rflags = u64::from(fl);
+                    crate::burst::resume_user_frame(&regs);
+                }
+            }
             decline(regs, Declined::SoftInt, 0x31);
         }
         let ctrl = u32::from(dos_abi::ROM_CTRL_OFF) + 1;
@@ -358,7 +389,7 @@ pub(crate) extern "C" fn dos_bp_run() -> ! {
     crate::burst::resume_user_frame(&regs);
 }
 
-const _: () = assert!(core::mem::offset_of!(dos_abi::DosRuntimePage, irq_deferred) == 0x21);
+const _: () = assert!(core::mem::offset_of!(dos_abi::DosRuntimePage, irq_deferred) == 0x18);
 
 /// A protected-mode `INT n` / `INTO`: every IDT gate but 3 is DPL 0, so the
 /// CPU raised `#GP(n * 8 + 2)` at the instruction. Deliver it as a ring-3
@@ -477,7 +508,7 @@ pub(crate) extern "C" fn dos_gp_run() -> ! {
                 crate::burst::resume_user_frame(&regs);
             }
             advance(&mut regs, cs32, len);
-            let viopl = unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().viopl) };
+            let viopl = crate::irq::viopl();
             if !on && was_on && viopl >= 2 && !unsafe { crate::irq::IN_HW_IRQ }
                 && crate::vif::on_cli(&mut regs, ip, viopl == 3)
             {

@@ -849,7 +849,7 @@ pub(crate) fn handle_xms(
             *eax &= !0xFFFF;
         }
         0x08 => {
-            let cap_raw = crate::irq::dos_runtime().xms_report_limit;
+            let cap_raw = crate::irq::xms_report_limit();
             let report_limit = if cap_raw == 0 { u16::MAX } else { cap_raw };
             let physical = st.available_pages().saturating_mul(4).min(usize::from(report_limit)) as u16;
             let largest = (st.largest_bytes(XMS_BASE, EXTMEM_GENERAL_LIMIT, PAGE) / 1024)

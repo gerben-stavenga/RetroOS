@@ -994,7 +994,7 @@ _dos_exc_ret_common:
 %define TF_RF       (1 << 16)
 %define TF_VM       (1 << 17)
 %define DOS_RUNTIME_VA          0xBFF41000
-%define DOS_RT_IRQ_DEFERRED_OFF 0x21
+%define DOS_RT_IRQ_DEFERRED_OFF 0x18
 
 _dos_trap_entry:
     cmp eax, 13

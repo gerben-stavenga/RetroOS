@@ -47,31 +47,6 @@ pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut threa
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done
         }
-        // AH=09h — SYNTH_SET_VIOPL: set THIS thread's virtual IOPL (`IfMode`).
-        // CL = 1 iopl1 (spec-strict) | 2 repair | 3 iopl3; CH bit 0 = xms32k.
-        // CX bits 10..15 = CPU duty percent / 5.
-        // CF=0 always.
-        //
-        // Fork-exec (AH=01h) carries the child's vIOPL in CL because the child
-        // is a new thread. An in-process EXEC (INT 21h AH=4Bh) has no new
-        // thread to parameterise — it runs on ours — so a shell that runs a
-        // .BAT in one address space needs to set the mode itself before each
-        // line. `ExecParent` does not save rflags, so the value persists past
-        // the child's return; COMMAND.COM restores its own afterwards.
-        0x09 => {
-            let policy = super::LaunchPolicy::from_synth(regs.rcx as u16);
-            dos.runtime.set_xms_report_limit(if policy.xms32k { i16::MAX as u16 } else { u16::MAX });
-            dos.runtime.set_viopl(policy.viopl);
-            regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK))
-                | ((u64::from(policy.viopl) << eflags::IOPL_SHIFT) & u64::from(eflags::IOPL_MASK));
-            dos.cpu_limit_override = policy.cpu_percent;
-            dos.cpu_pacer = super::cpu_pacing::CpuPacer::from_percent(policy.cpu_percent);
-            if dos.cpu_pacer.limited() {
-                crate::compact_println!("DOS CPU limit: {}%", dos.cpu_pacer.percent());
-            }
-            regs.clear_flag32(eflags::CF_FLAG);
-            thread::KernelAction::Done
-        }
         // AH=0Ah — SYNTH_LOG_BYTE: mirror AL to the ambient kernel log only.
         // This is the non-VGA half of DOS console output, used by COMMAND.COM
         // for diagnostics from `COPY ... >NUL`: installers keep their screen

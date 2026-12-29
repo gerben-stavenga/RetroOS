@@ -1137,6 +1137,13 @@ pub fn dispatch<A: crate::Core>(
             2 => crate::kernel::midi_bank::map_ro(machine, a2).map_or(EINVAL, |n| n as i32),
             _ => EINVAL,
         },
+        dos_abi::SYS_SET_CPU_LIMIT => {
+            kt.cpu_pacer = thread::CpuPacer::from_percent(a1 as u8);
+            if kt.cpu_pacer.limited() {
+                crate::compact_println!("CPU limit: {}%", kt.cpu_pacer.percent());
+            }
+            0
+        }
         _ => ENOSYS,
     };
 

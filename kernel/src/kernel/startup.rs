@@ -1905,7 +1905,8 @@ fn event_loop<A: crate::Core>(
             let thread = &mut threads[tid];
             if matches!(thread.kernel.state, thread::ThreadState::Unused | thread::ThreadState::Zombie | thread::ThreadState::OnCpu) { continue; }
             if tid != ctx.tid { thread.personality.advance_background_timers(world_now_ns); }
-            deadlines.include(thread.personality.next_deadline(world_now_ns, tid == ctx.tid));
+            deadlines.include(thread.personality.next_deadline(world_now_ns));
+            deadlines.include(thread.kernel.cpu_pacer.deadline(world_now_ns).filter(|_| tid == ctx.tid));
             blocked_polling |= thread.kernel.state == thread::ThreadState::Blocked
                 && thread.personality.needs_io_poll();
         }
@@ -1962,14 +1963,11 @@ fn event_loop<A: crate::Core>(
         }
 
         // Keep servicing input, audio and real-time virtual devices while a
-        // DOS client's explicit CPU duty limit delays its next guest slice.
-        let paced = kill.is_none() && matches!(&threads[ctx.tid].personality, thread::Personality::Dos(dos)
-            if dos.cpu_pacer.limited());
+        // thread's CPU duty limit delays its next guest slice.
+        let paced = kill.is_none() && threads[ctx.tid].kernel.cpu_pacer.limited();
         let run_started = if paced {
             let now = world_now_ns;
-            if let thread::Personality::Dos(dos) = &threads[ctx.tid].personality
-                && !dos.cpu_pacer.ready(now)
-            {
+            if !threads[ctx.tid].kernel.cpu_pacer.ready(now) {
                 // Hosted execution normally supplies clock wakeups on return
                 // from a guest slice. There is no slice while pacing it.
 
@@ -2036,8 +2034,8 @@ fn event_loop<A: crate::Core>(
                     crate::UserMode::Mode64 => ctx.regs.rax as u32 == 228,
                     _ => matches!(ctx.regs.rax as u32, 265 | 403),
                 };
-            if paced && let thread::Personality::Dos(dos) = &mut thread.personality {
-                dos.cpu_pacer.charge(run_started, machine.now());
+            if paced {
+                thread.kernel.cpu_pacer.charge(run_started, machine.now());
             }
             stats.post_run(machine, &kevent, &ctx.regs, ctx.device_cycles, parallel.take_kernel_cycles());
             let event_dispatch = event_sample.returned(machine, &kevent, &ctx.regs, &thread.personality);

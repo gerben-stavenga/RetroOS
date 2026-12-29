@@ -407,6 +407,13 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
     let env_len = (unsafe { flat_read_u16(meta + 0x0C) } as usize).min(512);
     let is_exe = unsafe { flat_read_u8(meta + 0x0E) } != 0;
     let reset_mcb = unsafe { flat_read_u8(meta + 0x0F) } != 0;
+    let boot_viopl = unsafe { flat_read_u8(meta + 0x310) };
+    let boot_xms32k = unsafe { flat_read_u8(meta + 0x311) } != 0;
+    let boot_cpu_percent = unsafe { flat_read_u8(meta + 0x312) };
+    if boot_viopl != 0 {
+        crate::irq::set_viopl(boot_viopl);
+    }
+    crate::irq::set_xms_report_limit(if boot_xms32k { i16::MAX as u16 } else { u16::MAX });
 
     let mut prog_name = [0u8; 128];
     let mut cmdtail = [0u8; 128];
@@ -415,6 +422,14 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
         core::ptr::copy_nonoverlapping((meta + 0x10) as *const u8, prog_name.as_mut_ptr(), prog_name_len);
         core::ptr::copy_nonoverlapping((meta + 0x90) as *const u8, cmdtail.as_mut_ptr(), cmdtail_len);
         core::ptr::copy_nonoverlapping((meta + 0x110) as *const u8, parent_env.as_mut_ptr(), env_len);
+    }
+    let cpu_percent = if boot_cpu_percent != 0 {
+        boot_cpu_percent
+    } else {
+        parse_dos_cpu_percent(&parent_env[..env_len])
+    };
+    if cpu_percent != 0 {
+        crate::irq::set_cpu_limit(cpu_percent);
     }
 
     crate::gp::install();
@@ -574,6 +589,23 @@ fn take_fork_next_exec() -> bool {
     }
 }
 
+fn parse_dos_cpu_percent(env: &[u8]) -> u8 {
+    for entry in env.split(|&b| b == 0).take_while(|s| !s.is_empty()) {
+        let Some(eq) = entry.iter().position(|&b| b == b'=') else { continue };
+        if !entry[..eq].eq_ignore_ascii_case(b"DOS_CPU_PERCENT") { continue; }
+        let value = &entry[eq + 1..];
+        let percent = value.iter().try_fold(0u8, |n, &b| {
+            if !b.is_ascii_digit() { return None; }
+            n.checked_mul(10)?.checked_add(b - b'0')
+        });
+        if let Some(percent @ 1..=100) = percent {
+            return percent;
+        }
+        break;
+    }
+    0
+}
+
 #[derive(Clone, Copy)]
 struct DosExecParent {
     regs: Regs,
@@ -584,6 +616,7 @@ struct DosExecParent {
     bridge_sp: u16,
     pm_mode: bool,
     forked: bool,
+    cpu_limit: u8,
     ivt_vectors: [(u8, u16, u16); EXEC_SAVED_IVT_VECTORS.len()],
     pm_vectors: [u8; 256 * 8],
     psp_cache: [u8; DLL_PSP_CACHE_SLOTS * 4],
@@ -841,14 +874,14 @@ pub(crate) fn exec_int21_4b(
             let rc = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
             if rc == 0 {
                 // Child was backgrounded by an OSD task switch back to the parent.
-                crate::irq::dos_runtime().last_child_status = 0;
+                crate::irq::set_last_child_status(0);
                 return ExecResult::Ok;
             }
             let ipc = unsafe {
                 core::slice::from_raw_parts(crate::ipc_ptr() as *const u8, 4)
             };
             let status = u32::from_le_bytes([ipc[0], ipc[1], ipc[2], ipc[3]]);
-            crate::irq::dos_runtime().last_child_status = status as u16;
+            crate::irq::set_last_child_status(status as u16);
             return ExecResult::Ok;
         }
         return ExecResult::Err(8);
@@ -1071,7 +1104,7 @@ pub(crate) fn exec_int21_4b(
             let rc = os_syscall3(SYS_WAITPID, pid as u32, 0, 0);
             if rc == 0 {
                 // Child was backgrounded by an OSD task switch back to the parent.
-                crate::irq::dos_runtime().last_child_status = 0;
+                crate::irq::set_last_child_status(0);
                 return ExecResult::Ok;
             }
             let ipc = unsafe {
@@ -1084,7 +1117,7 @@ pub(crate) fn exec_int21_4b(
                 let _ = os_syscall3(SYS_EXIT, cascade, 0, 0);
                 loop {}
             }
-            crate::irq::dos_runtime().last_child_status = status as u16;
+            crate::irq::set_last_child_status(status as u16);
             return ExecResult::Ok;
         }
         if pid == 0 {
@@ -1102,6 +1135,7 @@ pub(crate) fn exec_int21_4b(
         bridge_sp: caller.bridge_sp,
         pm_mode: parent_pm_mode,
         forked,
+        cpu_limit: crate::irq::cpu_limit(),
         ivt_vectors: parent_ivt,
         pm_vectors: parent_pm_vectors,
         psp_cache: d.psp_cache,
@@ -1198,7 +1232,7 @@ pub(crate) fn exec_int21_4b(
 
     // Transfer directly into the child VM86 program via SYS_SIGRETURN(6).
     crate::gp::sync_passthrough();
-    let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
+    let viopl = u32::from(crate::irq::viopl().clamp(1, 3));
     let ctx = user_pf_ctx_mut();
     *ctx = Regs::empty();
     ctx.ds = u64::from(child_psp);
@@ -1223,7 +1257,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
     if depth > 0 && d.exec_child_psp != 0 && d.exec_child_psp == d.current_psp {
         let child_psp = d.current_psp;
         let preserve_pm = resident_paras.is_some();
-        crate::irq::dos_runtime().last_child_status = status;
+        crate::irq::set_last_child_status(status);
 
         let parent = unsafe {
             EXEC_DEPTH = depth - 1;
@@ -1292,6 +1326,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
         }
 
         d.sp = parent.dll_sp;
+        crate::irq::set_cpu_limit(parent.cpu_limit);
         unsafe {
             flat_write_u16(LOWMEM_VM86_SP_ADDR, parent.bridge_sp);
             flat_write_u8(
@@ -1327,7 +1362,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
                     flat_write_u32(0x24 * 4, crit_err);
                 }
                 d.current_psp = parent_psp;
-                crate::irq::dos_runtime().last_child_status = status;
+                crate::irq::set_last_child_status(status);
 
                 let first_mcb = unsafe { flat_read_u16(LOWMEM_FIRST_MCB_ADDR) };
                 if let Some(keep) = resident_paras {
@@ -1355,7 +1390,7 @@ pub(crate) fn exec_terminate(status: u16, resident_paras: Option<u16>, caller: &
                 ctx.frame.rip = u64::from(term_addr as u16);
                 ctx.frame.ss = u64::from(ss);
                 ctx.frame.rsp = u64::from(sp);
-                let viopl = u32::from(crate::irq::dos_runtime().viopl.clamp(1, 3));
+                let viopl = u32::from(crate::irq::viopl().clamp(1, 3));
                 ctx.frame.rflags = u64::from(
                     eflags::VM_FLAG | eflags::IF_FLAG | 0x2 | (viopl << eflags::IOPL_SHIFT),
                 );

@@ -82,12 +82,12 @@ def main():
 
         normal, _ = run('COMMAND.COM /C NORMAL.COM')
         limited, text = run('COMMAND.COM /C LIMITED.COM')
-        assert 'DOS CPU limit: 25%' in text
+        assert 'CPU limit: 25%' in text
         # A broad ratio tolerates tick quantization and host scheduling while
         # rejecting a dropped policy, stopped clock or ineffective limiter.
         assert normal[0] > 0 and limited[0] >= normal[0] * 2, (normal, limited)
         wrapped, text = run('COMMAND.COM /C WRAPPED.COM')
-        assert 'DOS CPU limit: 25%' in text and wrapped[0] >= normal[0] * 2
+        assert 'CPU limit: 25%' in text and wrapped[0] >= normal[0] * 2
         batch, _ = run('COMMAND.COM /C CHECK.BAT')
         assert len(batch) == 2 and batch[0] >= batch[1] * 2 and batch[1] > 0, batch
         print('PASS: fork, LOADFIX and batch CPU policies; BIOS clock remains live')

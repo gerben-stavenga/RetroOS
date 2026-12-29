@@ -246,7 +246,6 @@ impl<A: crate::Core> WindowsProcess<A> {
             }
             dos.pc.vga.resume_vram(machine);
             crate::kernel::dos::planar::install(machine, &dos.pc.vga, &mut dos.runtime);
-            dos.runtime.publish(machine);
         }
     }
     pub fn on_exit(&mut self, machine: &mut A, regs: &mut Regs) {
@@ -1864,18 +1863,7 @@ pub fn handle_event<A: crate::Core>(
             if let Some(action) = threads::call(machine,state,kt,regs,gate) { return action; }
             if gate.api == Api::Unsupported {
                 let ptr = arg(machine, regs, 0);
-                let mut msg = [0u8; 96];
-                let mut msg_len = 0usize;
-                if let Ok(page) = arch_abi::mapping::UserPage::new(u64::from(ptr & !4095))
-                    && let Ok(bytes) = machine.user_page(page)
-                {
-                    let off = (ptr & 4095) as usize;
-                    let slice = &bytes[off..(off + msg.len()).min(bytes.len())];
-                    msg_len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                    msg[..msg_len].copy_from_slice(&slice[..msg_len]);
-                }
-                let text = core::str::from_utf8(&msg[..msg_len]).unwrap_or("?");
-                crate::compact_println!("Wine backend not implemented: {} (arg={:#x})", text, ptr);
+                crate::compact_println!("Wine backend not implemented (arg={:#x})", ptr);
                 return thread::KernelAction::Exit(-38);
             }
             if gate.api == Api::ExitProcess {

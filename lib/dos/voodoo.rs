@@ -272,11 +272,12 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn set_linear_base(base: u32) {
-    let s = state();
-    s.linear_base = base;
-    unsafe {
-        core::ptr::write_volatile(&mut crate::irq::dos_runtime().voodoo_base, base);
-    }
+    state().linear_base = base;
+}
+
+#[inline]
+pub(crate) fn linear_base() -> u32 {
+    state().linear_base
 }
 
 #[inline]

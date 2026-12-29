@@ -501,13 +501,12 @@ impl<A: crate::Core> Personality<A> {
     /// Personality-owned timer alarms. Polling blocked I/O is scheduled by
     /// the event loop separately, only while such requests exist.
     #[inline(never)]
-    pub(crate) fn next_deadline(&self, now: u64, active: bool) -> Option<u64> {
+    pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
         match self {
             Self::Dos(dos) => {
                 [
                     Some(dos.pc.next_timer_ns).filter(|&end| end > now && end != u64::MAX),
                     dos.pc.event_deferred.then(|| now.saturating_add(200_000)),
-                    dos.cpu_pacer.deadline(now).filter(|_| active),
                 ]
                 .into_iter()
                 .flatten()
@@ -607,7 +606,6 @@ impl<A: crate::Core> Personality<A> {
         let blocked = kt.state == ThreadState::Blocked;
         match self {
             Self::Dos(dos) => {
-                dos.runtime.publish(machine);
                 if !blocked {
                     crate::kernel::dos::raise_pending(machine, dos, regs);
                 }
@@ -627,6 +625,46 @@ impl<A: crate::Core> Personality<A> {
 // into the shared `arch-abi` crate alongside `Regs` — the kernel can no longer
 // add inherent impls to `Regs` (orphan rule), and that state is part of the
 // backend-agnostic contract anyway.
+
+/// Optional per-thread CPU duty-cycle limit, independent of personality or
+/// rendering. Devices keep wall-clock time; only guest execution is delayed.
+#[derive(Clone, Copy)]
+pub struct CpuPacer {
+    percent: u8,
+    run_ns: u64,
+    next_ns: u64,
+}
+
+impl Default for CpuPacer {
+    fn default() -> Self { Self { percent: 100, run_ns: 0, next_ns: 0 } }
+}
+
+impl CpuPacer {
+    const QUANTUM_NS: u64 = 1_000_000;
+
+    pub fn from_percent(percent: u8) -> Self {
+        if (1..=100).contains(&percent) { Self { percent, run_ns: 0, next_ns: 0 } }
+        else { Self::default() }
+    }
+
+    pub fn percent(&self) -> u8 { self.percent }
+    pub fn limited(&self) -> bool { self.percent < 100 }
+    pub fn ready(&self, now: u64) -> bool { now >= self.next_ns }
+    pub fn deadline(&self, now: u64) -> Option<u64> {
+        (self.limited() && !self.ready(now)).then_some(self.next_ns)
+    }
+
+    pub fn charge(&mut self, start: u64, end: u64) {
+        let slice = end.saturating_sub(start).min(20_000_000);
+        self.run_ns = self.run_ns.saturating_add(slice);
+        if self.run_ns >= Self::QUANTUM_NS {
+            let delay = self.run_ns
+                .saturating_mul(u64::from(100 - self.percent)) / u64::from(self.percent);
+            self.run_ns = 0;
+            self.next_ns = end.saturating_add(delay.min(20_000_000));
+        }
+    }
+}
 
 /// Kernel-side thread state shared across all personalities.
 /// Personality code receives `&mut KernelThread<A>` alongside its own `&mut DosState<A>`
@@ -661,6 +699,8 @@ pub struct KernelThread<A: crate::Core> {
     /// True while this thread is acting only as a non-interactive launch helper
     /// (hidden from the F12 window picker until it launches a child).
     pub window_hidden: bool,
+    /// Optional per-thread CPU duty-cycle limit (set via `SYS_SET_CPU_LIMIT`).
+    pub cpu_pacer: CpuPacer,
 }
 
 /// Thread control block = kernel state + OS personality
@@ -746,6 +786,7 @@ impl<A: crate::Core> KernelThread<A> {
             cloexec: FdSet::empty(),
             comm: [0; 16],
             window_hidden: false,
+            cpu_pacer: CpuPacer::default(),
         }
     }
 
@@ -800,6 +841,7 @@ impl<A: crate::Core> KernelThread<A> {
     pub fn dup_all_fds(&self, dst: &mut Self) {
         dst.fds.as_mut().copy_from_slice(self.fds.as_ref());
         dst.cloexec = self.cloexec;
+        dst.cpu_pacer = self.cpu_pacer;
         for i in 0..MAX_FDS {
             dst.fds[i].retain();
         }
@@ -1225,11 +1267,6 @@ pub fn exit_thread<A: crate::Core>(
             }
             refresh_cpu_hash(parent);
             woke_parent = true;
-        }
-        if let Personality::Dos(dos) = &mut parent.personality {
-            // exit_code from the DOS personality already encodes termination
-            // type in bits 8..15 and AL/vector in bits 0..7 — copy verbatim.
-            dos.last_child_exit_status = exit_code as u16;
         }
         if let Personality::Windows(windows) = &mut parent.personality {
             windows.child_exited(thread.kernel.tid as u32 + 1, exit_code);

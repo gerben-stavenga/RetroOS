@@ -600,6 +600,51 @@ pub(crate) fn chipset_mut(now_ns: u64) -> &'static mut pc_chipset::PcChipset {
     chip
 }
 
+static mut DOS_VIOPL: u8 = 1;
+static mut DOS_XMS_REPORT_LIMIT: u16 = u16::MAX;
+static mut DOS_LAST_CHILD_STATUS: u16 = 0;
+static mut DOS_CPU_LIMIT: u8 = 0;
+
+#[inline(always)]
+pub(crate) fn viopl() -> u8 {
+    unsafe { core::ptr::read_volatile(&raw const DOS_VIOPL) }
+}
+
+#[inline(always)]
+pub(crate) fn set_viopl(v: u8) {
+    unsafe { core::ptr::write_volatile(&raw mut DOS_VIOPL, v) }
+}
+
+#[inline(always)]
+pub(crate) fn xms_report_limit() -> u16 {
+    unsafe { core::ptr::read_volatile(&raw const DOS_XMS_REPORT_LIMIT) }
+}
+
+#[inline(always)]
+pub(crate) fn set_xms_report_limit(v: u16) {
+    unsafe { core::ptr::write_volatile(&raw mut DOS_XMS_REPORT_LIMIT, v) }
+}
+
+#[inline(always)]
+pub(crate) fn last_child_status() -> u16 {
+    unsafe { core::ptr::read_volatile(&raw const DOS_LAST_CHILD_STATUS) }
+}
+
+#[inline(always)]
+pub(crate) fn set_last_child_status(v: u16) {
+    unsafe { core::ptr::write_volatile(&raw mut DOS_LAST_CHILD_STATUS, v) }
+}
+
+#[inline(always)]
+pub(crate) fn cpu_limit() -> u8 {
+    unsafe { core::ptr::read_volatile(&raw const DOS_CPU_LIMIT) }
+}
+
+pub(crate) fn set_cpu_limit(percent: u8) {
+    unsafe { core::ptr::write_volatile(&raw mut DOS_CPU_LIMIT, percent) };
+    let _ = crate::os_syscall3(dos_abi::SYS_SET_CPU_LIMIT, u32::from(percent), 0, 0);
+}
+
 #[inline(always)]
 pub(crate) fn dos_runtime() -> &'static mut dos_abi::DosRuntimePage {
     unsafe { &mut *(dos_abi::DOS_RUNTIME_VA as usize as *mut dos_abi::DosRuntimePage) }
@@ -731,7 +776,7 @@ fn deliver_pm_irq(
         guest_flags(regs),
     );
 
-    let viopl = u32::from(dos_runtime().viopl.clamp(1, 3)) << eflags::IOPL_SHIFT;
+    let viopl = u32::from(viopl().clamp(1, 3)) << eflags::IOPL_SHIFT;
     regs.frame.rflags &= !u64::from(eflags::VM_FLAG | eflags::VIF_FLAG | eflags::TF_FLAG);
     regs.frame.rflags = (regs.frame.rflags & !u64::from(eflags::IOPL_MASK)) | u64::from(viopl);
     regs.frame.cs = u64::from(sel);
