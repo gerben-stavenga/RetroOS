@@ -584,7 +584,7 @@ structure ArchX86RefinesArchAbi : Prop where
            (ctx.hw.ram ctx.hw.rootFrame k &&& 0x4#64) ≠ 0#64) ∨
         (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae ∧
          ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false)) →
-      EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false →
+      TempAliasClear ctx.hw →
       (∀ f, ctx.hw.refs f + 1024 < 2 ^ 32) →
       ∃ ctx' sr',
         arch_x86_core.live_paging.fork_current (GenericHw.hardwareInst E) EntryModel.inst ctx sr =
@@ -594,7 +594,7 @@ structure ArchX86RefinesArchAbi : Prop where
     (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E)),
       GenericInv ctx.hw →
       (EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy) →
-      EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false →
+      TempAliasClear ctx.hw →
       (EntryModel.isPae (E := E) = true →
         ∀ i : Nat, 1 ≤ i → i < 256 → ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i = 0#64) →
       (∀ k, k < userRootCount E →
@@ -1329,7 +1329,7 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
            (ctx.hw.ram ctx.hw.rootFrame k &&& 0x4#64) ≠ 0#64) ∨
         (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae ∧
          ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false))
-      (hclr : EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false)
+      (hclr : TempAliasClear ctx.hw)
       (hrefs : ∀ f, ctx.hw.refs f + 1024 < 2 ^ 32)
       (hrun : arch_x86_core.live_paging.fork_current
         (GenericHw.hardwareInst E) EntryModel.inst ctx sr = ok (ctx', sr')) :
@@ -1337,7 +1337,7 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
   | freeUserPages {E : Type} [EntryModel E]
       (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
       (hml : EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy)
-      (hclr : EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 4 else 769)) = false)
+      (hclr : TempAliasClear ctx.hw)
       (hpml4 : EntryModel.isPae (E := E) = true →
         ∀ i : Nat, 1 ≤ i → i < 256 → ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i = 0#64)
       (hroots : ∀ k, k < userRootCount E →

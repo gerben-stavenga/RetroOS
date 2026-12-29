@@ -135,8 +135,6 @@ pub trait Hardware: X86 + arch_ring0::SupplyMemOps + arch_ring0::FrameRefs {
     fn pml4_window() -> usize;
     /// This CPU's two consecutive temp windows: source, then destination.
     fn temp_window() -> usize;
-    /// This CPU's Ring-1 IPC alias page.
-    fn ipc_alias() -> usize;
 
     // Boot-time page-table physical addresses (paging is still OFF).
     // On bare metal these compute `(ptr - KERNEL_BASE + kernel_phys) >> 12` (and `commit_boot_table` is a no-op);

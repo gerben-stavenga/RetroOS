@@ -119,9 +119,6 @@ impl<T: crate::paging::Entry> Hardware for Cpu<T> {
     fn temp_window() -> usize {
         paging::temp_address()
     }
-    fn ipc_alias() -> usize {
-        crate::ring1::ipc_alias_va()
-    }
     fn boot_table_page(&mut self, table: &[Self::Slot], kernel_phys: usize) -> u64 {
         ((table.as_ptr() as usize - crate::x86_defs::KERNEL_BASE + kernel_phys) >> 12) as u64
     }

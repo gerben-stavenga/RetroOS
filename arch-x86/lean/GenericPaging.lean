@@ -817,7 +817,6 @@ noncomputable def GenericHw.hardwareInst (E : Type) [EntryModel E] :
   root_window := ok (if EntryModel.isPae (E := E) then 0xC060_3000#usize else 0xC030_0000#usize)
   pml4_window := ok 0xC060_5000#usize
   temp_window := ok 0xC0C0_0000#usize
-  ipc_alias := ok (if EntryModel.isPae (E := E) then 0xC060_4000#usize else 0xC030_1000#usize)
   boot_table_page hw table _ :=
     let pg := hw.bootFrames hw.bootTableIdx
     let ram' := fun f i =>

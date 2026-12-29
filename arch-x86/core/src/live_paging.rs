@@ -263,7 +263,7 @@ pub fn leaf_entry_fast<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, 
 /// Alias a high-64-bit user frame (`>= 512 GiB`) into this core's transient
 /// Ring-0 alias slot and return its 32-bit kernel virtual address.
 pub fn sync_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H, phys_frame: u64) -> usize {
-    let alias_va = H::ipc_alias();
+    let alias_va = H::temp_window();
     let vpage = alias_va / PAGE_SIZE;
     let leaf = kernel_leaf::<E>(vpage, phys_frame * PAGE_SIZE as u64 | flags::PRESENT | flags::READ_WRITE);
     let _ = write_kernel(hw, leaf);
@@ -273,7 +273,7 @@ pub fn sync_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H, phys
 
 /// Clear this core's transient high-64-bit user alias slot.
 pub fn clear_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H) {
-    let alias_va = H::ipc_alias();
+    let alias_va = H::temp_window();
     let vpage = alias_va / PAGE_SIZE;
     if !crate::live_paging::load_entry(hw, vpage).present() {
         return;
