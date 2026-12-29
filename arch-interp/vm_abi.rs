@@ -21,7 +21,6 @@ pub const MAPPINGS: usize = 128;
 
 pub mod op {
     pub const EDIT_MAPPINGS: u64 = 29;
-    pub const RESOLVE_USER_PAGE: u64 = 32;
     pub const CONFIGURE: u64 = 0;
     pub const EXECUTE: u64 = 1;
     pub const SUPPLY: u64 = 2;

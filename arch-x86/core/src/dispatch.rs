@@ -321,7 +321,6 @@ pub(crate) fn arch_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     match request {
         Request::Edit(req) => crate::mapping::edit_mappings(ctx, req),
         Request::Replace { page, entries, result } => *result = crate::mapping::replace_mappings(ctx, page, entries),
-        Request::Resolve(req) => crate::mapping::resolve_user_page(ctx, req),
         Request::Frame(req) => crate::frames::handle(ctx, req),
         Request::Supply(req) => {
             let (needed, unused) = crate::core_state::supply_pages_in(ctx, core::mem::take(&mut req.0));

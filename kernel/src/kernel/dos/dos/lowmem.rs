@@ -197,8 +197,8 @@ pub(crate) const fn default_pm_vector(vector: u8) -> (u16, u32) {
 }
 
 /// Fill `DOS.DLL`'s `.bss` `PM_VECTORS` with default entries and clear `dpmi_client_use32`.
-pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(
-    machine: &mut A,
+pub(crate) fn reset_pm_vectors_mem(
+    dll_rw: &crate::kernel::dos::DllRwMem,
     low_mem: &crate::kernel::platform::SharedPages,
 ) {
     let mut entries = [PmVectorEntry::default(); 256];
@@ -206,7 +206,7 @@ pub(crate) fn reset_pm_vectors_mem<A: crate::Core>(
         let (sel, off) = default_pm_vector(i as u8);
         *entry = PmVectorEntry { off, sel, _pad: 0 };
     }
-    crate::kernel::dos::DllRw(machine).copy_to(dos_dll_header().pm_vectors, bytemuck::bytes_of(&entries));
+    dll_rw.copy_to(dos_dll_header().pm_vectors, bytemuck::bytes_of(&entries));
     set_dpmi_client_use32(low_mem, false);
     let rm_top = (LOW_MEM_BASE + core::mem::offset_of!(LowMem, dpmi_rm_stack) as u32 + RM_STACK_SIZE as u32) as u16;
     low_mem.write_u16(LOW_MEM_BASE as usize + core::mem::offset_of!(LowMem, dpmi_rm_sp), rm_top);
@@ -557,17 +557,23 @@ pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: 
 pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     machine: &mut A,
 ) -> (
+    crate::kernel::dos::DllRwMem,
     crate::kernel::platform::SharedPages,
     Option<crate::kernel::platform::SharedPages>,
     crate::kernel::platform::CommPages,
 ) {
     let dll = shared_dos_dll();
+    let mut rw_segs = alloc::vec::Vec::with_capacity(dll.rw.len());
     for seg in &dll.rw {
         let start_page = seg.vaddr >> 12;
         let end_page = (seg.vaddr + seg.memsz).div_ceil(4096);
-        crate::kernel::memory::reset(machine, start_page, end_page - start_page);
-        crate::kernel::dos::DllRw(&mut *machine).copy_to(seg.vaddr as u32, &seg.init);
+        let pages = crate::kernel::platform::SharedPages::allocate(end_page - start_page);
+        let page_base_va = (start_page << 12) as u32;
+        pages.copy_to((seg.vaddr - (start_page << 12)) as usize, &seg.init);
+        pages.map(machine, start_page, end_page - start_page, true);
+        rw_segs.push((page_base_va, pages));
     }
+    let dll_rw = crate::kernel::dos::DllRwMem::new(rw_segs);
     let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
     low_mem.map(machine, 0, LOW_MEM_PAGES, true);
     low_mem.map(machine, 0x100, 16, true); // A20 wrap: HMA 0x100000..0x110000 shares 0x00000..0x10000
@@ -577,7 +583,6 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
 
     let hdr = &dll.header;
     let d = |off: usize| hdr.data + off as u32;
-    let mut dll_rw = crate::kernel::dos::DllRw(&mut *machine);
     dll_rw.write_u32(d(core::mem::offset_of!(dos_abi::DosDllData, sp)), hdr.main_stack_top);
     dll_rw.write_u32(
         d(core::mem::offset_of!(dos_abi::DosDllData, video_static_info)),
@@ -601,7 +606,7 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_width)), fb_w);
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, fb_max_height)), fb_h);
 
-    reset_pm_vectors_mem(machine, &low_mem);
+    reset_pm_vectors_mem(&dll_rw, &low_mem);
     let ls = dos_abi::SharedLockedStack::new_with_stacks(
         host_stack_empty_sp(),
         0,
@@ -613,17 +618,16 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
             core::mem::size_of::<dos_abi::SharedLockedStack>(),
         )
     };
-    crate::kernel::dos::DllRw(&mut *machine).copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)), ls_bytes);
+    dll_rw.copy_to(d(core::mem::offset_of!(dos_abi::DosDllData, locked_stack)), ls_bytes);
 
     let mut custom_font = None;
     crate::kernel::dos::bios::install(machine, &low_mem, &mut custom_font);
-    (low_mem, custom_font, comm)
+    (dll_rw, low_mem, custom_font, comm)
 }
 
 /// Publish the active locale/codepage IDs and case-map far pointer into
 /// `DosDllData` so `DOS.DLL` serves `AH=38h` and `AX=6601h` in Ring 3.
-pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
-    let mut dll_rw = crate::kernel::dos::DllRw(machine);
+pub(crate) fn publish_locale_to_dll(dll_rw: &crate::kernel::dos::DllRwMem) {
     let cp = lib::codepage::current_codepage();
     let d = |off: usize| dos_dll_header().data + off as u32;
     dll_rw.write_u16(d(core::mem::offset_of!(dos_abi::DosDllData, country_id)), lib::locale::current().country);
@@ -639,12 +643,11 @@ pub(crate) fn publish_locale_to_dll<A: crate::Core>(machine: &mut A) {
 
 /// Publish the DFS drive mount table, `current_drive`, and per-drive CWDs into
 /// `DosDllData` so `DOS.DLL` owns path resolution in Ring 3.
-pub(crate) fn publish_dfs_to_dll<A: crate::Core>(
-    machine: &mut A,
+pub(crate) fn publish_dfs_to_dll(
+    dll_rw: &crate::kernel::dos::DllRwMem,
     dfs_state: &dfs::DfsState,
 ) {
-    publish_locale_to_dll(machine);
-    let mut dll_rw = crate::kernel::dos::DllRw(machine);
+    publish_locale_to_dll(dll_rw);
     let d = |off: usize| dos_dll_header().data + off as u32;
     dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, current_drive)), b'A' + dfs_state.current_drive_number());
     dll_rw.write_u8(d(core::mem::offset_of!(dos_abi::DosDllData, last_drive)), dfs::last_drive());

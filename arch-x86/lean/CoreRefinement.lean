@@ -465,22 +465,21 @@ theorem fork_core_loop0_done
 
 /-- **Theorem (`live_paging.fork_current` Composition)**:
     `live_paging.fork_current` acquires the paging lock, forks high and low user
-    roots, clears the high user alias, and updates `child_root.{low, high}`. -/
+    roots, and updates `child_root.{low, high}`. -/
 theorem live_paging_fork_current_spec
     {E H G FS : Type}
     (HwInst : arch_x86_core.hardware.Hardware H E G FS)
     (EntryInst : arch_x86_core.paging.Entry E)
     (ctx ctx1 ctx2 : arch_x86_core.core_state.Core H)
     (child_root : arch_x86_core.call.SavedRoot E)
-    (g : G) (sHigh : Slice Std.U64) (sLow : Slice E) (hwClean : H)
+    (g : G) (sHigh : Slice Std.U64) (sLow : Slice E)
     (hlock : HwInst.lock ctx.hw = ok g)
     (hhigh : arch_x86_core.high_paging.fork HwInst EntryInst ctx child_root.high = ok (ctx1, sHigh))
-    (hlow  : arch_x86_core.paging.fork_core EntryInst HwInst ctx1 child_root.low = ok (ctx2, sLow))
-    (hclr  : arch_x86_core.live_paging.clear_high_user_alias_in HwInst EntryInst ctx2.hw = ok hwClean) :
+    (hlow  : arch_x86_core.paging.fork_core EntryInst HwInst ctx1 child_root.low = ok (ctx2, sLow)) :
     arch_x86_core.live_paging.fork_current HwInst EntryInst ctx child_root =
-    ok ({ ctx2 with hw := hwClean }, { child_root with low := sLow, high := sHigh }) := by
+    ok (ctx2, { child_root with low := sLow, high := sHigh }) := by
   unfold arch_x86_core.live_paging.fork_current
-  simp [hlock, hhigh, hlow, hclr]
+  simp [hlock, hhigh, hlow]
 
 -- ============================================================================
 -- 5. Direct Verification of `paging.free_user_core_loop`, `free_user_pages`,
@@ -521,20 +520,19 @@ theorem free_user_core_loop_done
 
 /-- **Theorem (`live_paging.free_user_pages` Composition)**:
     `live_paging.free_user_pages` acquires the lock, cleans high user mappings,
-    clears the high user alias, and frees all low user page-table subtrees. -/
+    and frees all low user page-table subtrees. -/
 theorem live_paging_free_user_pages_spec
     {E H G FS : Type}
     (HwInst : arch_x86_core.hardware.Hardware H E G FS)
     (EntryInst : arch_x86_core.paging.Entry E)
     (ctx ctx1 ctx2 : arch_x86_core.core_state.Core H)
-    (g : G) (hwClean : H)
+    (g : G)
     (hlock  : HwInst.lock ctx.hw = ok g)
     (hclean : arch_x86_core.high_paging.clean HwInst EntryInst ctx = ok ctx1)
-    (hclr   : arch_x86_core.live_paging.clear_high_user_alias_in HwInst EntryInst ctx1.hw = ok hwClean)
-    (hfree  : arch_x86_core.paging.free_user_core EntryInst HwInst { ctx1 with hw := hwClean } = ok ctx2) :
+    (hfree  : arch_x86_core.paging.free_user_core EntryInst HwInst ctx1 = ok ctx2) :
     arch_x86_core.live_paging.free_user_pages HwInst EntryInst ctx = ok ctx2 := by
   unfold arch_x86_core.live_paging.free_user_pages
-  simp [hlock, hclean, hclr, hfree]
+  simp [hlock, hclean, hfree]
 
 /-- **Theorem (`paging.swap_user_root_core_loop` Step, backing `activate`)**:
     For each user root slot `i` with `root + i < NUM_ENTRIES`, `swap_user_root_core_loop`

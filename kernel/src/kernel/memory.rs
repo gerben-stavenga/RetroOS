@@ -88,44 +88,6 @@ pub fn fork<A: Core>(machine: &mut A, child: &mut A::AddressSpace) {
     collect(machine);
 }
 
-/// Copy `out.len()` bytes from `address` in the current address space.
-pub fn read<A: Core>(machine: &mut A, address: u64, out: &mut [u8]) -> Result<(), arch_abi::MappingError> {
-    let mut done = 0;
-    while done < out.len() {
-        let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
-        let page = UserPage::new(at & !4095)?;
-        let offset = (at & 4095) as usize;
-        let n = (4096 - offset).min(out.len() - done);
-        let bytes = machine.user_page(page)?;
-        out[done..done + n].copy_from_slice(&bytes[offset..offset + n]);
-        done += n;
-    }
-    Ok(())
-}
-
-/// Copy `data` to `address` in the current address space, privatizing
-/// copy-on-write pages as needed.
-pub fn write<A: Core>(machine: &mut A, address: u64, data: &[u8]) -> Result<(), arch_abi::MappingError> {
-    let mut budget = [const { None }; 4];
-    let mut done = 0;
-    let res = (|| {
-        while done < data.len() {
-            let at = address.checked_add(done as u64).ok_or(arch_abi::MappingError::InvalidAddress)?;
-            let page = UserPage::new(at & !4095)?;
-            let offset = (at & 4095) as usize;
-            let n = (4096 - offset).min(data.len() - done);
-            let chunk = &data[done..done + n];
-            fill_budget(&mut budget);
-            let bytes = machine.user_page_mut(page, &mut budget)?;
-            bytes[offset..offset + n].copy_from_slice(chunk);
-            done += n;
-        }
-        Ok(())
-    })();
-    drop_budget(&mut budget);
-    res
-}
-
 /// Direct kernel access to the active thread's kernel-aliased 4 KiB IPC page
 /// (page 0 of its `CommPages`).
 pub fn ipc<A: Core>(machine: &mut A) -> &mut [u8; arch_abi::PAGE_SIZE] {

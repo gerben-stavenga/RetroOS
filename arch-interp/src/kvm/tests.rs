@@ -127,10 +127,8 @@ fn kvm_engine_proofs() {
     mem.copy_to(handler, &[0x0F, 0x0B], test_memory::input(5));
     mem.copy_to(stack_page, &[0], test_memory::input(5));
     set_regs(r);
-    let mut budget = [const { None }; 4];
-    let stack_buf = mem.user_page_mut(UserPage::new(stack_page).unwrap(), &mut budget).unwrap();
     let trap_off = 4096 - arch_abi::trap_config::REGS_FRAME_STACK_SIZE as usize;
-    let trap_slot = unsafe { &mut *(stack_buf.as_mut_ptr().add(trap_off).cast::<Regs>()) };
+    let trap_slot = unsafe { &mut *(mem.page_mut_ptr(stack_page).add(trap_off).cast::<Regs>()) };
     assert!(matches!(
         run_to_event_with_trap(Some(arch_abi::UserTrap {
             entry: handler as u32,

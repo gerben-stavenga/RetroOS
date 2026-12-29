@@ -199,31 +199,53 @@ impl DosRuntime {
     }
 }
 
-/// View of `DOS.DLL`'s writable sections (`.data`/`.bss`/stacks) in the
-/// current address space. They are ordinary memory of the process, so fork
-/// copies them like any other page.
-pub struct DllRw<'a, A: crate::Core>(pub &'a mut A);
+/// Kernel-owned `SharedPages` backing `DOS.DLL`'s writable sections
+/// (`.data`/`.bss`/stacks). Fork clones each segment into a fresh `SharedPages`
+/// so parent and child are isolated without ever using `user_page`/`user_page_mut`.
+pub struct DllRwMem(alloc::vec::Vec<(u32, crate::kernel::platform::SharedPages)>);
 
-impl<A: crate::Core> DllRw<'_, A> {
-    pub fn copy_to(&mut self, va: u32, src: &[u8]) {
-        crate::kernel::memory::write(self.0, u64::from(va), src).expect("DOS.DLL data is mapped");
+impl DllRwMem {
+    pub(crate) fn new(segs: alloc::vec::Vec<(u32, crate::kernel::platform::SharedPages)>) -> Self {
+        Self(segs)
     }
-    pub fn copy_from(&mut self, va: u32, dst: &mut [u8]) {
-        crate::kernel::memory::read(self.0, u64::from(va), dst).expect("DOS.DLL data is mapped");
+
+    pub fn fork_into<A: crate::Core>(&self, machine: &mut A) -> Self {
+        let mut out = alloc::vec::Vec::with_capacity(self.0.len());
+        let mut tmp = alloc::vec![0u8; 4096];
+        for (base_va, pages) in &self.0 {
+            let count = pages.bytes().len() >> 12;
+            let copy = crate::kernel::platform::SharedPages::allocate(count);
+            for p in 0..count {
+                let off = p << 12;
+                pages.copy_from(off, &mut tmp);
+                copy.copy_to(off, &tmp);
+            }
+            copy.map(machine, (*base_va as usize) >> 12, count, true);
+            out.push((*base_va, copy));
+        }
+        Self(out)
     }
-    pub fn write_u8(&mut self, va: u32, val: u8) { self.copy_to(va, &[val]); }
-    pub fn write_u16(&mut self, va: u32, val: u16) { self.copy_to(va, &val.to_le_bytes()); }
-    pub fn write_u32(&mut self, va: u32, val: u32) { self.copy_to(va, &val.to_le_bytes()); }
-    pub fn read_u16(&mut self, va: u32) -> u16 {
-        let mut b = [0u8; 2];
-        self.copy_from(va, &mut b);
-        u16::from_le_bytes(b)
+
+    pub fn copy_to(&self, va: u32, src: &[u8]) {
+        for (base_va, pages) in &self.0 {
+            let len = pages.bytes().len() as u32;
+            if va >= *base_va && va.saturating_sub(*base_va).saturating_add(src.len() as u32) <= len {
+                pages.copy_to((va - *base_va) as usize, src);
+                return;
+            }
+        }
+        panic!("DOS.DLL data VA {:#x} (+{}) is not mapped", va, src.len());
     }
+    pub fn write_u8(&self, va: u32, val: u8) { self.copy_to(va, &[val]); }
+    pub fn write_u16(&self, va: u32, val: u16) { self.copy_to(va, &val.to_le_bytes()); }
+    pub fn write_u32(&self, va: u32, val: u32) { self.copy_to(va, &val.to_le_bytes()); }
 }
 
 pub struct DosState<A: crate::Core> {
     /// 4 KiB Bidirectional shared runtime channel mapped at `DOS_RUNTIME_VA`.
     pub runtime: DosRuntime,
+    /// Per-instance `DOS.DLL` writable sections (`.data`/`.bss`/stacks).
+    pub dll_rw: DllRwMem,
     /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
     pub low_mem: crate::kernel::platform::SharedPages,
     /// Kernel-aliased page backing `DOS.DLL`'s `_arch_regs_page` (`trap_stack_page`).
@@ -309,10 +331,11 @@ impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let mut runtime = DosRuntime::allocate(machine);
         runtime.set_fallback_now(machine.now());
-        let (low_mem, custom_font, comm) = dos::setup_instance_mem(machine);
+        let (dll_rw, low_mem, custom_font, comm) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             runtime,
+            dll_rw,
             low_mem,
             comm,
             custom_font,
@@ -343,6 +366,7 @@ impl<A: crate::Core> DosState<A> {
     /// child are completely isolated.
     pub fn fork_into(&self, machine: &mut A) -> Box<Self> {
         let runtime = self.runtime.fork_into(machine);
+        let dll_rw = self.dll_rw.fork_into(machine);
         let low_pages = self.low_mem.bytes().len() >> 12;
         let low_mem = crate::kernel::platform::SharedPages::allocate(low_pages);
         let mut tmp = alloc::vec![0u8; 4096];
@@ -372,6 +396,7 @@ impl<A: crate::Core> DosState<A> {
         }
         let mut child = Box::init(init!(Self {
             runtime,
+            dll_rw,
             low_mem,
             comm,
             custom_font: self.custom_font.clone(),
@@ -1016,10 +1041,9 @@ fn handle_event_inner<A: crate::Core>(
                 reflect_vm86_int_lowmem(&dos.low_mem, regs, n);
                 thread::KernelAction::Done
             } else {
-                let psp = DllRw(machine).read_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32);
                 crate::compact_println!(
-                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} psp={:04x} (vm86={})",
-                    n, regs.code_seg(), regs.ip32(), regs.cr2, regs.stack_seg(), regs.sp32(), psp, is_vm86,
+                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} (vm86={})",
+                    n, regs.code_seg(), regs.ip32(), regs.cr2, regs.stack_seg(), regs.sp32(), is_vm86,
                 );
                 // DOS termination type 02h (critical error) | low byte = vector.
                 // exit_thread copies this verbatim into parent's
@@ -1148,7 +1172,7 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&parent_cwd);
-        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
+        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let parent_env_data = crate::kernel::text::Encoding::oem().encode(
@@ -1291,7 +1315,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
-        dos::publish_dfs_to_dll(machine, &dos_state.dfs);
+        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let (col, row) = lib::term::term().cursor_pos();
@@ -1555,12 +1579,11 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    let mut dll = DllRw(&mut *machine);
-    dll.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
+    dos.dll_rw.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
     let dta = (u32::from(psp) << 4) + 0x80;
-    dll.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
-    dll.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
-    dos::publish_dfs_to_dll(machine, &dos.dfs);
+    dos.dll_rw.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
+    dos.dll_rw.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
+    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
     dos::init_win16_psp(&dos.low_mem, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
@@ -1568,8 +1591,8 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos
 }
 
-pub(crate) fn publish_dfs_to_dll<A: crate::Core>(machine: &mut A, dfs: &dfs::DfsState) {
-    dos::publish_dfs_to_dll(machine, dfs);
+pub(crate) fn publish_dfs_to_dll(dll_rw: &DllRwMem, dfs: &dfs::DfsState) {
+    dos::publish_dfs_to_dll(dll_rw, dfs);
 }
 
 fn reflect_vm86_int_lowmem(low_mem: &crate::kernel::memory::SharedPages, regs: &mut Regs, vector: u8) {

@@ -804,7 +804,7 @@ pub(crate) fn display_call<A: crate::Core>(
             Some(page) if page.id == lib::codepage::current_codepage().id => Ok(0),
             Some(page) if crate::kernel::dos::bios::video::install_codepage_font(machine, bios, dos, page) => {
                 lib::codepage::select_codepage(id);
-                crate::kernel::dos::publish_locale_to_dll(machine);
+                crate::kernel::dos::publish_locale_to_dll(&dos.dll_rw);
                 Ok(0)
             }
             _ => Err(crate::kernel::bios_display::BiosError::Rejected(0x26)),

@@ -48,7 +48,6 @@ pub(crate) unsafe fn decode<'a, E: paging::NativeEntry>(
                 let req: &mut mapping::Replace<'_> = &mut *ptr.cast();
                 Request::Replace { page: req.page, entries: req.entries, result: &mut req.result }
             }
-            RESOLVE_USER_PAGE => Request::Resolve(&mut *ptr.cast()),
             SUPPLY_PAGES => Request::Supply(&mut *ptr.cast()),
             ACTIVATE => Request::Activate(E::saved(&mut *ptr.cast())),
             FRAME_OPERATION => Request::Frame(&mut *ptr.cast()),

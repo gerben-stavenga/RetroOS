@@ -584,7 +584,6 @@ structure ArchX86RefinesArchAbi : Prop where
            (ctx.hw.ram ctx.hw.rootFrame k &&& 0x4#64) ≠ 0#64) ∨
         (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae ∧
          ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false)) →
-      TempAliasClear ctx.hw →
       (∀ f, ctx.hw.refs f + 1024 < 2 ^ 32) →
       ∃ ctx' sr',
         arch_x86_core.live_paging.fork_current (GenericHw.hardwareInst E) EntryModel.inst ctx sr =
@@ -594,7 +593,6 @@ structure ArchX86RefinesArchAbi : Prop where
     (∀ {E : Type} [EntryModel E] (ctx : arch_x86_core.core_state.Core (GenericHw E)),
       GenericInv ctx.hw →
       (EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy) →
-      TempAliasClear ctx.hw →
       (EntryModel.isPae (E := E) = true →
         ∀ i : Nat, 1 ≤ i → i < 256 → ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i = 0#64) →
       (∀ k, k < userRootCount E →
@@ -982,10 +980,10 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
          hfpu hpop hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htemp_pw htemp_disj
          hsrc_lt hnew_lt hnew_root hnew_pd hnew_pt hnew_zero hnew_sh hnew_kern hnew_pml4 hnew_data hout htlb_kern⟩
   fork_activate_clean :=
-    ⟨fun ctx sr hinv hml hmp hclr hrefs =>
-       fork_current_refines_generic ctx sr hinv hml hmp hclr hrefs,
-     fun ctx hinv hml hclr hpml4 hroots =>
-       free_user_pages_refines_generic ctx hinv hml hclr hpml4 hroots⟩
+    ⟨fun ctx sr hinv hml hmp hrefs =>
+       fork_current_refines_generic ctx sr hinv hml hmp hrefs,
+     fun ctx hinv hml hpml4 hroots =>
+       free_user_pages_refines_generic ctx hinv hml hpml4 hroots⟩
   high_paging_64 :=
     ⟨fun ctx addr wr ex hinv htlb hdisj hpres hnofor hdata =>
        resolve_high_pf_core_refines_full ctx addr wr ex hinv htlb hdisj hpres hnofor hdata,
@@ -1329,7 +1327,6 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
            (ctx.hw.ram ctx.hw.rootFrame k &&& 0x4#64) ≠ 0#64) ∨
         (ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae ∧
          ∀ k, k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false))
-      (hclr : TempAliasClear ctx.hw)
       (hrefs : ∀ f, ctx.hw.refs f + 1024 < 2 ^ 32)
       (hrun : arch_x86_core.live_paging.fork_current
         (GenericHw.hardwareInst E) EntryModel.inst ctx sr = ok (ctx', sr')) :
@@ -1337,7 +1334,6 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
   | freeUserPages {E : Type} [EntryModel E]
       (ctx ctx' : arch_x86_core.core_state.Core (GenericHw E))
       (hml : EntryModel.isPae (E := E) = false → ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy)
-      (hclr : TempAliasClear ctx.hw)
       (hpml4 : EntryModel.isPae (E := E) = true →
         ∀ i : Nat, 1 ≤ i → i < 256 → ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i = 0#64)
       (hroots : ∀ k, k < userRootCount E →
@@ -1446,13 +1442,13 @@ theorem arch_x86_step_refines {E : Type} [EntryModel E]
     have hrun' := reflect_or_escalate_reflects (GenericHw.hardwareInst _) EntryModel.inst ctx regs trap vec err cr2 fsz clr iff fone hwf hoff hfsz hclr hiff hfone
     have heq : ctx = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
     subst heq; exact ⟨hinv, rfl⟩
-  | forkCurrent ctx ctx' sr sr' hml hmp hclr hrefs hrun =>
-    rcases fork_current_refines_generic ctx sr hinv hml hmp hclr hrefs
+  | forkCurrent ctx ctx' sr sr' hml hmp hrefs hrun =>
+    rcases fork_current_refines_generic ctx sr hinv hml hmp hrefs
       with ⟨c', sr'', hrun', hinv', habs'⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.1
     subst heq; exact ⟨hinv', habs'⟩
-  | freeUserPages ctx ctx' hml hclr hpml4 hroots hrun =>
-    rcases free_user_pages_refines_generic ctx hinv hml hclr hpml4 hroots
+  | freeUserPages ctx ctx' hml hpml4 hroots hrun =>
+    rcases free_user_pages_refines_generic ctx hinv hml hpml4 hroots
       with ⟨c', hrun', hinv', habs'⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq] at h; exact h
     subst heq; exact ⟨hinv', habs'⟩

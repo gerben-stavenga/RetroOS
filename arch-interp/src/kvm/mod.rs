@@ -106,45 +106,6 @@ impl Memory for Interp {
             (Ok(()), pages)
         })
     }
-    fn user_page(&mut self, page: UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], MappingError> {
-        let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), false));
-        match fast {
-            FastPath::Ready(p) => Ok(unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) }),
-            FastPath::NeedsVm => {
-                request(op::RESOLVE_USER_PAGE, [page.address(), 0, 0, 0, 0, 0], |_| {}, |m| m.mapping_status())?;
-                setup::with(|cpu| match fast_resolve(cpu, page.address(), false) {
-                    FastPath::Ready(p) => Ok(unsafe { &*(p as *const [u8; arch_abi::PAGE_SIZE]) }),
-                    _ => Err(MappingError::InvalidAddress),
-                })
-            }
-            FastPath::Denied => Err(MappingError::InvalidAddress),
-        }
-    }
-    fn user_page_mut(
-        &mut self,
-        page: UserPage,
-        pages: &mut [Option<OwnedPage>; 4],
-    ) -> Result<&mut [u8; arch_abi::PAGE_SIZE], MappingError> {
-        let fast = setup::with(|cpu| fast_resolve(cpu, page.address(), true));
-        match fast {
-            FastPath::Ready(p) => Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }),
-            FastPath::NeedsVm => {
-                let res = arch_ring0::with_budget(pages, |input| {
-                    request(
-                        op::RESOLVE_USER_PAGE,
-                        [page.address(), 1, 0, 0, 0, 0],
-                        |m| m.put_pages(input),
-                        |m| (m.mapping_status(), unsafe { m.take_pages() }),
-                    )
-                });
-                res.and_then(|()| setup::with(|cpu| match fast_resolve(cpu, page.address(), true) {
-                    FastPath::Ready(p) => Ok(unsafe { &mut *(p as *mut [u8; arch_abi::PAGE_SIZE]) }),
-                    _ => Err(MappingError::InvalidAddress),
-                }))
-            }
-            FastPath::Denied => Err(MappingError::InvalidAddress),
-        }
-    }
 }
 
 enum FastPath {
@@ -211,6 +172,7 @@ fn fast_resolve(cpu: &setup::KvmCpu, address: u64, write: bool) -> FastPath {
     FastPath::Denied
 }
 
+#[cfg(test)]
 fn vm_transfer_write(
     cpu: &mut setup::KvmCpu,
     address: u64,
@@ -218,30 +180,53 @@ fn vm_transfer_write(
     n: usize,
     supplied: &mut Option<PageInput>,
 ) -> bool {
-    let use_reserve = supplied.is_none();
-    let message = unsafe { &mut *cpu.message };
-    message.operation = op::RESOLVE_USER_PAGE;
-    message.args = [address & !4095, 1, use_reserve as u64, 0, 0, 0];
-    assert_eq!(message.page_count, 0, "unclaimed pages in exchange");
-    if let Some(pages) = supplied.take() {
-        message.put_pages(pages);
+    let page_va = address & !4095;
+    let Ok(page) = UserPage::new(page_va) else { return false; };
+    let owned = match supplied.as_mut() {
+        Some(s) => match s.take() {
+            Some(p) => p,
+            None => return false,
+        },
+        None => match crate::test_memory::input(1).take() {
+            Some(p) => p,
+            None => return false,
+        },
+    };
+    let dst = unsafe { cpu.frame(owned.frame().number()) };
+    match fast_resolve(cpu, page_va, false) {
+        FastPath::Ready(old) => unsafe { core::ptr::copy_nonoverlapping(old, dst, 4096); }
+        _ => unsafe { core::ptr::write_bytes(dst, 0, 4096); }
     }
+    let off = (address & 4095) as usize;
+    match src {
+        Some(ptr) => unsafe { core::ptr::copy_nonoverlapping(ptr, dst.add(off), n); }
+        None => unsafe { core::ptr::write_bytes(dst.add(off), 0, n); }
+    }
+    let entry = arch_ring0::to_page_entry(arch_abi::mapping::PageMapping::Private {
+        frame: owned.frame(),
+        access: arch_abi::mapping::Protection::ReadWrite,
+        executable: true,
+    });
+    let table_pages = supplied.take().unwrap_or_else(|| crate::test_memory::input(4));
+    let message = unsafe { &mut *cpu.message };
+    message.operation = op::REPLACE_MAPPINGS;
+    message.args = [page.address(), 1, 0, 0, 0, 0];
+    message.entries[0] = entry;
+    assert_eq!(message.page_count, 0, "unclaimed pages in exchange");
+    message.put_pages(table_pages);
     run::until_return(cpu, false);
     let message = unsafe { &mut *cpu.message };
-    if !use_reserve {
-        *supplied = Some(unsafe { message.take_pages() });
+    let unused = unsafe { message.take_pages() };
+    if supplied.is_none() {
+        crate::test_memory::free_input(unused);
+    } else {
+        *supplied = Some(unused);
     }
-    if message.mapping_status().is_err() {
-        return false;
+    let ok = batch_result(message).is_ok();
+    if ok {
+        core::mem::forget(owned);
     }
-    let FastPath::Ready(pointer) = fast_resolve(cpu, address, true) else {
-        return false;
-    };
-    match src {
-        Some(ptr) => unsafe { core::ptr::copy_nonoverlapping(ptr, pointer, n); }
-        None => unsafe { core::ptr::write_bytes(pointer, 0, n); }
-    }
-    true
+    ok
 }
 
 fn valid_range(address: u64, length: usize) -> bool {
@@ -264,9 +249,12 @@ fn transfer(address: u64, buffer: *mut u8, length: usize, mut supplied: Option<P
                     }
                 },
                 FastPath::NeedsVm => {
+                    #[cfg(test)]
                     if !vm_transfer_write(cpu, at, Some(unsafe { buffer.add(offset) }), n, &mut supplied) {
                         return (None, supplied.unwrap_or_default());
                     }
+                    #[cfg(not(test))]
+                    return (None, supplied.unwrap_or_default());
                 }
                 FastPath::Denied => return (None, supplied.unwrap_or_default()),
             }
@@ -276,6 +264,13 @@ fn transfer(address: u64, buffer: *mut u8, length: usize, mut supplied: Option<P
     })
 }
 impl Interp {
+    #[cfg(test)]
+    pub(crate) fn page_mut_ptr(&mut self, page_va: u64) -> *mut u8 {
+        setup::with(|cpu| match fast_resolve(cpu, page_va, true) {
+            FastPath::Ready(p) => p,
+            _ => panic!("page_mut_ptr: page {page_va:#x} not writable"),
+        })
+    }
     pub(crate) fn read<T: Copy>(&self, address: u64) -> T {
         let mut value = core::mem::MaybeUninit::<T>::uninit();
         transfer(address, value.as_mut_ptr().cast(), core::mem::size_of::<T>(), None, false).0.expect("inaccessible guest read");

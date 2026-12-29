@@ -21,12 +21,6 @@ pub struct Edit {
     pub result: Result<(), MappingFailure>,
 }
 
-pub struct ResolveUserPage {
-    pub page: UserPage,
-    pub write: bool,
-    pub result: Result<usize, MappingError>,
-}
-
 fn zero_frame<H: Hardware>(hw: &H) -> PhysicalFrame {
     PhysicalFrame::new(paging::physical_page_in(hw, H::zero_page())).expect("invalid zero frame")
 }
@@ -218,65 +212,4 @@ impl<H: Hardware> EditMappings for Core<H> {
     fn release(&mut self, frame: PhysicalFrame) {
         crate::paging::release_page(self, frame.number());
     }
-}
-
-fn direct_page<E: Entry>(hw: &impl Hardware<Slot = E>, page: UserPage, write: bool) -> bool {
-    if page.address() >= paging::KERNEL_BASE as u64 { return false; }
-    match paging::leaf_entry_fast(hw, page.address() as usize / paging::PAGE_SIZE, write) {
-        Some(leaf) => leaf.present() && leaf.raw() & flags::USER != 0 && (!write || leaf.hw_writable()),
-        None => false,
-    }
-}
-
-pub(crate) fn resolve_user_page_in<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    page: UserPage,
-    write: bool,
-) -> Result<usize, MappingError> {
-    let zero = zero_frame(&ctx.hw);
-    if page.address() >= crate::high_paging::START {
-        let (entry, _) = crate::high_paging::read_run(ctx, zero, page, 1)?;
-        let frame = match entry {
-            PageEntry::ReadOnly(m) if !write => m.backing.frame().number(),
-            PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) if !write => m.backing.frame().number(),
-            PageEntry::Writable(_) | PageEntry::CopyOnWrite(_) => {
-                if !ctx.state.supply.core.can_fault() { return Err(MappingError::NeedPages); }
-                ctx.state.supply.core.fault_enter();
-                let resolved = crate::high_paging::resolve(ctx, page.address(), true, false);
-                ctx.state.supply.core.fault_exit();
-                let f = resolved.ok_or(MappingError::InvalidAddress)?;
-                paging::flush_tlb_for(ctx);
-                f
-            }
-            _ => return Err(MappingError::InvalidAddress),
-        };
-        return Ok(paging::sync_high_user_alias_in(&mut ctx.hw, frame));
-    }
-
-    if direct_page(&ctx.hw, page, write) {
-        return Ok(page.address() as usize);
-    }
-    let mapping = match read_low_page(&ctx.hw, zero, page)? {
-        PageEntry::ReadOnly(m) if !write => m,
-        PageEntry::Writable(m) | PageEntry::CopyOnWrite(m) => m,
-        _ => return Err(MappingError::InvalidAddress),
-    };
-    if !write {
-        return Ok(if mapping.backing.frame() == zero { H::zero_page() } else { page.address() as usize });
-    }
-    let idx = page.address() as usize / 4096;
-    if !crate::page_fault::resolve_low_pf_core(ctx, idx, 6, true, zero.number()) {
-        return Err(if ctx.state.supply.page_available(&ctx.state.input) {
-            MappingError::InvalidAddress
-        } else {
-            MappingError::NeedPages
-        });
-    }
-    if !direct_page(&ctx.hw, page, true) { return Err(MappingError::InvalidAddress); }
-    Ok(page.address() as usize)
-}
-
-pub(crate) fn resolve_user_page<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>, req: &mut ResolveUserPage) {
-    let _paging = ctx.hw.lock();
-    req.result = resolve_user_page_in(ctx, req.page, req.write);
 }

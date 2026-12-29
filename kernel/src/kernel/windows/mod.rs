@@ -1416,7 +1416,7 @@ fn exec_pe_common<A: crate::Core>(
         d.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
         for i in 0..state.ldt.len() { d.ldt_alloc[i / 32] |= 1 << (i % 32); }
         d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
-        crate::kernel::dos::publish_dfs_to_dll(machine, &d.dfs);
+        crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
     }
     ACTIVE_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut process = WindowsProcess { state, dos };

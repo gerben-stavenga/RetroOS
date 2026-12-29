@@ -181,21 +181,6 @@ fn operation(message: &mut Exchange) {
     let a = message.args;
     let count = a[1] as usize;
     match message.operation {
-        op::RESOLVE_USER_PAGE => {
-            let page = match UserPage::new(a[0]) {
-                Ok(page) => page,
-                Err(error) => { message.mapping_result(Err(error)); return; }
-            };
-            let write = a[1] != 0;
-            let use_reserve = a[2] != 0;
-            let res = if use_reserve {
-                let _reserve = arch_x86::memory::FaultGuard::enter();
-                arch_x86::calls::arch_resolve_user_page(page, write)
-            } else {
-                arch_x86::calls::arch_resolve_user_page(page, write)
-            };
-            message.mapping_result(res.map(|_| ()));
-        }
         op::REPLACE_MAPPINGS | op::EDIT_MAPPINGS => {
             let page = match UserPage::new(a[0]) {
                 Ok(page) => page,

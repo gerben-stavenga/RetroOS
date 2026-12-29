@@ -195,7 +195,6 @@ pub fn swap_and_activate<H: crate::hardware::Hardware<Slot = E>, E: Entry>(
 ) {
     let _paging = ctx.hw.lock();
     crate::high_paging::swap(ctx, space.high);
-    clear_high_user_alias_in(&mut ctx.hw);
     let pml4_page = if E::is_pae() { load_entry(&ctx.hw, ctx.state.paging.root_base() + 4).page() } else { 0 };
     crate::paging::swap_user_root_core(space.low, &mut ctx.hw);
     let pml4 = pml4_page * PAGE_SIZE as u64;
@@ -216,7 +215,6 @@ pub fn fork_current<H: Hardware<Slot = E>, E: Entry>(
     let _paging = ctx.hw.lock();
     crate::high_paging::fork(ctx, child_root.high);
     crate::paging::fork_core(ctx, child_root.low);
-    clear_high_user_alias_in(&mut ctx.hw);
 }
 
 pub fn handle_low_pf<H: Hardware<Slot = E>, E: Entry>(
@@ -235,51 +233,7 @@ pub fn free_user_pages<H: Hardware<Slot = E>, E: Entry>(
 ) {
     let _paging = ctx.hw.lock();
     crate::high_paging::clean(ctx);
-    clear_high_user_alias_in(&mut ctx.hw);
     crate::paging::free_user_core(ctx);
-}
-
-/// Fast read of a low `< 3 GiB` leaf PTE without touching unmapped parent
-/// page tables. When `write == true`, also requires every ancestor directory
-/// entry to be hardware-writable (not COW-shared).
-#[inline]
-pub fn leaf_entry_fast<E: Entry>(hw: &impl crate::hardware::Hardware<Slot = E>, page_idx: usize, write: bool) -> Option<E> {
-    let epp = E::epp();
-    let p1 = crate::paging::parent_index_for_epp(page_idx, epp);
-    if E::is_pae() {
-        let p2 = crate::paging::parent_index_for_epp(p1, epp);
-        let e2 = crate::live_paging::load_entry(hw, p2);
-        if !e2.present() || (write && !e2.hw_writable()) {
-            return None;
-        }
-    }
-    let e1 = crate::live_paging::load_entry(hw, p1);
-    if !e1.present() || (write && !e1.hw_writable()) {
-        return None;
-    }
-    Some(crate::live_paging::load_entry(hw, page_idx))
-}
-
-/// Alias a high-64-bit user frame (`>= 512 GiB`) into this core's transient
-/// Ring-0 alias slot and return its 32-bit kernel virtual address.
-pub fn sync_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H, phys_frame: u64) -> usize {
-    let alias_va = H::temp_window();
-    let vpage = alias_va / PAGE_SIZE;
-    let leaf = kernel_leaf::<E>(vpage, phys_frame * PAGE_SIZE as u64 | flags::PRESENT | flags::READ_WRITE);
-    let _ = write_kernel(hw, leaf);
-    hw.invlpg(alias_va);
-    alias_va
-}
-
-/// Clear this core's transient high-64-bit user alias slot.
-pub fn clear_high_user_alias_in<H: Hardware<Slot = E>, E: Entry>(hw: &mut H) {
-    let alias_va = H::temp_window();
-    let vpage = alias_va / PAGE_SIZE;
-    if !crate::live_paging::load_entry(hw, vpage).present() {
-        return;
-    }
-    let _ = write_kernel(hw, kernel_leaf::<E>(vpage, 0));
-    hw.invlpg(alias_va);
 }
 
 pub fn map_supervisor<H: Hardware<Slot = E>, E: Entry>(

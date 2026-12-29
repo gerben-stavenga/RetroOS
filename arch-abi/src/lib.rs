@@ -511,14 +511,6 @@ pub trait Memory {
     fn free_user_pages(&mut self);
 
     fn supply_pages(&mut self, pages: page_supply::PageInput) -> (usize, page_supply::PageInput);
-
-    fn user_page(&mut self, page: UserPage) -> Result<&[u8; PAGE_SIZE], MappingError>;
-
-    fn user_page_mut(
-        &mut self,
-        page: UserPage,
-        pages: &mut [Option<page_supply::OwnedPage>; 4],
-    ) -> Result<&mut [u8; PAGE_SIZE], MappingError>;
 }
 
 /// A thread's saved execution context: its registers plus its owned, inactive address space.

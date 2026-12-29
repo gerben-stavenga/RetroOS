@@ -62,7 +62,6 @@ pub mod arch_call {
     pub const HALT_UNTIL_IRQ: u64 = 0x126; // sti; hlt; cli → returns wake IRQ vector in EAX
     pub const RDMSR: u64 = 0x139; // EDX=msr → returns low in EAX, high in EDX (x2APIC / TSC-deadline only)
     pub const WRMSR: u64 = 0x13A; // EDX=msr, ECX=lo, EBX=hi (x2APIC / TSC-deadline only)
-    pub const RESOLVE_USER_PAGE: u64 = 0x13B; // EDX=&mut ResolveUserPage → check perms, privatize if write, return ptr
 }
 
 use crate::mapping;
@@ -82,7 +81,6 @@ pub enum Request<'a, E> {
         entries: &'a [arch_ring0::page_entry::PageEntry],
         result: &'a mut Result<(), arch_ring0::MappingFailure>,
     },
-    Resolve(&'a mut mapping::ResolveUserPage),
     Supply(&'a mut (arch_abi::page_supply::PageInput, usize)),
     Activate(SavedRoot<'a, E>),
     Fork(SavedRoot<'a, E>),

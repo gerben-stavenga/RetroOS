@@ -132,22 +132,6 @@ impl Memory for Metal {
     fn supply_pages(&mut self, pages: arch_abi::page_supply::PageInput) -> (usize, arch_abi::page_supply::PageInput) {
         crate::memory::supply_pages(pages)
     }
-
-    fn user_page(&mut self, page: arch_abi::UserPage) -> Result<&[u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
-        let ptr = calls::arch_resolve_user_page(page, false)?;
-        Ok(unsafe { &*(ptr as *const [u8; arch_abi::PAGE_SIZE]) })
-    }
-
-    fn user_page_mut(
-        &mut self,
-        page: arch_abi::UserPage,
-        pages: &mut [Option<arch_abi::page_supply::OwnedPage>; 4],
-    ) -> Result<&mut [u8; arch_abi::PAGE_SIZE], arch_abi::MappingError> {
-        let res = arch_ring0::with_budget(pages, |input| {
-            crate::memory::with_input(input, || calls::arch_resolve_user_page(page, true))
-        });
-        res.map(|ptr| unsafe { &mut *(ptr as *mut [u8; arch_abi::PAGE_SIZE]) })
-    }
 }
 
 impl Core for Metal {

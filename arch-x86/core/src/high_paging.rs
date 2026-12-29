@@ -44,15 +44,6 @@ pub(crate) fn clean<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>) {
     }
 }
 
-pub(crate) fn resolve<H: Hardware<Slot = E>, E: Entry>(
-    ctx: &mut Core<H>,
-    address: u64,
-    write_access: bool,
-    execute: bool,
-) -> Option<u64> {
-    crate::page_fault::resolve_high_pf_core(address, write_access, execute, ctx)
-}
-
 pub(crate) fn fault<H: Hardware<Slot = E>, E: Entry>(ctx: &mut Core<H>, address: u64, error: u64) -> bool {
     let _paging = ctx.hw.lock();
     if !supported(&ctx.state.paging) || error & 8 != 0 { return false; }

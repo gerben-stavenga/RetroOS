@@ -53,12 +53,6 @@ pub fn do_arch_execute_raw(
     (event, u64::from(lo) | (u64::from(hi) << 32))
 }
 
-pub fn arch_resolve_user_page(page: arch_abi::UserPage, write: bool) -> Result<usize, arch_abi::MappingError> {
-    let mut req = crate::mapping::ResolveUserPage { page, write, result: Err(arch_abi::MappingError::InvalidAddress) };
-    unsafe { invoke(arch_call::RESOLVE_USER_PAGE, &mut req); }
-    req.result
-}
-
 pub fn arch_activate(space: &mut crate::glue::paging::AddressSpace) {
     unsafe { invoke(arch_call::ACTIVATE, space); }
 }

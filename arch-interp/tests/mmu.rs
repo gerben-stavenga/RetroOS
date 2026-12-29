@@ -287,35 +287,6 @@ pub mod test_memory {
 }
 
 
-#[test]
-fn user_page_mut_restores_writable_after_fork_child_exit() {
-    init();
-    let mut machine = current_core();
-    let page = UserPage::new(0xBFFF_8000).unwrap();
-    machine.copy_to(page.address(), &0x1234_5678u32.to_le_bytes(), test_memory::input(5));
-
-    let mut child = arch::AddressSpace::default();
-    let mut tables = test_memory::budget::<3>();
-    machine.user_fork(&mut child, &mut tables);
-    test_memory::free_budget(&mut tables);
-
-    // Child exits and releases its user pages, dropping the frame's
-    // refcount back to 1 while parent's PDE/PTE are still marked COW (R/O).
-    let parent = machine.activate(child);
-    machine.free_user_pages();
-    let mut child = machine.activate(parent);
-    machine.destroy_space(&mut child);
-
-    // Parent resumes and accesses the page writable via user_page_mut().
-    let mut budget = test_memory::budget::<4>();
-    let res = machine.user_page_mut(page, &mut budget);
-    let buf = res.unwrap();
-    assert_eq!(&buf[0..4], &0x1234_5678u32.to_le_bytes());
-    buf[0..4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
-    test_memory::free_budget(&mut budget);
-    assert_eq!(&machine.user_page(page).unwrap()[0..4], &0xDEAD_BEEFu32.to_le_bytes());
-}
-
 /// Code fixtures explicitly request executable backing, as real loaders do.
 #[cfg(feature = "kvm")]
 pub(crate) fn executable(address: u64) {
