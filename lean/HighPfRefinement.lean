@@ -974,18 +974,182 @@ def highWalkPage (hw : GenericHw arch_x86_core.paging.Entry64) (addr : BitVec 64
   let pt   := frame64 (hw.ram pd   ((addr >>> 21) &&& 511#64).toNat)
   frame64 (hw.ram pt ((addr >>> 12) &&& 511#64).toNat)
 
-/-- **Theorem (`page_fault.resolve_high_pf_core` Full Post-State Refinement)**:
-    For any 64-bit address `addr`, `resolve_high_pf_core` on `GenericHw Entry64` terminates
-    and across ALL paths (out-of-range, empty PML4/PDPT/PD/PT, permission denials, and
-    unique high-table & writable leaf resolution):
-    1. Preserves `GenericInv ctx'.hw` AND `HighTlbClean ctx'.hw` (composable across faults),
-    2. Preserves `absGenericHw ctx'.hw = absGenericHw ctx.hw` (low 3 GiB user memory, shared
-       frames, and zero frame are completely untouched),
-    3. Preserves `ctx'.state = ctx.state`,
-    4. Whenever `opt = some p`, `addr` is in the high 64-bit user range (`512 GiB .. 128 TiB`,
-       i.e. `1 ≤ (addr >>> 39) < 256`) and `p.bv` is the EXACT physical page number from the
-       4-level x86-64 page-table walk `PML4[i3] → PDPT[i2] → PD[i1] → PT[i0]`! -/
-theorem resolve_high_pf_core_refines
+/-- The 4 high page-table frames along `addr`'s 4-level walk (`PML4`, `PDPT`, `PD`, `PT`). -/
+def highWalkTables (hw : GenericHw arch_x86_core.paging.Entry64) (addr : BitVec 64) : List (BitVec 64) :=
+  let pml4 := frame64 (hw.ram hw.rootFrame 5)
+  let pdpt := frame64 (hw.ram pml4 (addr >>> 39).toNat)
+  let pd   := frame64 (hw.ram pdpt ((addr >>> 30) &&& 511#64).toNat)
+  let pt   := frame64 (hw.ram pd ((addr >>> 21) &&& 511#64).toNat)
+  [pml4, pdpt, pd, pt]
+
+/-- Observable high 64-bit user page state (`512 GiB ≤ va < 128 TiB`, i.e. `1 ≤ pml4Idx < 256`)
+    via the 4-level x86-64 walk `PML4[i3] → PDPT[i2] → PD[i1] → PT[i0]` + `decodeLeafPte`. -/
+def absHighUserPage (hw : GenericHw arch_x86_core.paging.Entry64) (va : BitVec 64) :
+    ArchAbiSpec.PageState (Nat → BitVec 64) :=
+  let i3 := (va >>> 39).toNat
+  if va.toNat % 4096 = 0 ∧ 1 ≤ i3 ∧ i3 < 256 then
+    let pml4 := frame64 (hw.ram hw.rootFrame 5)
+    let e3   := hw.ram pml4 i3
+    if present64 e3 then
+      let pdpt := frame64 e3
+      let e2   := hw.ram pdpt ((va >>> 30) &&& 511#64).toNat
+      if present64 e2 then
+        let pd := frame64 e2
+        let e1 := hw.ram pd ((va >>> 21) &&& 511#64).toNat
+        if present64 e1 then
+          let pt := frame64 e1
+          let e0 := hw.ram pt ((va >>> 12) &&& 511#64).toNat
+          decodeLeafPte hw e0
+        else .absent
+      else .absent
+    else .absent
+  else .absent
+
+/-- **Full 64-Bit `ArchAbiSpec.State` Abstraction (`absFullHw64`)**:
+    Combines low 3 GiB user space (`absUserPage`, `< 3 GiB`) AND high 64-bit user space
+    (`absHighUserPage`, `512 GiB .. 128 TiB`) into a single `ArchAbiSpec.State`. -/
+def absFullHw64 (hw : GenericHw arch_x86_core.paging.Entry64) :
+    ArchAbiSpec.State Unit (Nat → BitVec 64) where
+  active          := ()
+  spaces          := fun _ va =>
+    if va.toNat / 4096 < 786432 then absUserPage hw va else absHighUserPage hw va
+  sharedRam       := fun f => if hw.isShared f then hw.ram f else hw.ram hw.zeroFrame
+  sharedResources := hw.sharedResources
+  zeroData        := hw.ram hw.zeroFrame
+
+/-- RAM & metadata preservation predicate for `resolve_high_pf_core`:
+    outside the temp-window PT (`rootFrame[6]`), RAM is either unchanged or only has
+    HW-writable bit `0x2` set on a non-zero entry of one of `highWalkTables`. -/
+def HighPfRamPost (hw hw' : GenericHw arch_x86_core.paging.Entry64) (addr : BitVec 64) : Prop :=
+  hw'.rootFrame = hw.rootFrame ∧
+  hw'.zeroFrame = hw.zeroFrame ∧
+  hw'.isShared = hw.isShared ∧
+  hw'.ram hw.rootFrame = hw.ram hw.rootFrame ∧
+  ∀ f, f ≠ frame64 (hw.ram hw.rootFrame 6) → ∀ i,
+    hw'.ram f i = hw.ram f i ∨
+    (f ∈ highWalkTables hw addr ∧ hw.ram f i ≠ 0#64 ∧ hw'.ram f i = (hw.ram f i ||| 0x2#64))
+
+private lemma present64_or2 (e : BitVec 64) : present64 (e ||| 0x2#64) = present64 e := by
+  unfold present64
+  have h : ((e ||| 0x2#64) &&& 1#64) = (e &&& 1#64) := by bv_decide
+  rw [h]
+
+private lemma frame64_or2 (e : BitVec 64) : frame64 (e ||| 0x2#64) = frame64 e := by
+  unfold frame64; bv_decide
+
+private lemma decodeLeafPte_or2 (hw : GenericHw arch_x86_core.paging.Entry64) (e : BitVec 64)
+    (hp : present64 e = true) :
+    decodeLeafPte hw (e ||| 0x2#64) = decodeLeafPte hw e := by
+  unfold decodeLeafPte EntryModel.isPresent EntryModel.frameOf EntryModel.addrMask
+  have hpae : EntryModel.isPae (E := arch_x86_core.paging.Entry64) = true := rfl
+  have hp1 : ((e &&& 1#64) != 0#64) = true := hp
+  have hp2 : (((e ||| 0x2#64) &&& 1#64) != 0#64) = true := by rw [show ((e ||| 0x2#64) &&& 1#64) = (e &&& 1#64) by bv_decide]; exact hp1
+  have hnx : ((e ||| 0x2#64) &&& 0x8000_0000_0000_0000#64) = (e &&& 0x8000_0000_0000_0000#64) := by bv_decide
+  have hfr : (((e ||| 0x2#64) &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) = ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) := by bv_decide
+  have hfor : ((e ||| 0x2#64) &&& 0x800#64) = (e &&& 0x800#64) := by bv_decide
+  have hro : ((e ||| 0x2#64) &&& 0x200#64) = (e &&& 0x200#64) := by bv_decide
+  simp only [hpae, ↓reduceIte, hp1, hp2, hnx, hfr, hfor, hro]
+
+private lemma absFullHw64_of_highPfRamPost
+    (hw hw' : GenericHw arch_x86_core.paging.Entry64) (addr : BitVec 64)
+    (htlb_c : HighTlbClean hw)
+    (habs_low : absGenericHw hw' = absGenericHw hw)
+    (hpost : HighPfRamPost hw hw' addr)
+    (htables_disj : ∀ (f : BitVec 64) (i : Nat),
+      let e := hw.ram f i
+      e ≠ 0#64 → (e &&& 0x1#64) ≠ 0#64 →
+      HighTableFrameDisjoint hw ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      hw.refs ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≤ 1)
+    (htables_present : ∀ (f : BitVec 64) (i : Nat),
+      hw.ram f i ≠ 0#64 → (hw.ram f i &&& 0x1#64) ≠ 0#64)
+    (hdata_ne_tables : ∀ (va : BitVec 64),
+      let i3 := (va >>> 39).toNat
+      va.toNat % 4096 = 0 → 1 ≤ i3 → i3 < 256 →
+      let pml4 := frame64 (hw.ram hw.rootFrame 5)
+      let e3 := hw.ram pml4 i3
+      present64 e3 = true →
+      let e2 := hw.ram (frame64 e3) ((va >>> 30) &&& 511#64).toNat
+      present64 e2 = true →
+      let e1 := hw.ram (frame64 e2) ((va >>> 21) &&& 511#64).toNat
+      present64 e1 = true →
+      let e0 := hw.ram (frame64 e1) ((va >>> 12) &&& 511#64).toNat
+      frame64 e0 ∉ highWalkTables hw addr ∧ frame64 e0 ≠ frame64 (hw.ram hw.rootFrame 6)) :
+    absFullHw64 hw' = absFullHw64 hw := by
+  obtain ⟨hrf, hzf, his, hrk, hram⟩ := hpost
+  have hsp_low : absUserPage hw' = absUserPage hw := by
+    have := congrArg (fun s => s.spaces ()) habs_low; exact this
+  have hsh_eq : (fun f => if hw'.isShared f then hw'.ram f else hw'.ram hw'.zeroFrame) =
+      (fun f => if hw.isShared f then hw.ram f else hw.ram hw.zeroFrame) :=
+    congrArg ArchAbiSpec.State.sharedRam habs_low
+  have hsr_eq : hw'.sharedResources = hw.sharedResources :=
+    congrArg ArchAbiSpec.State.sharedResources habs_low
+  have hzd_eq : hw'.ram hw'.zeroFrame = hw.ram hw.zeroFrame :=
+    congrArg ArchAbiSpec.State.zeroData habs_low
+  have hpml4_nt : frame64 (hw.ram hw.rootFrame 5) ≠ frame64 (hw.ram hw.rootFrame 6) :=
+    (htlb_c.2.2.2 6 (by omega) (by omega)).symm
+  have hstep_ent : ∀ f i, f ≠ frame64 (hw.ram hw.rootFrame 6) →
+      present64 (hw'.ram f i) = present64 (hw.ram f i) ∧
+      frame64 (hw'.ram f i) = frame64 (hw.ram f i) := fun f i hf => by
+    rcases hram f hf i with h | ⟨_, _, h⟩
+    · rw [h]; exact ⟨rfl, rfl⟩
+    · rw [h]; exact ⟨present64_or2 _, frame64_or2 _⟩
+  have hfr_nt : ∀ f i, present64 (hw.ram f i) = true →
+      frame64 (hw.ram f i) ≠ frame64 (hw.ram hw.rootFrame 6) := fun f i hp => by
+    have hne0 : hw.ram f i ≠ 0#64 := by
+      intro hz; rw [hz] at hp; simp [present64] at hp
+    have hp1 : (hw.ram f i &&& 0x1#64) ≠ 0#64 := htables_present f i hne0
+    exact (htables_disj f i hne0 hp1).1.2.2.2.2.1 6 (by omega) (by simp)
+  unfold absFullHw64
+  rw [ArchAbiSpec.State.mk.injEq]
+  refine ⟨rfl, ?_, hsh_eq, hsr_eq, hzd_eq⟩
+  funext _ va
+  by_cases hlo : va.toNat / 4096 < 786432
+  · simp only [hlo, ↓reduceIte]; exact congrFun hsp_low va
+  · simp only [hlo, ↓reduceIte]
+    unfold absHighUserPage
+    by_cases hhi : va.toNat % 4096 = 0 ∧ 1 ≤ (va >>> 39).toNat ∧ (va >>> 39).toNat < 256
+    · simp only [hhi, and_self, ↓reduceIte, hrf, congrFun hrk 5]
+      obtain ⟨hp3, hf3⟩ := hstep_ent (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat hpml4_nt
+      rw [hp3]
+      by_cases h3 : present64 (hw.ram (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat) = true
+      · simp only [h3, ↓reduceIte, hf3]
+        have hpdpt_nt := hfr_nt (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat h3
+        obtain ⟨hp2, hf2⟩ := hstep_ent _ ((va >>> 30) &&& 511#64).toNat hpdpt_nt
+        rw [hp2]
+        by_cases h2 : present64 (hw.ram (frame64 (hw.ram (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat)) ((va >>> 30) &&& 511#64).toNat) = true
+        · simp only [h2, ↓reduceIte, hf2]
+          have hpd_nt := hfr_nt _ ((va >>> 30) &&& 511#64).toNat h2
+          obtain ⟨hp1, hf1⟩ := hstep_ent _ ((va >>> 21) &&& 511#64).toNat hpd_nt
+          rw [hp1]
+          by_cases h1 : present64 (hw.ram (frame64 (hw.ram (frame64 (hw.ram (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat)) ((va >>> 30) &&& 511#64).toNat)) ((va >>> 21) &&& 511#64).toNat) = true
+          · simp only [h1, ↓reduceIte, hf1]
+            have hpt_nt := hfr_nt _ ((va >>> 21) &&& 511#64).toNat h1
+            obtain ⟨hd_ntbl, hd_ntemp⟩ := hdata_ne_tables va hhi.1 hhi.2.1 hhi.2.2 h3 h2 h1
+            let ptF := frame64 (hw.ram (frame64 (hw.ram (frame64 (hw.ram (frame64 (hw.ram hw.rootFrame 5)) (va >>> 39).toNat)) ((va >>> 30) &&& 511#64).toNat)) ((va >>> 21) &&& 511#64).toNat)
+            let e0 := hw.ram ptF ((va >>> 12) &&& 511#64).toNat
+            have hdec_hw : decodeLeafPte hw' e0 = decodeLeafPte hw e0 := by
+              have hd_ram : hw'.ram (frame64 e0) = hw.ram (frame64 e0) := by
+                funext k
+                rcases hram (frame64 e0) hd_ntemp k with h | ⟨hin, _, _⟩
+                · exact h
+                · exact absurd hin hd_ntbl
+              unfold decodeLeafPte; dsimp only
+              have hf_eq : EntryModel.frameOf arch_x86_core.paging.Entry64 e0 = frame64 e0 := rfl
+              rw [hf_eq, hd_ram, hzf, show hw'.ram hw.zeroFrame = hw.ram hw.zeroFrame by rwa [hzf] at hzd_eq]
+            change decodeLeafPte hw' (hw'.ram ptF ((va >>> 12) &&& 511#64).toNat) = decodeLeafPte hw e0
+            rcases hram ptF hpt_nt ((va >>> 12) &&& 511#64).toNat with h | ⟨_, hne0, h⟩
+            · rw [h]; exact hdec_hw
+            · rw [h, decodeLeafPte_or2 hw' e0 (by
+                unfold present64; have := htables_present ptF ((va >>> 12) &&& 511#64).toNat hne0
+                simp only [bne_iff_ne]; exact this)]
+              exact hdec_hw
+          · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hhi, ↓reduceIte]
+
+/-- Auxiliary theorem for `resolve_high_pf_core` also returning `HighPfRamPost`. -/
+private theorem resolve_high_pf_core_refines_aux
     (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
     (addr : Std.U64) (wr ex : Bool)
     (hinv : GenericInv ctx.hw)
@@ -1006,6 +1170,7 @@ theorem resolve_high_pf_core_refines
       HighTlbClean ctx'.hw ∧
       absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
       ctx'.state = ctx.state ∧
+      HighPfRamPost ctx.hw ctx'.hw addr.bv ∧
       (∀ p, opt = some p →
         1 ≤ (addr.bv >>> 39).toNat ∧ (addr.bv >>> 39).toNat < 256 ∧
         p.bv = highWalkPage ctx.hw addr.bv) := by
@@ -1069,7 +1234,7 @@ theorem resolve_high_pf_core_refines
     let e3 : Std.U64 := ⟨ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i3.val⟩
     by_cases he3_0 : e3 = 0#u64
     · exact ⟨none, ctx, by change (if e3 = 0#u64 then ok (none, ctx) else _) = _; simp [he3_0],
-        hinv, htlb_c, rfl, rfl, fun _ h => by cases h⟩
+        hinv, htlb_c, rfl, rfl, ⟨rfl, rfl, rfl, rfl, fun _ _ _ => Or.inl rfl⟩, fun _ h => by cases h⟩
     · simp only [show (⟨ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i3.val⟩ : Std.U64) ≠ 0#u64 from he3_0, ↓reduceIte]
       have he3_ne : e3.bv ≠ 0#64 := fun h => he3_0 (UScalar.eq_of_val_eq (by simpa using congrArg BitVec.toNat h))
       have he3_p := htables_present (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i3.val he3_ne
@@ -1184,14 +1349,17 @@ theorem resolve_high_pf_core_refines
           (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
             hwA.ram (leafPtFrame ctx.hw j) = ctx.hw.ram (leafPtFrame ctx.hw j)) →
           (∀ f, f ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6) → ∀ i,
-            hwA.ram f i = ctx.hw.ram f i ∨ (ctx.hw.ram f i ≠ 0#64 ∧ hwA.ram f i = (ctx.hw.ram f i ||| 0x2#64))) →
+            hwA.ram f i = ctx.hw.ram f i ∨
+            (f ∈ highWalkTables ctx.hw addr.bv ∧ ctx.hw.ram f i ≠ 0#64 ∧ hwA.ram f i = (ctx.hw.ram f i ||| 0x2#64))) →
+          tbl.bv ∈ highWalkTables ctx.hw addr.bv →
           shift.val < 64 →
           (∃ hwB,
             arch_x86_core.page_fault.resolve_high_pf_core_loop
               (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
               ((shift :: rest) : core.array.iter.IntoIter Std.U32 2#usize) addr hwA ctx.state tbl =
             ok (hwB, ctx.state, tbl, false) ∧
-            GenericInv hwB ∧ HighTlbClean hwB ∧ absGenericHw hwB = absGenericHw ctx.hw) ∨
+            GenericInv hwB ∧ HighTlbClean hwB ∧ absGenericHw hwB = absGenericHw ctx.hw ∧
+            HighPfRamPost ctx.hw hwB addr.bv) ∨
           (∃ hwB next,
             arch_x86_core.page_fault.resolve_high_pf_core_loop
               (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
@@ -1211,8 +1379,9 @@ theorem resolve_high_pf_core_refines
             (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
               hwB.ram (leafPtFrame ctx.hw j) = ctx.hw.ram (leafPtFrame ctx.hw j)) ∧
             (∀ f, f ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6) → ∀ i,
-              hwB.ram f i = ctx.hw.ram f i ∨ (ctx.hw.ram f i ≠ 0#64 ∧ hwB.ram f i = (ctx.hw.ram f i ||| 0x2#64)))) := by
-        intro hwA tbl shift rest hinvA htlbA habsA htbl_lt htbl_disj hrfA hrefA hzfA hisA hkfA hrkA hpdA hptA horA hsh_lt
+              hwB.ram f i = ctx.hw.ram f i ∨
+              (f ∈ highWalkTables ctx.hw addr.bv ∧ ctx.hw.ram f i ≠ 0#64 ∧ hwB.ram f i = (ctx.hw.ram f i ||| 0x2#64)))) := by
+        intro hwA tbl shift rest hinvA htlbA habsA htbl_lt htbl_disj hrfA hrefA hzfA hisA hkfA hrkA hpdA hptA horA htbl_mem hsh_lt
         obtain ⟨hidx_eq, hidx_lt⟩ := shift_mask_lt512 addr shift hsh_lt
         let idx_s : Std.Usize := UScalar.cast .Usize ((⟨addr.bv >>> shift.val⟩ : Std.U64) &&& 511#u64)
         have htpA : frame64 (hwA.ram hwA.rootFrame 6) = frame64 (ctx.hw.ram ctx.hw.rootFrame 6) := by
@@ -1227,7 +1396,10 @@ theorem resolve_high_pf_core_refines
           simp only [hlt64, ↓reduceIte]
         by_cases he0 : entry = 0#u64
         · left
-          refine ⟨t1, ?_, hinv1, htlb1, habs1.trans habsA⟩
+          refine ⟨t1, ?_, hinv1, htlb1, habs1.trans habsA,
+            hrf1.trans hrfA, hzf1.trans hzfA, his1.trans hisA,
+            by rw [← hrfA, hram_r1, hrfA, hrkA],
+            fun f hf i => by rw [congrFun (hram_o1 f (by rw [htpA]; exact hf)) i]; exact horA f hf i⟩
           rw [hloop_cons shift rest hwA ctx.state tbl, hs_shift, result_bind_ok]
           simp only [lift, result_bind_ok]
           rw [show UScalar.cast .Usize ((⟨addr.bv >>> shift.val⟩ : Std.U64) &&& 511#u64) = idx_s from rfl]
@@ -1238,18 +1410,18 @@ theorem resolve_high_pf_core_refines
           have hraw_or := horA tbl.bv htbl_nt0 idx_s.val
           rw [hentry_eq] at he_ne
           have hctx_ne : ctx.hw.ram tbl.bv idx_s.val ≠ 0#64 := by
-            rcases hraw_or with h | ⟨hne0, _⟩
+            rcases hraw_or with h | ⟨_, hne0, _⟩
             · rwa [← h]
             · exact hne0
           have he_p := htables_present tbl.bv idx_s.val hctx_ne
           obtain ⟨hnext_disj, he_u⟩ := htables_disj tbl.bv idx_s.val hctx_ne he_p
           have hbit_p : (hwA.ram tbl.bv idx_s.val &&& 0x1#64) ≠ 0#64 := by
-            rcases hraw_or with h | ⟨_, h⟩
+            rcases hraw_or with h | ⟨_, _, h⟩
             · rw [h]; exact he_p
             · rw [h]; generalize ctx.hw.ram tbl.bv idx_s.val = x at he_p ⊢; clear * - he_p; bv_decide
           have hfr_eq : ((hwA.ram tbl.bv idx_s.val &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
                         ((ctx.hw.ram tbl.bv idx_s.val &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) := by
-            rcases hraw_or with h | ⟨_, h⟩
+            rcases hraw_or with h | ⟨_, _, h⟩
             · rw [h]
             · rw [h]; generalize ctx.hw.ram tbl.bv idx_s.val = x; clear * -; bv_decide
           have he_u' : t1.refs ((hwA.ram tbl.bv idx_s.val &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≤ 1 := by
@@ -1309,9 +1481,9 @@ theorem resolve_high_pf_core_refines
               · subst hft
                 rw [hram_tbl2 i]
                 split_ifs with hi
-                · subst hi; right; refine ⟨hctx_ne, ?_⟩
+                · subst hi; right; refine ⟨htbl_mem, hctx_ne, ?_⟩
                   rw [he1_bv]
-                  rcases hraw_or with h | ⟨_, h⟩
+                  rcases hraw_or with h | ⟨_, _, h⟩
                   · rw [h]
                   · rw [h]; generalize ctx.hw.ram tbl.bv idx_s.val = x; clear * -; bv_decide
                 · rw [congrFun (hram_o1 tbl.bv (by rw [htpA]; exact hf)) i]; exact horA tbl.bv hf i
@@ -1334,12 +1506,14 @@ theorem resolve_high_pf_core_refines
             arch_x86_core.page_fault.resolve_high_pf_core_loop
               (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
               ([30#u32, 21#u32] : core.array.iter.IntoIter Std.U32 2#usize) addr hw0 ctx.state table0 =
-              ok (hwF, ctx.state, table0, false) ∧ GenericInv hwF ∧ HighTlbClean hwF ∧ absGenericHw hwF = absGenericHw ctx.hw) ∨
+              ok (hwF, ctx.state, table0, false) ∧ GenericInv hwF ∧ HighTlbClean hwF ∧ absGenericHw hwF = absGenericHw ctx.hw ∧
+              HighPfRamPost ctx.hw hwF addr.bv) ∨
           (∃ hwF tblF,
             arch_x86_core.page_fault.resolve_high_pf_core_loop
               (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
               ([30#u32, 21#u32] : core.array.iter.IntoIter Std.U32 2#usize) addr hw0 ctx.state table0 =
-              ok (hwF, ctx.state, tblF, false) ∧ GenericInv hwF ∧ HighTlbClean hwF ∧ absGenericHw hwF = absGenericHw ctx.hw) ∨
+              ok (hwF, ctx.state, tblF, false) ∧ GenericInv hwF ∧ HighTlbClean hwF ∧ absGenericHw hwF = absGenericHw ctx.hw ∧
+              HighPfRamPost ctx.hw hwF addr.bv) ∨
           (∃ hwF tblF,
             arch_x86_core.page_fault.resolve_high_pf_core_loop
               (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
@@ -1361,22 +1535,29 @@ theorem resolve_high_pf_core_refines
             (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
               hwF.ram (leafPtFrame ctx.hw j) = ctx.hw.ram (leafPtFrame ctx.hw j)) ∧
             (∀ f, f ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6) → ∀ i,
-              hwF.ram f i = ctx.hw.ram f i ∨ (ctx.hw.ram f i ≠ 0#64 ∧ hwF.ram f i = (ctx.hw.ram f i ||| 0x2#64)))) := by
+              hwF.ram f i = ctx.hw.ram f i ∨
+              (f ∈ highWalkTables ctx.hw addr.bv ∧ ctx.hw.ram f i ≠ 0#64 ∧ hwF.ram f i = (ctx.hw.ram f i ||| 0x2#64)))) := by
         have ht0_disj' : HighTableFrameDisjoint ctx.hw table0.bv := by rw [ht0_bv]; exact ht0_disj
+        have hpml4_mem : frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ∈ highWalkTables ctx.hw addr.bv := by
+          unfold highWalkTables; simp
+        have ht0_mem : table0.bv ∈ highWalkTables ctx.hw addr.bv := by
+          unfold highWalkTables; rw [ht0_bv]; dsimp only [e3]; rw [hi3_val]; simp [frame64]
         rcases hstep hw0 table0 30#u32 [21#u32] hinv0 htlb0 habs0 ht0_lt ht0_disj' rfl rfl rfl rfl rfl
             (by funext k; dsimp only [hw0]; simp [hpr0.symm])
             (fun k hk hpk => by funext i; dsimp only [hw0]; simp [(hppd0 k hk hpk).symm])
             (fun j hj hpj => by funext i; dsimp only [hw0]; simp [(hppt0 j hj hpj).1.symm])
             (fun f _ i => by
               dsimp only [hw0]; split_ifs with h
-              · rcases h with ⟨rfl, rfl⟩; right; exact ⟨he3_ne, he31_bv⟩
+              · rcases h with ⟨rfl, rfl⟩; right; exact ⟨hpml4_mem, he3_ne, he31_bv⟩
               · left; rfl)
-            (by scalar_tac)
-          with ⟨hw1, hs1, hinv1, htlb1, habs1⟩ | ⟨hw1, tbl1, hs1, htbl1_bv, hinv1, htlb1, habs1, ht1_lt, ht1_disj, hrf1, href1, hzf1, his1, hkf1, hrk1, hpd1, hpt1, hor1⟩
-        · exact Or.inl ⟨hw1, hs1, hinv1, htlb1, habs1⟩
-        · rcases hstep hw1 tbl1 21#u32 [] hinv1 htlb1 habs1 ht1_lt ht1_disj hrf1 href1 hzf1 his1 hkf1 hrk1 hpd1 hpt1 hor1 (by scalar_tac)
-            with ⟨hw2, hs2, hinv2, htlb2, habs2⟩ | ⟨hw2, tbl2, hs2, htbl2_bv, hinv2, htlb2, habs2, ht2_lt, ht2_disj, hrf2, href2, hzf2, his2, hkf2, hrk2, hpd2, hpt2, hor2⟩
-          · exact Or.inr (Or.inl ⟨hw2, tbl1, hs1.trans hs2, hinv2, htlb2, habs2⟩)
+            ht0_mem (by scalar_tac)
+          with ⟨hw1, hs1, hinv1, htlb1, habs1, hpost1⟩ | ⟨hw1, tbl1, hs1, htbl1_bv, hinv1, htlb1, habs1, ht1_lt, ht1_disj, hrf1, href1, hzf1, his1, hkf1, hrk1, hpd1, hpt1, hor1⟩
+        · exact Or.inl ⟨hw1, hs1, hinv1, htlb1, habs1, hpost1⟩
+        · have ht1_mem : tbl1.bv ∈ highWalkTables ctx.hw addr.bv := by
+            unfold highWalkTables; rw [htbl1_bv, ht0_bv]; dsimp only [e3]; rw [hi3_val]; simp [frame64]
+          rcases hstep hw1 tbl1 21#u32 [] hinv1 htlb1 habs1 ht1_lt ht1_disj hrf1 href1 hzf1 his1 hkf1 hrk1 hpd1 hpt1 hor1 ht1_mem (by scalar_tac)
+            with ⟨hw2, hs2, hinv2, htlb2, habs2, hpost2⟩ | ⟨hw2, tbl2, hs2, htbl2_bv, hinv2, htlb2, habs2, ht2_lt, ht2_disj, hrf2, href2, hzf2, his2, hkf2, hrk2, hpd2, hpt2, hor2⟩
+          · exact Or.inr (Or.inl ⟨hw2, tbl1, hs1.trans hs2, hinv2, htlb2, habs2, hpost2⟩)
           · have htbl2_eq : tbl2.bv = frame64 (ctx.hw.ram
                 (frame64 (ctx.hw.ram
                   (frame64 (ctx.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) (addr.bv >>> 39).toNat))
@@ -1395,12 +1576,12 @@ theorem resolve_high_pf_core_refines
               ok ([30#u32, 21#u32] : core.array.iter.IntoIter Std.U32 2#usize) from rfl]
         exact result_bind_ok ([30#u32, 21#u32] : core.array.iter.IntoIter Std.U32 2#usize) f
       rw [hiter_eval]
-      rcases hloop_res with ⟨hwF, hlp, hinvF, htlbF, habsF⟩ | ⟨hwF, tblF, hlp, hinvF, htlbF, habsF⟩ |
+      rcases hloop_res with ⟨hwF, hlp, hinvF, htlbF, habsF, hpostF⟩ | ⟨hwF, tblF, hlp, hinvF, htlbF, habsF, hpostF⟩ |
         ⟨hwF, tblF, hlp, htblF_eq, hinvF, htlbF, habsF, htF_lt, htF_disj, hrfF, hrefF, hzfF, hisF, hkfF, hrkF, hpdF, hptF, horF⟩
       · exact ⟨none, { hw := hwF, state := ctx.state }, by rw [hlp, result_bind_ok4]; rfl,
-          hinvF, htlbF, habsF, rfl, fun _ h => by cases h⟩
+          hinvF, htlbF, habsF, rfl, hpostF, fun _ h => by cases h⟩
       · exact ⟨none, { hw := hwF, state := ctx.state }, by rw [hlp, result_bind_ok4]; rfl,
-          hinvF, htlbF, habsF, rfl, fun _ h => by cases h⟩
+          hinvF, htlbF, habsF, rfl, hpostF, fun _ h => by cases h⟩
       · rw [hlp, result_bind_ok4]; simp only [↓reduceIte]
         have hsh12 : (addr >>> 12#i32 : Result Std.U64) = ok ⟨addr.bv >>> 12⟩ := by
           simp only [HShiftRight.hShiftRight, UScalar.shiftRight_IScalar]; rfl
@@ -1439,7 +1620,11 @@ theorem resolve_high_pf_core_refines
         rw [hrt2, result_bind_ok2]
         by_cases he0_z : e0 = 0#u64
         · exact ⟨none, { hw := t2, state := ctx.state }, by simp [he0_z],
-            hinv2, htlb2, habs2.trans habsF, rfl, fun _ h => by cases h⟩
+            hinv2, htlb2, habs2.trans habsF, rfl,
+            ⟨hrf2.trans hrfF, hzf2.trans hzfF, his2.trans hisF,
+             by rw [← hrfF, hram_r2, hrfF, hrkF],
+             fun f hf i => by rw [congrFun (hram_o2 f (by rw [htpF]; exact hf)) i]; exact horF f hf i⟩,
+            fun _ h => by cases h⟩
         · simp only [he0_z, ↓reduceIte]
           have hisp_true : arch_x86_core.paging.Entry64.is_present e0 = ok true := by
             have he0_ne : e0.bv ≠ 0#64 := fun h => he0_z (UScalar.eq_of_val_eq (by simpa using congrArg BitVec.toNat h))
@@ -1447,12 +1632,12 @@ theorem resolve_high_pf_core_refines
             have hraw_or := horF tblF.bv htbl_nt0 i0.val
             rw [he0_eq] at he0_ne ⊢
             have hctx_ne : ctx.hw.ram tblF.bv i0.val ≠ 0#64 := by
-              rcases hraw_or with h | ⟨hne0, _⟩
+              rcases hraw_or with h | ⟨_, hne0, _⟩
               · rwa [← h]
               · exact hne0
             have hctx_p := htables_present tblF.bv i0.val hctx_ne
             have hbit_p : (hwF.ram tblF.bv i0.val &&& 0x1#64) ≠ 0#64 := by
-              rcases hraw_or with h | ⟨_, h⟩
+              rcases hraw_or with h | ⟨_, _, h⟩
               · rw [h]; exact hctx_p
               · rw [h]; generalize ctx.hw.ram tblF.bv i0.val = x at hctx_p ⊢; clear * - hctx_p; bv_decide
             unfold arch_x86_core.paging.Entry64.is_present
@@ -1480,40 +1665,84 @@ theorem resolve_high_pf_core_refines
               have htbl_nt0 : tblF.bv ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6) := htF_disj.2.2.2.2.1 6 (by omega) (by simp)
               have hraw_or := horF tblF.bv htbl_nt0 i0.val
               rw [he0_eq, ← hi0_val]; unfold frame64
-              rcases hraw_or with h | ⟨_, h⟩
+              rcases hraw_or with h | ⟨_, _, h⟩
               · rw [h]
               · rw [h]; generalize ctx.hw.ram tblF.bv i0.val = x; clear * -; bv_decide
+            have htblF_mem : tblF.bv ∈ highWalkTables ctx.hw addr.bv := by
+              unfold highWalkTables; rw [htblF_eq]; simp
+            have htp2 : frame64 (t2.ram t2.rootFrame 6) = frame64 (ctx.hw.ram ctx.hw.rootFrame 6) := by
+              rw [hrf2, hrfF, ← hrfF, hram_r2, hrfF, congrFun hrkF 6]
             have hwr_finish : ∀ e_in : Std.U64,
                 ((e_in.bv &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
                   frame64 (ctx.hw.ram tblF.bv ((addr.bv >>> 12) &&& 511#64).toNat) →
+                (e_in.bv = ctx.hw.ram tblF.bv i0.val ∨
+                 (ctx.hw.ram tblF.bv i0.val ≠ 0#64 ∧ e_in.bv = (ctx.hw.ram tblF.bv i0.val ||| 0x2#64))) →
                 ∃ (opt : Option Std.U64) (ctx' : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64)),
                   (do let t3 ← arch_x86_core.paging.high_write_table (GenericHw.hardwareInst arch_x86_core.paging.Entry64) t2 tblF i0 e_in
                       let p ← arch_x86_core.paging.Entry64.page_num e_in
                       ok (some p, { hw := t3, state := ctx.state })) = ok (opt, ctx') ∧
                   GenericInv ctx'.hw ∧ HighTlbClean ctx'.hw ∧ absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
                   ctx'.state = ctx.state ∧
+                  HighPfRamPost ctx.hw ctx'.hw addr.bv ∧
                   (∀ p, opt = some p →
                     1 ≤ (addr.bv >>> 39).toNat ∧ (addr.bv >>> 39).toNat < 256 ∧
-                    p.bv = highWalkPage ctx.hw addr.bv) := fun e_in hfr_in => by
+                    p.bv = highWalkPage ctx.hw addr.bv) := fun e_in hfr_in hein_or => by
               rcases high_write_table_generic t2 tblF i0 e_in hinv2 htlb2 hi0_lt htF_lt htF_disj2
-                with ⟨t3, hwt3, _, _, _, _, _, _, _, _, hinv3, htlb3, habs3⟩
+                with ⟨t3, hwt3, hrf3, _, hzf3, his3, _, hram_o3, hram_tbl3, hram_r3, hinv3, htlb3, habs3⟩
               rcases hpn_tot e_in with ⟨p, hp, hpbv⟩
               refine ⟨some p, { hw := t3, state := ctx.state }, by simp [hwt3, hp],
-                hinv3, htlb3, habs3.trans (habs2.trans habsF), rfl, ?_⟩
+                hinv3, htlb3, habs3.trans (habs2.trans habsF), rfl,
+                ⟨hrf3.trans (hrf2.trans hrfF), hzf3.trans (hzf2.trans hzfF), his3.trans (his2.trans hisF),
+                 by rw [← hrfF, ← hrf2, hram_r3, hrf2, hram_r2, hrfF, hrkF],
+                 fun f hf i => by
+                   by_cases hft : f = tblF.bv
+                   · subst hft; rw [hram_tbl3 i]; split_ifs with hi
+                     · subst hi; rcases hein_or with h | ⟨hne0, h⟩
+                       · left; exact h
+                       · right; exact ⟨htblF_mem, hne0, h⟩
+                     · rw [congrFun (hram_o2 tblF.bv (by rw [htpF]; exact hf)) i]; exact horF tblF.bv hf i
+                   · rw [congrFun (hram_o3 f (by rw [htp2]; exact hf) hft) i,
+                         congrFun (hram_o2 f (by rw [htpF]; exact hf)) i]; exact horF f hf i⟩, ?_⟩
               intro p' hp'; cases hp'
               exact ⟨hi3_bounds.1, hi3_bounds.2, by unfold highWalkPage; dsimp only; rw [hpbv, hfr_in, htblF_eq]⟩
+            have he0_or : e0.bv = ctx.hw.ram tblF.bv i0.val ∨
+                (ctx.hw.ram tblF.bv i0.val ≠ 0#64 ∧ e0.bv = (ctx.hw.ram tblF.bv i0.val ||| 0x2#64)) := by
+              have htbl_nt0 : tblF.bv ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6) := htF_disj.2.2.2.2.1 6 (by omega) (by simp)
+              rw [he0_eq]
+              rcases horF tblF.bv htbl_nt0 i0.val with h | ⟨_, hne0, h⟩
+              · exact Or.inl h
+              · exact Or.inr ⟨hne0, h⟩
+            have he0_or2 : (e0.bv ||| 0x2#64) = ctx.hw.ram tblF.bv i0.val ∨
+                (ctx.hw.ram tblF.bv i0.val ≠ 0#64 ∧ (e0.bv ||| 0x2#64) = (ctx.hw.ram tblF.bv i0.val ||| 0x2#64)) := by
+              have he0_ne : e0.bv ≠ 0#64 := fun h => he0_z (UScalar.eq_of_val_eq (by simpa using congrArg BitVec.toNat h))
+              rcases he0_or with h | ⟨hne0, h⟩
+              · right; refine ⟨by rwa [← h], by rw [h]⟩
+              · right; refine ⟨hne0, by rw [h]; generalize ctx.hw.ram tblF.bv i0.val = x; clear * -; bv_decide⟩
             have hwr_deny : ∃ (opt : Option Std.U64) (ctx' : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64)),
                 (do let t3 ← arch_x86_core.paging.high_write_table (GenericHw.hardwareInst arch_x86_core.paging.Entry64) t2 tblF i0 e0
                     ok (none, { hw := t3, state := ctx.state })) = ok (opt, ctx') ∧
                 GenericInv ctx'.hw ∧ HighTlbClean ctx'.hw ∧ absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
                 ctx'.state = ctx.state ∧
+                HighPfRamPost ctx.hw ctx'.hw addr.bv ∧
                 (∀ p, opt = some p →
                   1 ≤ (addr.bv >>> 39).toNat ∧ (addr.bv >>> 39).toNat < 256 ∧
                   p.bv = highWalkPage ctx.hw addr.bv) := by
               rcases high_write_table_generic t2 tblF i0 e0 hinv2 htlb2 hi0_lt htF_lt htF_disj2
-                with ⟨t3, hwt3, _, _, _, _, _, _, _, _, hinv3, htlb3, habs3⟩
+                with ⟨t3, hwt3, hrf3, _, hzf3, his3, _, hram_o3, hram_tbl3, hram_r3, hinv3, htlb3, habs3⟩
               exact ⟨none, { hw := t3, state := ctx.state }, by simp [hwt3],
-                hinv3, htlb3, habs3.trans (habs2.trans habsF), rfl, fun _ h => by cases h⟩
+                hinv3, htlb3, habs3.trans (habs2.trans habsF), rfl,
+                ⟨hrf3.trans (hrf2.trans hrfF), hzf3.trans (hzf2.trans hzfF), his3.trans (his2.trans hisF),
+                 by rw [← hrfF, ← hrf2, hram_r3, hrf2, hram_r2, hrfF, hrkF],
+                 fun f hf i => by
+                   by_cases hft : f = tblF.bv
+                   · subst hft; rw [hram_tbl3 i]; split_ifs with hi
+                     · subst hi; rcases he0_or with h | ⟨hne0, h⟩
+                       · left; exact h
+                       · right; exact ⟨htblF_mem, hne0, h⟩
+                     · rw [congrFun (hram_o2 tblF.bv (by rw [htpF]; exact hf)) i]; exact horF tblF.bv hf i
+                   · rw [congrFun (hram_o3 f (by rw [htp2]; exact hf) hft) i,
+                         congrFun (hram_o2 f (by rw [htpF]; exact hf)) i]; exact horF f hf i⟩,
+                fun _ h => by cases h⟩
             have hfr_e0_rw : (((e0.bv ||| 0x2#64) &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
                 frame64 (ctx.hw.ram tblF.bv ((addr.bv >>> 12) &&& 511#64).toNat) := by
               rw [← hfr_e0]; generalize e0.bv = x; clear * -; bv_decide
@@ -1536,19 +1765,19 @@ theorem resolve_high_pf_core_refines
               have hraw_or := horF tblF.bv htbl_nt0 i0.val
               rw [he0_eq] at he0_ne ⊢
               have hctx_ne : ctx.hw.ram tblF.bv i0.val ≠ 0#64 := by
-                rcases hraw_or with h | ⟨hne0, _⟩
+                rcases hraw_or with h | ⟨_, hne0, _⟩
                 · rwa [← h]
                 · exact hne0
               have hctx_p := htables_present tblF.bv i0.val hctx_ne
               have hctx_u := (htables_disj tblF.bv i0.val hctx_ne hctx_p).2
               have hfor0 := hno_foreign_wr hwr tblF.bv i0.val
               have hfor_e : (hwF.ram tblF.bv i0.val &&& 0x800#64) = 0#64 := by
-                rcases hraw_or with h | ⟨_, h⟩
+                rcases hraw_or with h | ⟨_, _, h⟩
                 · rw [h]; exact hfor0
                 · rw [h]; generalize ctx.hw.ram tblF.bv i0.val = x at hfor0 ⊢; clear * - hfor0; bv_decide
               have hfr_eq : ((hwF.ram tblF.bv i0.val &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) =
                             ((ctx.hw.ram tblF.bv i0.val &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) := by
-                rcases hraw_or with h | ⟨_, h⟩
+                rcases hraw_or with h | ⟨_, _, h⟩
                 · rw [h]
                 · rw [h]; generalize ctx.hw.ram tblF.bv i0.val = x; clear * -; bv_decide
               refine ⟨?_, ?_, ?_, ?_⟩
@@ -1580,11 +1809,11 @@ theorem resolve_high_pf_core_refines
               cases wr
               · simp only [Bool.false_eq_true, ↓reduceIte]
                 cases ex
-                · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0
+                · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0 he0_or
                 · simp only [↓reduceIte]; rw [hflag_eval _ _ hfnx]
                   by_cases hnx : (e0 &&& 0x8000_0000_0000_0000#u64 != 0#u64) = true
                   · simp only [hnx, ↓reduceIte]; exact hwr_deny
-                  · simp only [hnx, Bool.false_eq_true, ↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0
+                  · simp only [hnx, Bool.false_eq_true, ↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0 he0_or
               · simp only [↓reduceIte]; rw [hflag_eval _ _ hfsr]
                 by_cases hsr : (e0 &&& 0x200#u64 != 0#u64) = true
                 · simp only [hsr, ↓reduceIte]; exact hwr_deny
@@ -1603,8 +1832,8 @@ theorem resolve_high_pf_core_refines
                       simp only [Bool.false_eq_true, ↓reduceIte]
                       rw [href_eval, result_bind_ok]; simp only [hnotgt, ↓reduceIte]
                       rw [result_bind_ok2, hwhw, result_bind_ok, result_bind_ok2]
-                      exact hwr_finish ⟨e0.bv ||| 0x2#64⟩ hfr_e0_rw
-                    · simp only [↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0
+                      exact hwr_finish ⟨e0.bv ||| 0x2#64⟩ hfr_e0_rw he0_or2
+                    · simp only [↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0 he0_or
                   · simp only [↓reduceIte]; rw [hflag_eval _ _ hfnx]
                     by_cases hnx : (e0 &&& 0x8000_0000_0000_0000#u64 != 0#u64) = true
                     · simp only [hnx, ↓reduceIte]; exact hwr_deny
@@ -1616,10 +1845,236 @@ theorem resolve_high_pf_core_refines
                         simp only [Bool.false_eq_true, ↓reduceIte]
                         rw [href_eval, result_bind_ok]; simp only [hnotgt, ↓reduceIte]
                         rw [result_bind_ok2, hwhw, result_bind_ok, result_bind_ok2]
-                        exact hwr_finish ⟨e0.bv ||| 0x2#64⟩ hfr_e0_rw
-                      · simp only [↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0
+                        exact hwr_finish ⟨e0.bv ||| 0x2#64⟩ hfr_e0_rw he0_or2
+                      · simp only [↓reduceIte, result_bind_ok2]; exact hwr_finish e0 hfr_e0 he0_or
   · simp only [hin, decide_false, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨none, ctx, rfl, hinv, htlb_c, rfl, rfl, fun _ h => by cases h⟩
+    exact ⟨none, ctx, rfl, hinv, htlb_c, rfl, rfl, ⟨rfl, rfl, rfl, rfl, fun _ _ _ => Or.inl rfl⟩, fun _ h => by cases h⟩
+
+/-- **Theorem (`page_fault.resolve_high_pf_core` Full Post-State Refinement)**: -/
+theorem resolve_high_pf_core_refines
+    (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+    (addr : Std.U64) (wr ex : Bool)
+    (hinv : GenericInv ctx.hw)
+    (htlb_c : HighTlbClean ctx.hw)
+    (htables_disj : ∀ (f : BitVec 64) (i : Nat),
+      let e := ctx.hw.ram f i
+      e ≠ 0#64 → (e &&& 0x1#64) ≠ 0#64 →
+      HighTableFrameDisjoint ctx.hw ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      ctx.hw.refs ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≤ 1)
+    (htables_present : ∀ (f : BitVec 64) (i : Nat),
+      ctx.hw.ram f i ≠ 0#64 → (ctx.hw.ram f i &&& 0x1#64) ≠ 0#64)
+    (hno_foreign_wr : wr = true → ∀ (f : BitVec 64) (i : Nat),
+      (ctx.hw.ram f i &&& 0x800#64) = 0#64) :
+    ∃ opt ctx',
+      arch_x86_core.page_fault.resolve_high_pf_core
+        (GenericHw.hardwareInst arch_x86_core.paging.Entry64) addr wr ex ctx = ok (opt, ctx') ∧
+      GenericInv ctx'.hw ∧
+      HighTlbClean ctx'.hw ∧
+      absGenericHw ctx'.hw = absGenericHw ctx.hw ∧
+      ctx'.state = ctx.state ∧
+      (∀ p, opt = some p →
+        1 ≤ (addr.bv >>> 39).toNat ∧ (addr.bv >>> 39).toNat < 256 ∧
+        p.bv = highWalkPage ctx.hw addr.bv) := by
+  rcases resolve_high_pf_core_refines_aux ctx addr wr ex hinv htlb_c htables_disj htables_present hno_foreign_wr
+    with ⟨opt, ctx', hrun, hinv', htlb', habs', hst', _, hwalk⟩
+  exact ⟨opt, ctx', hrun, hinv', htlb', habs', hst', hwalk⟩
+
+/-- **Theorem (`page_fault.resolve_high_pf_core` Full 64-Bit `ArchAbiSpec` Refinement)**:
+    Strengthens `resolve_high_pf_core_refines` to prove exact `ArchAbiSpec` stutter refinement
+    on `absFullHw64` across BOTH low 3 GiB AND high 64-bit user space (`512 GiB .. 128 TiB`)! -/
+theorem resolve_high_pf_core_refines_full
+    (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+    (addr : Std.U64) (wr ex : Bool)
+    (hinv : GenericInv ctx.hw)
+    (htlb_c : HighTlbClean ctx.hw)
+    (htables_disj : ∀ (f : BitVec 64) (i : Nat),
+      let e := ctx.hw.ram f i
+      e ≠ 0#64 → (e &&& 0x1#64) ≠ 0#64 →
+      HighTableFrameDisjoint ctx.hw ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ∧
+      ctx.hw.refs ((e &&& 0x000F_FFFF_FFFF_F000#64) >>> 12) ≤ 1)
+    (htables_present : ∀ (f : BitVec 64) (i : Nat),
+      ctx.hw.ram f i ≠ 0#64 → (ctx.hw.ram f i &&& 0x1#64) ≠ 0#64)
+    (hno_foreign_wr : wr = true → ∀ (f : BitVec 64) (i : Nat),
+      (ctx.hw.ram f i &&& 0x800#64) = 0#64)
+    (hdata_ne_tables : ∀ (va : BitVec 64),
+      let i3 := (va >>> 39).toNat
+      va.toNat % 4096 = 0 → 1 ≤ i3 → i3 < 256 →
+      let pml4 := frame64 (ctx.hw.ram ctx.hw.rootFrame 5)
+      let e3 := ctx.hw.ram pml4 i3
+      present64 e3 = true →
+      let e2 := ctx.hw.ram (frame64 e3) ((va >>> 30) &&& 511#64).toNat
+      present64 e2 = true →
+      let e1 := ctx.hw.ram (frame64 e2) ((va >>> 21) &&& 511#64).toNat
+      present64 e1 = true →
+      let e0 := ctx.hw.ram (frame64 e1) ((va >>> 12) &&& 511#64).toNat
+      frame64 e0 ∉ highWalkTables ctx.hw addr.bv ∧ frame64 e0 ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame 6)) :
+    ∃ opt ctx',
+      arch_x86_core.page_fault.resolve_high_pf_core
+        (GenericHw.hardwareInst arch_x86_core.paging.Entry64) addr wr ex ctx = ok (opt, ctx') ∧
+      GenericInv ctx'.hw ∧
+      HighTlbClean ctx'.hw ∧
+      absFullHw64 ctx'.hw = absFullHw64 ctx.hw ∧
+      ctx'.state = ctx.state ∧
+      (∀ p, opt = some p →
+        1 ≤ (addr.bv >>> 39).toNat ∧ (addr.bv >>> 39).toNat < 256 ∧
+        p.bv = highWalkPage ctx.hw addr.bv) := by
+  rcases resolve_high_pf_core_refines_aux ctx addr wr ex hinv htlb_c htables_disj htables_present hno_foreign_wr
+    with ⟨opt, ctx', hrun, hinv', htlb', habs', hst', hpost', hwalk⟩
+  exact ⟨opt, ctx', hrun, hinv', htlb',
+    absFullHw64_of_highPfRamPost ctx.hw ctx'.hw addr.bv htlb_c habs' hpost' htables_disj htables_present hdata_ne_tables,
+    hst', hwalk⟩
+
+/-- **Theorem (`paging.high_clean_core` Full 64-Bit `ArchAbiSpec` Refinement)**:
+    `paging.high_clean_core` zeroes all 255 high user PML4 slots (`PML4[1..255]`),
+    clearing every high 64-bit user page in `absFullHw64` (`512 GiB .. 128 TiB`) to `.absent`
+    while preserving low 3 GiB user pages, `sharedRam`, `sharedResources`, `zeroData`,
+    and flushing the TLB! -/
+theorem high_clean_core_refines_full
+    (HI : arch_x86_core.hardware.Hardware (GenericHw arch_x86_core.paging.Entry64) arch_x86_core.paging.Entry64 Unit Unit)
+    (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+    (hread_pml4 : ∀ (hw : GenericHw arch_x86_core.paging.Entry64) (i : Std.Usize), i.val < 256 →
+      arch_x86_core.live_paging.pml4_entry HI hw i = ok ⟨hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) i.val⟩)
+    (hset_pml4 : ∀ (hw : GenericHw arch_x86_core.paging.Entry64) (i : Std.Usize) (v : Std.U64), i.val < 256 →
+      arch_x86_core.live_paging.set_pml4_entry HI hw i v =
+        ok { hw with ram := fun f j => if f = frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ∧ j = i.val then v.bv else hw.ram f j })
+    (hrel_pml4 : ∀ (c : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64)) (e : Std.U64),
+      HighTableFrameDisjointAt c.hw (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) (some 5) →
+      ∃ c', arch_x86_core.paging.high_release_core HI c e 3#u32 = ok c' ∧
+            c'.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) = c.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) ∧
+            c'.hw.rootFrame = c.hw.rootFrame ∧
+            c'.hw.ram c.hw.rootFrame = c.hw.ram c.hw.rootFrame ∧
+            absGenericHw c'.hw = absGenericHw c.hw ∧
+            HighTableFrameDisjointAt c'.hw (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) (some 5))
+    (hcr3_x86 : HI.X86Inst = GenericHw.x86Inst arch_x86_core.paging.Entry64)
+    (hpml4_disj : HighTableFrameDisjointAt ctx.hw (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) (some 5)) :
+    ∃ ctx_final,
+      arch_x86_core.paging.high_clean_core HI ctx = ok ctx_final ∧
+      (∀ va : BitVec 64, 786432 ≤ va.toNat / 4096 →
+        (absFullHw64 ctx_final.hw).spaces () va = .absent) ∧
+      (∀ va : BitVec 64, va.toNat / 4096 < 786432 →
+        (absFullHw64 ctx_final.hw).spaces () va = (absFullHw64 ctx.hw).spaces () va) ∧
+      (absFullHw64 ctx_final.hw).sharedRam = (absFullHw64 ctx.hw).sharedRam ∧
+      (absFullHw64 ctx_final.hw).sharedResources = (absFullHw64 ctx.hw).sharedResources ∧
+      (absFullHw64 ctx_final.hw).zeroData = (absFullHw64 ctx.hw).zeroData ∧
+      (∀ a, ctx_final.hw.tlb a = none) := by
+  let pml4 := frame64 (ctx.hw.ram ctx.hw.rootFrame 5)
+  have hloop : ∀ (n : Nat) (s : Std.Usize) (c : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64)),
+      1 ≤ s.val → s.val ≤ 256 → n = 256 - s.val →
+      c.hw.rootFrame = ctx.hw.rootFrame →
+      c.hw.ram ctx.hw.rootFrame = ctx.hw.ram ctx.hw.rootFrame →
+      absGenericHw c.hw = absGenericHw ctx.hw →
+      HighTableFrameDisjointAt c.hw pml4 (some 5) →
+      ∃ c', arch_x86_core.paging.high_clean_core_loop HI { start := s, «end» := 256#usize } c = ok c' ∧
+            (∀ j, s.val ≤ j → j < 256 → c'.hw.ram pml4 j = 0#64) ∧
+            (∀ j, j < s.val ∨ 256 ≤ j → c'.hw.ram pml4 j = c.hw.ram pml4 j) ∧
+            c'.hw.rootFrame = ctx.hw.rootFrame ∧
+            c'.hw.ram ctx.hw.rootFrame = ctx.hw.ram ctx.hw.rootFrame ∧
+            absGenericHw c'.hw = absGenericHw ctx.hw := by
+    intro n
+    induction n with
+    | zero =>
+      intro s c hs1 hs2 hn hrf hrk habs _
+      refine ⟨c, ?_, fun j hj1 hj2 => by omega, fun _ _ => rfl, hrf, hrk, habs⟩
+      rw [arch_x86_core.paging.high_clean_core_loop]
+      have hnext : core.iter.range.IteratorRange.next core.iter.range.StepUsize
+          { start := s, «end» := 256#usize } = ok (none, { start := s, «end» := 256#usize }) := by
+        unfold core.iter.range.IteratorRange.next core.iter.range.StepUsize core.iter.range.UScalarStep
+               core.cmp.PartialOrdUsize core.cmp.impls.PartialOrdUsize.lt liftFun2
+        simp [show ¬ (s.val < 256) by omega]
+      simp [hnext]
+    | succ m ih =>
+      intro s c hs1 hs2 hn hrf hrk habs hdisj_c
+      let s1 : Std.Usize := UScalar.ofNat (s.val + 1) (by scalar_tac)
+      have hnext : core.iter.range.IteratorRange.next core.iter.range.StepUsize
+          { start := s, «end» := 256#usize } = ok (some s, { start := s1, «end» := 256#usize }) := by
+        unfold core.iter.range.IteratorRange.next core.iter.range.StepUsize core.iter.range.UScalarStep
+               core.cmp.PartialOrdUsize core.cmp.impls.PartialOrdUsize.lt liftFun2
+               core.clone.CloneUsize core.iter.range.UScalarStep.forward_checked
+        have hlt : s.val < 256 := by omega
+        have hmax : s.val < UScalar.max UScalarTy.Usize := by scalar_tac
+        simp [hlt, hmax]; rfl
+      let hw1 : GenericHw arch_x86_core.paging.Entry64 :=
+        { c.hw with ram := fun f j => if f = pml4 ∧ j = s.val then 0#64 else c.hw.ram f j }
+      have habs1 : absGenericHw hw1 = absGenericHw c.hw :=
+        absGenericHw_update_disjoint_frame c.hw pml4 s.val 0#64 none (some 5)
+          (fun k hk => by simp; omega) hdisj_c
+      have hrk1 : hw1.ram ctx.hw.rootFrame = ctx.hw.ram ctx.hw.rootFrame := by
+        funext j; dsimp only [hw1]
+        have hne : ctx.hw.rootFrame ≠ pml4 := by rw [← hrf]; exact hdisj_c.1.symm
+        simp [hne, hrk]
+      have hdisj_hw1 : HighTableFrameDisjointAt hw1 pml4 (some 5) := by
+        obtain ⟨d1, d2, d3, d4, d5, d6⟩ := hdisj_c
+        have hne : ∀ f, f ≠ pml4 → ∀ i, hw1.ram f i = c.hw.ram f i := fun f hf i => by dsimp only [hw1]; simp [hf]
+        have hup : ∀ j < 786432, userPde hw1 j = userPde c.hw j := fun j hj => by
+          unfold userPde; have hpae : EntryModel.isPae (E := arch_x86_core.paging.Entry64) = true := rfl
+          simp only [hpae, ↓reduceIte, show hw1.rootFrame = c.hw.rootFrame from rfl, hne c.hw.rootFrame d1.symm]
+          by_cases hpj : present64 (c.hw.ram c.hw.rootFrame (j / 262144)) = true
+          · simp only [hpj, ↓reduceIte]; exact hne _ (d5 (j / 262144) (by omega) (by simp; omega)).symm _
+          · simp only [hpj, Bool.false_eq_true, ↓reduceIte]
+        have hlf : ∀ j < 786432, leafPtFrame hw1 j = leafPtFrame c.hw j := fun j hj => by
+          unfold leafPtFrame; rw [hup j hj]
+        refine ⟨d1, d2, d3, d4,
+          fun k hk hne5 => by rw [show hw1.rootFrame = c.hw.rootFrame from rfl, hne _ d1.symm]; exact d5 k hk hne5,
+          fun j hj hpj => by
+            rw [hup j hj] at hpj; rw [hlf j hj, hne _ (d6 j hj hpj).1.symm]; exact d6 j hj hpj⟩
+      rcases hrel_pml4 { c with hw := hw1 } ⟨c.hw.ram pml4 s.val⟩ hdisj_hw1
+        with ⟨c1, hrel1, hram1, hrf1, hrk_c1, habs_c1, hdisj1⟩
+      have hrf1' : c1.hw.rootFrame = ctx.hw.rootFrame := hrf1.trans hrf
+      have hrk1' : c1.hw.ram ctx.hw.rootFrame = ctx.hw.ram ctx.hw.rootFrame := by
+        have : hw1.rootFrame = ctx.hw.rootFrame := hrf
+        rw [← this, hrk_c1, this]; exact hrk1
+      have hs1_val : s1.val = s.val + 1 := by simp [s1]
+      rcases ih s1 c1 (by omega) (by omega) (by omega)
+          hrf1' hrk1' (habs_c1.trans (habs1.trans habs)) hdisj1
+        with ⟨c_end, hloop_end, hzero_end, hpres_end, hrf_end, hrk_end, habs_end⟩
+      refine ⟨c_end, ?_, ?_, ?_, hrf_end, hrk_end, habs_end⟩
+      · rw [arch_x86_core.paging.high_clean_core_loop]
+        have hset1 : arch_x86_core.live_paging.set_pml4_entry HI c.hw s 0#u64 = ok hw1 :=
+          hset_pml4 c.hw s 0#u64 (by omega)
+        have hbind2 : ∀ {α β γ : Type} (a : α) (b : β) (f : α → β → Result γ),
+            (do let (x, y) ← ok (a, b); f x y) = f a b := fun _ _ _ => by rw [Std.bind_ok]; rfl
+        rw [hnext, hbind2]; dsimp only
+        rw [hread_pml4 c.hw s (by omega), Std.bind_ok, hset1, Std.bind_ok]
+        have hrel1' : arch_x86_core.paging.high_release_core HI { hw := hw1, state := c.state }
+            ⟨c.hw.ram (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)) s.val⟩ 3#u32 = ok c1 := hrel1
+        rw [hrel1', Std.bind_ok, hloop_end]
+      · intro j hj1 hj2
+        by_cases heq : j = s.val
+        · subst heq
+          rw [hpres_end s.val (Or.inl (by omega)), congrFun hram1 s.val]
+          dsimp only [hw1, pml4]; simp
+        · exact hzero_end j (by omega) hj2
+      · intro j hj
+        rw [hpres_end j (by rcases hj with h | h <;> [exact Or.inl (by omega); exact Or.inr h]),
+            congrFun hram1 j]
+        dsimp only [hw1, pml4]
+        have hne : j ≠ s.val := by rcases hj with h | h <;> omega
+        simp [hne]
+  rcases hloop 255 1#usize ctx (by scalar_tac) (by scalar_tac) (by scalar_tac) rfl rfl rfl hpml4_disj
+    with ⟨ctx1, hloop_eq, hzero1, _, hrf1, hrk1, habs1⟩
+  let hw_fin : GenericHw arch_x86_core.paging.Entry64 := { ctx1.hw with tlb := fun _ => none }
+  have habs_fin : absGenericHw hw_fin = absGenericHw ctx.hw := habs1
+  refine ⟨{ ctx1 with hw := hw_fin }, ?_, ?_, ?_, ?_, ?_, ?_, fun _ => rfl⟩
+  · unfold arch_x86_core.paging.high_clean_core arch_x86_core.live_paging.reload_cr3
+    rw [hloop_eq, bind_ok, hcr3_x86]; simp [GenericHw.x86Inst]; rfl
+  · intro va hva
+    unfold absFullHw64; dsimp only
+    rw [if_neg (by omega)]
+    unfold absHighUserPage
+    by_cases hhi : va.toNat % 4096 = 0 ∧ 1 ≤ (va >>> 39).toNat ∧ (va >>> 39).toNat < 256
+    · simp only [hhi, and_self, ↓reduceIte]
+      have hpml4_fin : frame64 (hw_fin.ram hw_fin.rootFrame 5) = pml4 := by
+        dsimp only [hw_fin]; rw [hrf1, congrFun hrk1 5]
+      rw [hpml4_fin, show hw_fin.ram pml4 (va >>> 39).toNat = 0#64 from hzero1 _ hhi.2.1 hhi.2.2]
+      simp [present64]
+    · simp only [hhi, ↓reduceIte]
+  · intro va hva
+    unfold absFullHw64; dsimp only
+    rw [if_pos hva, if_pos hva]
+    exact congrFun (congrArg (fun s => s.spaces ()) habs_fin) va
+  · unfold absFullHw64; dsimp only; exact congrArg ArchAbiSpec.State.sharedRam habs_fin
+  · unfold absFullHw64; dsimp only; exact congrArg ArchAbiSpec.State.sharedResources habs_fin
+  · unfold absFullHw64; dsimp only; exact congrArg ArchAbiSpec.State.zeroData habs_fin
 
 /-- Corollary preserving the legacy signature (`GenericInv` preservation). -/
 theorem resolve_high_pf_core_preserves_inv

@@ -340,7 +340,7 @@ lemma load_root_slot_generic_nt {E : Type} [EntryModel E]
     (hk : k < EntryModel.epp E) (hslot_val : slot.val = rootBaseIdx E + k) :
     arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) hw slot =
     ok (EntryModel.ofRaw (hw.ram hw.rootFrame k)) := by
-  have hslot_lt : slot.val < 788484 := by
+  have hslot_lt : slot.val < 790000 := by
     rw [hslot_val]
     cases hp : EntryModel.isPae (E := E) <;> simp [rootBaseIdx, EntryModel.epp, hp] at hk ⊢ <;> omega
   rcases EntryModel.slot_address_eq (E := E) slot hslot_lt with ⟨addr, haddr, haddr_val⟩
@@ -412,7 +412,7 @@ lemma swap_root_slot_generic_nt {E : Type} [EntryModel E]
     arch_x86_core.live_paging.swap_entry (GenericHw.hardwareInst E) hw slot newE =
     ok (EntryModel.ofRaw (hw.ram hw.rootFrame k),
         { hw with ram := fun f i => if f = hw.rootFrame ∧ i = k then EntryModel.toRaw newE else hw.ram f i }) := by
-  have hslot_lt : slot.val < 788484 := by
+  have hslot_lt : slot.val < 790000 := by
     rw [hslot_val]
     cases hp : EntryModel.isPae (E := E) <;> simp [rootBaseIdx, EntryModel.epp, hp] at hk ⊢ <;> omega
   rcases EntryModel.slot_address_eq (E := E) slot hslot_lt with ⟨addr, haddr, haddr_val⟩

@@ -549,7 +549,8 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     (hrdx : (UScalar.cast .Usize (UScalar.cast .U32 ctx.state.ring1_regs.rdx)).val ≥ 3232759808)
     (hr1_cs : (ctx.state.ring1_regs.frame.cs.bv &&& 3#64) = 1#64)
     (hr1_vm : (ctx.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
-    (hr1_m32 : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+    (hr1_mode : arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+                (arch_x86_core.arch_abi.Regs.mode ctx.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
     (htrap : GuestTrapSpec ctx regs) :
     ∃ to_64 ctx' regs' req' budget ev,
       arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
@@ -570,8 +571,9 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
     rw [hr1_r]; exact hr1_cs
   have hr1_vm_r : (ctx_r.state.ring1_regs.frame.rflags.bv &&& 0x20000#64) = 0#64 := by
     rw [hr1_r]; exact hr1_vm
-  have hr1_m32_r : arch_x86_core.arch_abi.Regs.mode ctx_r.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 := by
-    rw [hr1_r]; exact hr1_m32
+  have hr1_mode_r : arch_x86_core.arch_abi.Regs.mode ctx_r.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+      (arch_x86_core.arch_abi.Regs.mode ctx_r.state.ring1_regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true) := by
+    rw [hr1_r]; exact hr1_mode
   have htrap_r : GuestTrapSpec ctx_r regs := by
     rcases htrap with h1 | h2 | ⟨h1, h2, h3, h4⟩
     · exact Or.inl h1
@@ -600,28 +602,43 @@ theorem dispatch_guest_refines_execute {E : Type} [EntryModel E]
       change (ctx_r.state.ring1_regs.frame.cs.bv &&& 3#64).toNat = 1
       rw [hr1_cs_r]; rfl
     rw [hcs1]; rfl
-  -- 5. `toggle_mode_if_needed` is a no-op because `wide` matches `mode` and `r_out` is `Mode32`
-  have hr_out_m32 : arch_x86_core.arch_abi.Regs.mode r_out = ok arch_x86_core.arch_abi.UserMode.Mode32 := by
-    rw [regs_mode_frame_eq r_out ctx_r.state.ring1_regs hrout_frame, hr1_m32_r]
+  -- 5. `toggle_mode_if_needed` is a no-op because `wide` matches `mode` and `r_out` is `Mode32` (or `Mode64` in `Compat`)
+  have hr_out_mode : arch_x86_core.arch_abi.Regs.mode r_out = ok arch_x86_core.arch_abi.UserMode.Mode32 ∨
+      (arch_x86_core.arch_abi.Regs.mode r_out = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true) := by
+    rw [regs_mode_frame_eq r_out ctx_r.state.ring1_regs hrout_frame]; exact hr1_mode_r
   have hr_out_vm86 : arch_x86_core.arch_abi.Regs.is_vm86 r_out = ok false := by
     unfold arch_x86_core.arch_abi.Regs.is_vm86
-    rw [hr_out_m32, result_bind_ok]
-    unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-           arch_x86_core.arch_abi.UserMode.read_discriminant
-    simp
+    rcases hr_out_mode with hm32 | ⟨hm64, _⟩
+    · rw [hm32, result_bind_ok]
+      unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+             arch_x86_core.arch_abi.UserMode.read_discriminant; simp
+    · rw [hm64, result_bind_ok]
+      unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+             arch_x86_core.arch_abi.UserMode.read_discriminant; simp
   have htoggle : arch_x86_core.dispatch.toggle_mode_if_needed
       (GenericHw.hardwareInst E) EntryModel.inst ctx' r_out wide false = ok (wide, ctx') := by
     unfold arch_x86_core.dispatch.toggle_mode_if_needed
     unfold arch_x86_core.paging.CoreCpuMode.Insts.CoreCmpPartialEqCoreCpuMode.eq
            arch_x86_core.paging.CoreCpuMode.read_discriminant
-    cases hm : ctx_r.state.paging.mode <;>
-      simp only [ctx', hm, hwide_r, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
-      (rw [hr_out_m32, result_bind_ok];
-       unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
-              arch_x86_core.arch_abi.UserMode.read_discriminant;
-       simp only [isize_1_ne_2, Std.bind_ok];
-       rw [hr_out_vm86, result_bind_ok];
-       simp [massert])
+    rcases hr_out_mode with hm32 | ⟨hm64, hwt⟩
+    · cases hm : ctx_r.state.paging.mode <;>
+        simp only [ctx', hm, hwide_r, Std.bind_ok, isize_0_ne_2, isize_1_ne_2] <;>
+        (rw [hm32, result_bind_ok];
+         unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+                arch_x86_core.arch_abi.UserMode.read_discriminant;
+         simp only [isize_1_ne_2, Std.bind_ok];
+         rw [hr_out_vm86, result_bind_ok];
+         simp [massert])
+    · cases hm : ctx_r.state.paging.mode
+      · rw [hm] at hwide_r; simp [hwt] at hwide_r
+      · rw [hm] at hwide_r; simp [hwt] at hwide_r
+      · simp only [ctx', hm, hwide_r, Std.bind_ok]
+        rw [hm64, result_bind_ok]
+        unfold arch_x86_core.arch_abi.UserMode.Insts.CoreCmpPartialEqUserMode.eq
+               arch_x86_core.arch_abi.UserMode.read_discriminant
+        simp only [Std.bind_ok]
+        rw [hr_out_vm86, result_bind_ok]
+        simp [massert]
   -- 6. `guest_exit_core` returns `ok none` on Ring-1 frame
   have hgec : arch_x86_core.descriptors.guest_exit_core r_out.frame.cs r_out.frame.rflags false = ok none := by
     unfold arch_x86_core.descriptors.guest_exit_core

@@ -1135,7 +1135,7 @@ private lemma zero_frame_leaf_eq {E : Type} [EntryModel E]
     arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) c.hw = ok zf := by
   have hload0 : arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) c.hw 0#usize =
       arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) ctx0.hw 0#usize := by
-    rcases EntryModel.slot_address_eq (E := E) 0#usize (by change 0 < 788484; omega) with ⟨addr0, hslot0, haddr0_val⟩
+    rcases EntryModel.slot_address_eq (E := E) 0#usize (by change 0 < 790000; omega) with ⟨addr0, hslot0, haddr0_val⟩
     have haddr0_bv : BitVec.setWidth 32 addr0.bv = 3221225472#32 := by
       apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_setWidth]
       have h0 : addr0.val = 3221225472 := by rw [haddr0_val]; simp
@@ -1783,7 +1783,7 @@ private lemma load_entry_rec_eq {E : Type} [EntryModel E]
     (hhi_s : s.val < (if EntryModel.isPae (E := E) then 787972 else 787456)) :
     arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) c.hw s =
       arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) ctx0.hw s := by
-  have hs_lt : s.val < 788484 := by cases hp : EntryModel.isPae (E := E) <;> (simp [hp] at hhi_s; omega)
+  have hs_lt : s.val < 790000 := by cases hp : EntryModel.isPae (E := E) <;> (simp [hp] at hhi_s; omega)
   rcases EntryModel.slot_address_eq (E := E) s hs_lt with ⟨addr, hslot, haddr_val⟩
   have haddr_bv : BitVec.setWidth 32 addr.bv =
       BitVec.ofNat 32 (3221225472 + s.val * EntryModel.entryBytes E) := by
@@ -1793,7 +1793,7 @@ private lemma load_entry_rec_eq {E : Type} [EntryModel E]
     rw [haddr_bv, BitVec.toNat_ofNat]
     have heb : EntryModel.entryBytes E ≤ 8 := by unfold EntryModel.entryBytes; split_ifs <;> omega
     have hlt : 3221225472 + s.val * EntryModel.entryBytes E < 2 ^ 32 := by
-      have := Nat.mul_le_mul (by omega : s.val ≤ 788484) heb; omega
+      have := Nat.mul_le_mul (by omega : s.val ≤ 790000) heb; omega
     rw [Nat.mod_eq_of_lt hlt]; omega
   have hhi_v : (BitVec.setWidth 32 addr.bv).toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
     rw [haddr_bv, BitVec.toNat_ofNat]
@@ -3148,5 +3148,697 @@ theorem edit_mappings_multi_concrete {E : Type} [EntryModel E]
       rw [← hop]; refine hfinish c1 hinv1 habs1 ?_
       unfold arch_x86_core.arch_ring0.mapping.edit_range arch_x86_core.arch_ring0.mapping.edit_loop
       rw [hrange, Std.bind_ok]; simp only [h0, ↓reduceIte, hop]; exact hloop1
+
+set_option maxHeartbeats 600000 in
+/-- **Concrete Copy-on-Edit `mapping.edit_mappings` Refinement (`copy = true` branch of
+    `arch_ring0.mapping.edit_loop_loop`, ALL 3 Paging Modes, ZERO `sorry`)**:
+    Covers the exact `copy = true` branch in `edit_loop_loop` when protecting a
+    `CopyOnWrite (Borrowed srcFrame)` page (with `srcFrame ≠ zeroFrame`) to `None` or `ReadOnly`:
+    - `Core.EditMappings.copy` pops a fresh frame `dstNum` from `PageSupply`, executes
+      `live_paging.copy_frame` (`GenericPaging.copy_frame_sound_generic`) to copy all words
+      from `srcFrame` into `dstNum`,
+    - `Core.EditMappings.fill` remaps the page to `NoAccess`/`ReadOnly (Owned newFrame)`,
+    - `Core.EditMappings.release` decrements `refs[dstNum]` without retiring,
+    - `live_paging.flush_tlb_for` flushes the TLB,
+    - preserves `GenericInv`, and produces the exact private page state
+      `ArchAbiSpec.setPage (absGenericHw ctx.hw) args.page.bv (.privatePage (abstractProt prot) exec (ctx.hw.ram (frameVal srcFrame)))`! -/
+private def copyOnEditNextPe (prot : arch_x86_core.arch_abi.mapping.Protection)
+    (newFrame : arch_x86_core.arch_abi.mapping.PhysicalFrame)
+    (attr : arch_x86_core.arch_abi.mapping.Attributes) :
+    arch_x86_core.arch_ring0.page_entry.PageEntry :=
+  match prot with
+  | .None => .NoAccess { backing := .Owned newFrame, attributes := attr }
+  | .ReadOnly => .ReadOnly { backing := .Owned newFrame, attributes := attr }
+  | .ReadWrite => .Writable { backing := .Owned newFrame, attributes := attr }
+
+theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (args : arch_x86_core.mapping.Edit)
+    (prot : arch_x86_core.arch_abi.mapping.Protection) (exec : Bool)
+    (srcFrame newFrame zf : arch_x86_core.arch_abi.mapping.PhysicalFrame)
+    (curAttr : arch_x86_core.arch_abi.mapping.Attributes)
+    (srcNum dstNum znum : Std.U64)
+    (ps' : arch_x86_core.arch_ring0.PageSupply)
+    (pi' : arch_x86_core.arch_abi.page_supply.PageInput)
+    (newE : E)
+    (frameVal : arch_x86_core.arch_abi.mapping.PhysicalFrame → BitVec 64)
+    (attrExec : arch_x86_core.arch_abi.mapping.Attributes → Bool)
+    (setExec : arch_x86_core.arch_abi.mapping.Attributes → Bool → arch_x86_core.arch_abi.mapping.Attributes)
+    (hinv : GenericInv ctx.hw)
+    (hcnt : args.count = 1#usize)
+    (hop : args.operation = .Protect prot exec)
+    (hprot : prot = .None ∨ prot = .ReadOnly)
+    (halign : args.page.val % 4096 = 0)
+    (hbase_nz : 4096 ≤ args.page.val)
+    (hlo : args.page.val + 4096 ≤ 3221225472)
+    (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
+    (hzf_val : frameVal zf = ctx.hw.zeroFrame)
+    (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
+    (hframeEq : ∀ f1 f2 : arch_x86_core.arch_abi.mapping.PhysicalFrame,
+      arch_x86_core.arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame.eq f1 f2 =
+        ok (decide (frameVal f1 = frameVal f2)))
+    (hwithExec : ∀ a e, arch_x86_core.arch_abi.mapping.Attributes.with_executable a e = ok (setExec a e))
+    (hsetExec_exec : ∀ a e, attrExec (setExec a e) = e)
+    -- Current page is `CopyOnWrite (Borrowed srcFrame)` with `srcFrame ≠ zeroFrame`
+    (hsrc_ne_zero : frameVal srcFrame ≠ ctx.hw.zeroFrame)
+    (hsrc_num : arch_x86_core.arch_abi.mapping.PhysicalFrame.number srcFrame = ok srcNum)
+    (hsrc_val : srcNum.bv = frameVal srcFrame)
+    (hread_low : arch_x86_core.mapping.read_low_page EntryModel.inst (GenericHw.hardwareInst E)
+      ctx.hw zf args.page =
+      ok (core.result.Result.Ok (.CopyOnWrite { backing := .Borrowed srcFrame, attributes := curAttr })))
+    -- PDE / PDPT ready for `args.page`
+    (hpde_p : EntryModel.isPresent (userPde ctx.hw (args.page.val / 4096)) = true)
+    (hpde_w : (userPde ctx.hw (args.page.val / 4096) &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true →
+      present64 (ctx.hw.ram ctx.hw.rootFrame (args.page.val / 4096 / 262144)) = true ∧
+      (ctx.hw.ram ctx.hw.rootFrame (args.page.val / 4096 / 262144) &&& 0x2#64) ≠ 0#64)
+    -- PageSupply supplies fresh frame `dstNum` (`newFrame`)
+    (htake : arch_x86_core.arch_ring0.PageSupply.take_page ctx.state.supply ctx.state.input =
+      ok (some dstNum, ps', pi'))
+    (hnew_frame : arch_x86_core.arch_abi.mapping.PhysicalFrame.new dstNum =
+      ok (core.result.Result.Ok newFrame))
+    (hnew_num : arch_x86_core.arch_abi.mapping.PhysicalFrame.number newFrame = ok dstNum)
+    (hnew_val : frameVal newFrame = dstNum.bv)
+    -- Fresh `dstNum` disjointness & `copy_frame` preconditions
+    (hdst_ne_root : dstNum.bv ≠ ctx.hw.rootFrame)
+    (hdst_ne_zero : dstNum.bv ≠ ctx.hw.zeroFrame)
+    (hdst_not_shared : ctx.hw.isShared dstNum.bv = false)
+    (hdst_not_pd : EntryModel.isPae (E := E) = true → ∀ k < 4, dstNum.bv ≠ frame64 (ctx.hw.ram ctx.hw.rootFrame k))
+    (hdst_not_pt_data : ∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
+      dstNum.bv ≠ leafPtFrame ctx.hw j ∧
+      dstNum.bv ≠ EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw j) (leafPtIdx E j)))
+    (hsrc_lt : srcNum.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
+    (hdst_lt : dstNum.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
+    (htemp_pw :
+      let rIdx := if EntryModel.isPae (E := E) then 6 else 771
+      EntryModel.isPresent (ctx.hw.ram ctx.hw.rootFrame rIdx) = true ∧
+      (ctx.hw.ram ctx.hw.rootFrame rIdx &&& 0x2#64) ≠ 0#64)
+    (htemp_ne_root :
+      let rIdx := if EntryModel.isPae (E := E) then 6 else 771
+      EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame rIdx) ≠ ctx.hw.rootFrame)
+    (htemp_ne_src :
+      let rIdx := if EntryModel.isPae (E := E) then 6 else 771
+      EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame rIdx) ≠ srcNum.bv)
+    (htemp_ne_dst :
+      let rIdx := if EntryModel.isPae (E := E) then 6 else 771
+      EntryModel.frameOf E (ctx.hw.ram ctx.hw.rootFrame rIdx) ≠ dstNum.bv)
+    (htlb_kern : ∀ a : BitVec 64,
+      (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) ≤ a.toNat → ctx.hw.tlb a = none)
+    (hout_words : ∀ i, (if EntryModel.isPae (E := E) then 512 else 1024) ≤ i →
+      ctx.hw.ram dstNum.bv i = ctx.hw.ram srcNum.bv i)
+    -- Refcount preconditions: outgoing page is safe to release (`refs > 1`), fresh `dstNum` has `refs ≥ 1`
+    (hout_refs : ((EntryModel.isPresent (ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096)) (leafPtIdx E (args.page.val / 4096))) ||
+                   ((ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096)) (leafPtIdx E (args.page.val / 4096)) &&& 0x400#64) != 0#64)) &&
+                  !((ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096)) (leafPtIdx E (args.page.val / 4096)) &&& 0x800#64) != 0#64)) = true →
+      1 < ctx.hw.refs (EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw (args.page.val / 4096)) (leafPtIdx E (args.page.val / 4096)))))
+    (hdst_refs_gt2 : 2 < ctx.hw.refs dstNum.bv)
+    (hrefs_room : ∀ f, ctx.hw.refs f + 1 < 2 ^ 32)
+    (hzf_copy : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E)
+      { ctx.hw with ram := fun f i => if f = dstNum.bv then ctx.hw.ram srcNum.bv i else ctx.hw.ram f i } = ok zf)
+    -- Encoding of `next_entry` (`NoAccess` or `ReadOnly` with `Owned newFrame`)
+    (henc :
+      let nextPe : arch_x86_core.arch_ring0.page_entry.PageEntry :=
+        match prot with
+        | .None => .NoAccess { backing := .Owned newFrame, attributes := setExec curAttr exec }
+        | .ReadOnly => .ReadOnly { backing := .Owned newFrame, attributes := setExec curAttr exec }
+        | .ReadWrite => .Writable { backing := .Owned newFrame, attributes := setExec curAttr exec }
+      let hw_copy : GenericHw E :=
+        { ctx.hw with ram := fun f i => if f = dstNum.bv then ctx.hw.ram srcNum.bv i else ctx.hw.ram f i }
+      let ctx_copy : arch_x86_core.core_state.Core (GenericHw E) :=
+        { hw := hw_copy, state := { ctx.state with supply := ps', input := pi' } }
+      arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst ctx_copy args.page nextPe =
+        ok (core.result.Result.Ok newE) ∧
+      decodeLeafPte hw_copy (EntryModel.toRaw newE) =
+        .privatePage (Ring0Refinement.abstractProt prot) exec (ctx.hw.ram (frameVal srcFrame)) ∧
+      EntryModel.frameOf E (EntryModel.toRaw newE) = dstNum.bv ∧
+      ((EntryModel.isPresent (EntryModel.toRaw newE) ||
+        ((EntryModel.toRaw newE &&& 0x400#64) != 0#64)) &&
+       !((EntryModel.toRaw newE &&& 0x800#64) != 0#64)) = true ∧
+      ctx.hw.kernelFrames dstNum.bv = false ∧
+      (EntryModel.isPae (E := E) = true → frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ≠ dstNum.bv)) :
+    ∃ ctx_final,
+      arch_x86_core.mapping.edit_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx args =
+        ok (ctx_final, { args with result := core.result.Result.Ok () }) ∧
+      GenericInv ctx_final.hw ∧
+      (∀ a, ctx_final.hw.tlb a = none) ∧
+      absGenericHw ctx_final.hw =
+        ArchAbiSpec.setPage (absGenericHw ctx.hw) args.page.bv
+          (.privatePage (Ring0Refinement.abstractProt prot) exec (ctx.hw.ram (frameVal srcFrame))) := by
+  dsimp only at henc
+  rcases henc with ⟨henc_eq, hdec_eq, hnewE_fr, hnewE_owns, hdst_nk, hdst_npml4⟩
+  set idx : Nat := args.page.val / 4096
+  have hidx_lt : idx < 786432 := by omega
+  let hw_copy : GenericHw E :=
+    { ctx.hw with ram := fun f i => if f = dstNum.bv then ctx.hw.ram srcNum.bv i else ctx.hw.ram f i }
+  let ctx_copy : arch_x86_core.core_state.Core (GenericHw E) :=
+    { hw := hw_copy, state := { ctx.state with supply := ps', input := pi' } }
+  -- Step 1: `live_paging.copy_frame` produces `hw_copy`
+  have hcf := GenericPaging.copy_frame_sound_generic ctx.hw srcNum dstNum hinv
+    htemp_pw htemp_ne_root htemp_ne_src htemp_ne_dst hdst_ne_root hsrc_lt hdst_lt htlb_kern hout_words
+  -- Step 2: `GenericInv hw_copy` and `absGenericHw hw_copy = absGenericHw ctx.hw`
+  have hcopy_root : ∀ k, hw_copy.ram hw_copy.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := by
+    intro k; dsimp only [hw_copy]; simp [hdst_ne_root.symm]
+  have hcopy_upde : ∀ j, j < 786432 → userPde hw_copy j = userPde ctx.hw j := by
+    intro j hj; unfold userPde
+    cases hp : EntryModel.isPae (E := E)
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact hcopy_root (j / 1024)
+    · simp only [↓reduceIte, hcopy_root (j / 262144)]
+      split_ifs
+      · dsimp only [hw_copy]; simp [(hdst_not_pd hp (j / 262144) (by omega)).symm]
+      · rfl
+  have hcopy_lpf : ∀ j, j < 786432 → leafPtFrame hw_copy j = leafPtFrame ctx.hw j := by
+    intro j hj; unfold leafPtFrame; rw [hcopy_upde j hj]
+  have hcopy_pte : ∀ j, j < 786432 → EntryModel.isPresent (userPde ctx.hw j) = true →
+      hw_copy.ram (leafPtFrame hw_copy j) (leafPtIdx E j) =
+      ctx.hw.ram (leafPtFrame ctx.hw j) (leafPtIdx E j) := by
+    intro j hj hpj; rw [hcopy_lpf j hj]; dsimp only [hw_copy]
+    simp [(hdst_not_pt_data j hj hpj).1.symm]
+  have hbv_copy_helpers :
+      (∀ x : BitVec 64, ((BitVec.setWidth 32 x &&& 1#32) != 0#32) = true → ((x &&& 1#64) != 0#64) = true) ∧
+      (∀ x : BitVec 64, frame32 (BitVec.setWidth 32 x) = ((x &&& 0x0000_0000_FFFF_F000#64) >>> 12)) := by
+    refine ⟨?_, ?_⟩ <;> (try unfold frame32) <;> bv_decide
+  have hwalk_eq : ∀ (va : BitVec 32) (acc : Access),
+      (va.toNat < 3221225472 ∨
+       (3221225472 ≤ va.toNat ∧ va.toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776))) →
+      hw_copy.hwWalk va acc = ctx.hw.hwWalk va acc := by
+    intro va acc hcases
+    unfold GenericHw.hwWalk
+    have hpae_eq : hw_copy.paeEnabled = EntryModel.isPae (E := E) := hinv.cr4_pae_matches
+    have hpae_eq0 : ctx.hw.paeEnabled = EntryModel.isPae (E := E) := hinv.cr4_pae_matches
+    rw [hpae_eq, hpae_eq0]
+    cases hp : EntryModel.isPae (E := E)
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      unfold walkLegacy translateLegacy GenericHw.physMem; dsimp only
+      rw [hcopy_root]
+      set pde32 := BitVec.setWidth 32 (ctx.hw.ram ctx.hw.rootFrame (va >>> 22).toNat)
+      by_cases hp0 : present32 pde32 = true
+      · simp only [hp0, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        have hne_pt : frame32 pde32 ≠ dstNum.bv := by
+          rcases hcases with hlo_v | ⟨hge_v, hlt_v⟩
+          · have hj : va.toNat / 4096 < 786432 := by omega
+            have hidx0 : (va >>> 22).toNat = (va.toNat / 4096) / 1024 := by
+              simp only [BitVec.toNat_ushiftRight]; omega
+            have hpde_j : EntryModel.isPresent (userPde ctx.hw (va.toNat / 4096)) = true := by
+              unfold userPde EntryModel.isPresent; simp only [hp, Bool.false_eq_true, ↓reduceIte, ← hidx0]
+              unfold present32 at hp0; simp only [pde32] at hp0
+              exact hbv_copy_helpers.1 _ hp0
+            have hfeq : frame32 pde32 = leafPtFrame ctx.hw (va.toNat / 4096) := by
+              unfold leafPtFrame userPde EntryModel.frameOf EntryModel.addrMask
+              simp only [hp, Bool.false_eq_true, ↓reduceIte, ← hidx0, pde32]
+              exact hbv_copy_helpers.2 _
+            rw [hfeq]; exact (hdst_not_pt_data _ hj hpde_j).1.symm
+          · simp only [hp, Bool.false_eq_true, ↓reduceIte] at hlt_v
+            have hidx0 : (va >>> 22).toNat = 768 := by simp only [BitVec.toNat_ushiftRight]; omega
+            obtain ⟨_, _, hf768⟩ := hinv.legacy_root_self hp
+            have hfeq : frame32 pde32 = ctx.hw.rootFrame := by
+              dsimp only [pde32]; rw [hidx0]; exact hf768
+            rw [hfeq]; exact hdst_ne_root.symm
+        have hram_pt_va : hw_copy.ram (frame32 pde32) (va >>> 12 &&& 0x3FF#32).toNat =
+            ctx.hw.ram (frame32 pde32) (va >>> 12 &&& 0x3FF#32).toNat := by
+          dsimp only [hw_copy]; simp [hne_pt]
+        rw [hram_pt_va]
+      · simp only [hp0, Bool.not_false, ↓reduceIte]
+    · simp only [↓reduceIte]
+      unfold walkNormalRootMem GenericHw.physMem; dsimp only
+      rw [hcopy_root]
+      set pdpte := ctx.hw.ram ctx.hw.rootFrame (va >>> 30).toNat
+      by_cases hcp0 : checkPerm64 pdpte acc = true
+      · simp only [hcp0, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        have h0lt4 : (va >>> 30).toNat < 4 := by
+          simp only [BitVec.toNat_ushiftRight]; have := va.isLt; omega
+        have hram_pd_va : hw_copy.ram (frame64 pdpte) (va >>> 21 &&& 511#32).toNat =
+            ctx.hw.ram (frame64 pdpte) (va >>> 21 &&& 511#32).toNat := by
+          dsimp only [hw_copy]
+          have hne_pd : frame64 pdpte ≠ dstNum.bv := (hdst_not_pd hp (va >>> 30).toNat h0lt4).symm
+          simp [hne_pd]
+        rw [hram_pd_va]
+        set pde := ctx.hw.ram (frame64 pdpte) (va >>> 21 &&& 511#32).toNat
+        by_cases hcp1 : checkPerm64 pde acc = true
+        · simp only [hcp1, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          have hne_pt : frame64 pde ≠ dstNum.bv := by
+            rcases hcases with hlo_v | ⟨hge_v, hlt_v⟩
+            · have hj : va.toNat / 4096 < 786432 := by omega
+              have hidx0 : (va >>> 30).toNat = (va.toNat / 4096) / 262144 := by
+                simp only [BitVec.toNat_ushiftRight]; omega
+              have hidx1 : (va >>> 21 &&& 511#32).toNat = ((va.toNat / 4096) / 512) % 512 := by
+                simp only [BitVec.toNat_and, BitVec.toNat_ushiftRight]
+                have h511 : ∀ n, n &&& 511 = n % 512 := fun n => by
+                  have : (511 : Nat) = 2 ^ 9 - 1 := rfl; rw [this, Nat.and_two_pow_sub_one_eq_mod]
+                have hbv : (511#32).toNat = 511 := rfl
+                rw [hbv, h511]; omega
+              have hpr0 : present64 pdpte = true := by
+                unfold checkPerm64 at hcp0; unfold present64; cases h : ((pdpte &&& 1#64) != 0#64) <;> simp_all
+              have hpde_eq : userPde ctx.hw (va.toNat / 4096) = pde := by
+                unfold userPde; simp only [hp, ↓reduceIte, ← hidx0, ← hidx1]
+                change (if present64 pdpte = true then pde else 0#64) = pde
+                rw [hpr0]; rfl
+              have hpde_j : EntryModel.isPresent (userPde ctx.hw (va.toNat / 4096)) = true := by
+                rw [hpde_eq]; unfold EntryModel.isPresent; unfold checkPerm64 at hcp1
+                cases h : ((pde &&& 1#64) != 0#64) <;> simp_all
+              have hfeq : frame64 pde = leafPtFrame ctx.hw (va.toNat / 4096) := by
+                unfold leafPtFrame EntryModel.frameOf EntryModel.addrMask frame64
+                simp only [hp, ↓reduceIte, hpde_eq]
+              rw [hfeq]; exact (hdst_not_pt_data _ hj hpde_j).1.symm
+            · simp only [hp, ↓reduceIte] at hlt_v
+              have hidx0 : (va >>> 30).toNat = 3 := by simp only [BitVec.toNat_ushiftRight]; omega
+              have hidx1 : (va >>> 21 &&& 511#32).toNat < 4 := by
+                simp only [BitVec.toNat_and, BitVec.toNat_ushiftRight]
+                have h511 : ∀ n, n &&& 511 = n % 512 := fun n => by
+                  have : (511 : Nat) = 2 ^ 9 - 1 := rfl; rw [this, Nat.and_two_pow_sub_one_eq_mod]
+                have hbv : (511#32).toNat = 511 := rfl
+                have hsh : va.toNat >>> 21 = va.toNat / 2097152 := by
+                  rw [Nat.shiftRight_eq_div_pow]
+                rw [hbv, h511, hsh]
+                have hdiv_ge : 1536 ≤ va.toNat / 2097152 := by omega
+                have hdiv_lt : va.toNat / 2097152 < 1540 := by omega
+                omega
+              obtain ⟨_, _, hf3⟩ := hinv.pae_root_self hp
+              have hfr0 : frame64 pdpte = ctx.hw.rootFrame := by dsimp only [pdpte]; rw [hidx0]; exact hf3
+              have hfeq : frame64 pde = frame64 (ctx.hw.ram ctx.hw.rootFrame (va >>> 21 &&& 511#32).toNat) := by
+                dsimp only [pde]; rw [hfr0]
+              rw [hfeq]; exact (hdst_not_pd hp _ (by omega)).symm
+          have hram_pt_va : hw_copy.ram (frame64 pde) (va >>> 12 &&& 511#32).toNat =
+              ctx.hw.ram (frame64 pde) (va >>> 12 &&& 511#32).toNat := by
+            dsimp only [hw_copy]; simp [hne_pt]
+          rw [hram_pt_va]
+        · simp only [hcp1, Bool.not_false, ↓reduceIte]
+      · simp only [hcp0, Bool.not_false, ↓reduceIte]
+  have hinv_copy : GenericInv hw_copy := by
+    refine
+      { walk_leaf_slot := fun j acc hj hp_j hw_j hpd_j hacc => by
+          have hva_lt : (BitVec.ofNat 32 (3221225472 + j * EntryModel.entryBytes E)).toNat <
+              (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
+            unfold EntryModel.entryBytes; cases hp : EntryModel.isPae (E := E) <;>
+              (simp only [hp, Bool.false_eq_true, ↓reduceIte, BitVec.toNat_ofNat]; omega)
+          have hva_ge : 3221225472 ≤ (BitVec.ofNat 32 (3221225472 + j * EntryModel.entryBytes E)).toNat := by
+            unfold EntryModel.entryBytes; cases hp : EntryModel.isPae (E := E) <;>
+              (simp only [hp, Bool.false_eq_true, ↓reduceIte, BitVec.toNat_ofNat]; omega)
+          have hwe := hwalk_eq (BitVec.ofNat 32 (3221225472 + j * EntryModel.entryBytes E)) acc (Or.inr ⟨hva_ge, hva_lt⟩)
+          have hwm1 : walkMode E hw_copy.physMem hw_copy.rootFrame
+              (BitVec.ofNat 32 (3221225472 + j * EntryModel.entryBytes E)) acc =
+              hw_copy.hwWalk (BitVec.ofNat 32 (3221225472 + j * EntryModel.entryBytes E)) acc := by
+            unfold GenericHw.hwWalk; rw [show hw_copy.paeEnabled = EntryModel.isPae (E := E) from hinv.cr4_pae_matches]; rfl
+          rw [hwm1, hwe, ctx.hw.hwWalk_eq_walkMode hinv, hcopy_lpf j hj]
+          rw [hcopy_upde j hj] at hp_j hw_j
+          exact hinv.walk_leaf_slot j acc hj hp_j hw_j (fun hp => by simpa [hcopy_root] using hpd_j hp) hacc
+        ram_hi_zero := fun hp f i => by
+          dsimp only [hw_copy]; split_ifs
+          · exact hinv.ram_hi_zero hp srcNum.bv i
+          · exact hinv.ram_hi_zero hp f i
+        pt_not_root := fun j hj hpj => by
+          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_root j hj hpj
+        pt_not_pd := fun j k hj hpj hp hk => by
+          rw [hcopy_lpf j hj, hcopy_root]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_pd j k hj hpj hp hk
+        pt_not_zero := fun j hj hpj => by
+          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_zero j hj hpj
+        pt_not_shared := fun j hj hpj => by
+          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_shared j hj hpj
+        pt_not_data := fun j1 j2 hj1 hj2 hp1 hp2 => by
+          rw [hcopy_upde j1 hj1] at hp1; rw [hcopy_upde j2 hj2] at hp2
+          rw [hcopy_pte j2 hj2 hp2, hcopy_lpf j1 hj1]; exact hinv.pt_not_data j1 j2 hj1 hj2 hp1 hp2
+        pt_unique := fun j1 j2 hj1 hj2 hne hp1 hp2 => by
+          rw [hcopy_upde j1 hj1] at hp1; rw [hcopy_upde j2 hj2] at hp2
+          rw [hcopy_lpf j1 hj1, hcopy_lpf j2 hj2]; exact hinv.pt_unique j1 j2 hj1 hj2 hne hp1 hp2
+        refs_lt_max := hinv.refs_lt_max
+        root_not_zero := hinv.root_not_zero
+        root_ne_null := hinv.root_ne_null
+        pt_ne_null := fun j hj hpj => by
+          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_ne_null j hj hpj
+        root_not_shared := hinv.root_not_shared
+        root_not_data := fun j hj hpj => by
+          rw [hcopy_upde j hj] at hpj; rw [hcopy_pte j hj hpj]; exact hinv.root_not_data j hj hpj
+        legacy_root_self := fun hp => by simpa [hcopy_root] using hinv.legacy_root_self hp
+        pae_root_self := fun hp => by simpa [hcopy_root] using hinv.pae_root_self hp
+        pae_pd_not_root := fun hp k hk => by simpa [hcopy_root] using hinv.pae_pd_not_root hp k hk
+        pae_phys_bits := fun hp => by
+          obtain ⟨h1, h2, h3⟩ := hinv.pae_phys_bits hp
+          exact ⟨h1, h2, fun k hk => by simpa [hcopy_root] using h3 k hk⟩
+        cr4_pae_matches := hinv.cr4_pae_matches
+        cr0_pg_on := hinv.cr0_pg_on
+        tlb_coherent := fun va acc fr p htlb => by
+          have h0 := hinv.tlb_coherent va acc fr p htlb
+          have hlt_k : va.toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
+            by_contra hge; push_neg at hge
+            have hge64 : (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) ≤
+                (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat := by
+              have hpage_al : (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat = (va.toNat / 4096) * 4096 := by
+                have hbv2 : ∀ y : BitVec 32, (BitVec.setWidth 64 y &&& 0xFFFF_FFFF_FFFF_F000#64) =
+                    (BitVec.setWidth 64 y >>> 12) <<< 12 := by bv_decide
+                rw [hbv2 va, BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight, BitVec.toNat_setWidth]
+                have hmod : va.toNat % 2 ^ 64 = va.toNat := Nat.mod_eq_of_lt (by have := va.isLt; omega)
+                rw [hmod]
+                have hsh : va.toNat >>> 12 = va.toNat / 4096 := by rw [Nat.shiftRight_eq_div_pow]
+                have hshl : (va.toNat / 4096) <<< 12 = (va.toNat / 4096) * 4096 := by rw [Nat.shiftLeft_eq]
+                rw [hsh, hshl, Nat.mod_eq_of_lt (by have := va.isLt; omega)]
+              rw [hpage_al]
+              cases hp_e : EntryModel.isPae (E := E) <;>
+                (simp only [hp_e, Bool.false_eq_true, ↓reduceIte] at hge ⊢;
+                 have := Nat.div_add_mod va.toNat 4096; omega)
+            rw [htlb_kern _ hge64] at htlb; cases htlb
+          rw [h0, hwalk_eq va acc (by by_cases h3g : va.toNat < 3221225472; exact Or.inl h3g; exact Or.inr ⟨by omega, hlt_k⟩)]
+        kernel_not_root := hinv.kernel_not_root
+        kernel_not_pt := fun j hj hpj => by
+          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.kernel_not_pt j hj hpj
+        kernel_not_data := fun j hj hpj => by
+          rw [hcopy_upde j hj] at hpj; rw [hcopy_pte j hj hpj]; exact hinv.kernel_not_data j hj hpj
+        pae_pml4_mapped := fun hp => by simpa [hcopy_root] using hinv.pae_pml4_mapped hp
+        pae_pml4_disjoint := fun hp => by
+          obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hinv.pae_pml4_disjoint hp
+          dsimp only; rw [hcopy_root]
+          refine ⟨h1, h2, h3, h4, fun k hk hpk => by simpa [hcopy_root] using h5 k hk (by simpa [hcopy_root] using hpk),
+                  fun j hj hpj => ?_⟩
+          rw [hcopy_upde j hj] at hpj
+          rw [hcopy_pte j hj hpj, hcopy_lpf j hj]; exact h6 j hj hpj }
+  have habs_copy : absGenericHw hw_copy = absGenericHw ctx.hw := by
+    have hzero_eq : hw_copy.ram hw_copy.zeroFrame = ctx.hw.ram ctx.hw.zeroFrame := by
+      funext i; dsimp only [hw_copy]; simp [hdst_ne_zero.symm]
+    unfold absGenericHw; congr 1
+    · funext _ va; unfold absUserPage; dsimp only
+      by_cases hlt : va.toNat % 4096 = 0 ∧ va.toNat / 4096 < 786432
+      · rw [if_pos hlt, if_pos hlt, hcopy_upde _ hlt.2]
+        by_cases hpj : EntryModel.isPresent (userPde ctx.hw (va.toNat / 4096)) = true
+        · rw [if_pos hpj, if_pos hpj, hcopy_pte _ hlt.2 hpj]
+          unfold decodeLeafPte
+          have hdfr_ram : hw_copy.ram (EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)))) =
+              ctx.hw.ram (EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)))) := by
+            funext i; dsimp only [hw_copy]; simp [(hdst_not_pt_data _ hlt.2 hpj).2.symm]
+          dsimp only; rw [hdfr_ram, hzero_eq]
+        · rw [if_neg hpj, if_neg hpj]
+      · rw [if_neg hlt, if_neg hlt]
+    · funext f; split_ifs with hsh
+      · funext i; dsimp only [hw_copy]
+        have hf : f ≠ dstNum.bv := fun h => by rw [h, hdst_not_shared] at hsh; cases hsh
+        simp [hf]
+      · exact hzero_eq
+  -- Step 3: `Core.EditMappings.copy ctx srcFrame = ok (Ok newFrame, ctx_copy)`
+  have hcopy_step : (arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings
+      (GenericHw.hardwareInst E)).copy ctx srcFrame =
+      ok (core.result.Result.Ok newFrame, ctx_copy) := by
+    dsimp only [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings]
+    unfold arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.copy
+    have hbind3 : ∀ {α β γ δ : Type} (a : α) (b : β) (c : γ) (f : α → β → γ → Result δ),
+        (do let (x, y, z) ← ok (a, b, c); f x y z) = f a b c := fun _ _ _ _ => by rw [Std.bind_ok]; rfl
+    rw [htake, hbind3]
+    simp only [core.option.Option.ok_or, core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok,
+               hsrc_num, hcf, hnew_frame, core.result.Result.map_err]
+    rfl
+  -- Step 4: `Core.EditMappings.fill ctx_copy args.page 1#usize nextPe` via `replace_low_page_refines_generic_hi`
+  let nextPe : arch_x86_core.arch_ring0.page_entry.PageEntry :=
+    copyOnEditNextPe prot newFrame (setExec curAttr exec)
+  have hidx_u : ∃ idxU : Std.Usize, idxU.val = idx ∧
+      arch_x86_core.arch_abi.mapping.UserPage.address args.page = ok ⟨BitVec.ofNat 64 (idxU.val * 4096)⟩ := by
+    refine ⟨⟨BitVec.ofNat _ idx⟩, ?_, ?_⟩
+    · change idx % 2 ^ UScalarTy.Usize.numBits = idx
+      exact Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
+    · unfold arch_x86_core.arch_abi.mapping.UserPage.address
+      congr 1; apply UScalar.eq_of_val_eq
+      have hidx_mod : idx % 2 ^ UScalarTy.Usize.numBits = idx :=
+        Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
+      change args.page.val = (idx % 2 ^ UScalarTy.Usize.numBits * 4096) % 2 ^ 64
+      rw [hidx_mod]; have : idx * 4096 = args.page.val := by omega
+      rw [this, Nat.mod_eq_of_lt (by omega)]
+  rcases hidx_u with ⟨idxU, hidxU_val, haddr_u⟩
+  have hprep_copy : arch_x86_core.paging.prepare_tables EntryModel.inst (GenericHw.hardwareInst E)
+      ctx_copy idxU znum = ok (true, ctx_copy) :=
+    prepare_tables_present_writable_generic ctx_copy idxU znum hinv_copy (by omega)
+      (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)
+      (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_w)
+      (fun hp => by rw [hidxU_val, hcopy_root]; exact hpdpt_pw hp)
+  have hrep_out := replace_low_page_refines_generic_hi ctx_copy ctx_copy args.page
+    nextPe
+    newE idxU zf znum
+    hinv_copy.toMaskUserTlb (by omega)
+    (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)
+    (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_w)
+    (fun hp => by rw [hidxU_val, hcopy_root]; exact hpdpt_pw hp)
+    (by dsimp only [ctx_copy, hw_copy, nextPe, copyOnEditNextPe]; exact henc_eq)
+    haddr_u hzf_copy hznum hprep_copy
+    (by rw [hidxU_val, hcopy_pte idx hidx_lt hpde_p]; exact hout_refs)
+    (by rw [hnewE_fr, hidxU_val, hcopy_lpf idx hidx_lt]; exact (hdst_not_pt_data idx hidx_lt hpde_p).1)
+    hrefs_room
+  rcases hrep_out with ⟨ctx_fill, hrep_eq, ⟨hram_fill, hrf_fill, hzf_fill, hsh_fill, hsr_fill, hmach_fill, hcr4_fill, htlb_fill, hcr0_fill, hkf_fill, hst_fill, hrefs_fill⟩, hsp_at, hsp_other⟩
+  have hinv_fill_hi : GenericInv ctx_fill.hw.maskUserTlb :=
+    leaf_write_preserves_inv_hi hw_copy ctx_fill.hw idxU.val newE
+      hinv_copy.toMaskUserTlb (by omega)
+      (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)
+      hram_fill hrf_fill hzf_fill hsh_fill hmach_fill hcr0_fill hcr4_fill htlb_fill hkf_fill
+      (fun f => by
+        have h1 := (hrefs_fill f).2
+        change ctx_fill.hw.refs f ≤ ctx.hw.refs f + 1 at h1
+        have h2 := hrefs_room f; omega)
+      (fun j hj hpj => by rw [hnewE_fr, hcopy_lpf j hj]; exact (hdst_not_pt_data j hj (by rwa [← hcopy_upde j hj])).1)
+      (by rw [hnewE_fr]; exact hdst_ne_root)
+      (by rw [hnewE_fr]; exact hdst_nk)
+      (fun hp => by rw [hnewE_fr, hcopy_root]; exact hdst_npml4 hp)
+  have hdst_refs_fill : ctx_fill.hw.refs dstNum.bv > 1 := by
+    have h1 := (hrefs_fill dstNum.bv).1
+    change ctx.hw.refs dstNum.bv - 1 ≤ ctx_fill.hw.refs dstNum.bv at h1
+    omega
+  have habs_fill : absGenericHw ctx_fill.hw =
+      ArchAbiSpec.setPage (absGenericHw hw_copy) args.page.bv (decodeLeafPte hw_copy (EntryModel.toRaw newE)) := by
+    have hva_eq : BitVec.ofNat 64 (idxU.val * 4096) = args.page.bv := by
+      apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_ofNat, hidxU_val]
+      have : idx * 4096 = args.page.val := by omega
+      rw [this, Nat.mod_eq_of_lt (by omega)]; rfl
+    have hzero_fill : ctx_fill.hw.ram ctx_fill.hw.zeroFrame = hw_copy.ram hw_copy.zeroFrame := by
+      funext i; rw [hzf_fill, hram_fill]; dsimp only
+      have hne : hw_copy.zeroFrame ≠ leafPtFrame hw_copy idxU.val :=
+        (hinv_copy.pt_not_zero idxU.val (by omega) (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)).symm
+      rw [if_neg (fun h => hne h.1)]
+    unfold absGenericHw ArchAbiSpec.setPage; dsimp only
+    rw [ArchAbiSpec.State.mk.injEq]
+    refine ⟨rfl, ?_, ?_, hsr_fill, hzero_fill⟩
+    · funext _ va; by_cases hva : va = args.page.bv
+      · subst hva; simp only [true_and, ↓reduceIte]; rw [← hva_eq]; exact hsp_at
+      · simp only [hva, and_false, ↓reduceIte]; exact hsp_other va (by rwa [hva_eq])
+    · funext f; rw [hsh_fill]; split_ifs with hsh
+      · funext i; rw [hram_fill]; dsimp only
+        have hne : f ≠ leafPtFrame hw_copy idxU.val := fun h => by
+          rw [h, hinv_copy.pt_not_shared idxU.val (by omega) (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)] at hsh; cases hsh
+        rw [if_neg (fun h => hne h.1)]
+      · exact hzero_fill
+  -- Step 5: `Core.EditMappings.release ctx_fill newFrame = ok ctx_rel`
+  let hw_rel : GenericHw E :=
+    { ctx_fill.hw with refs := fun f => if f = dstNum.bv then ctx_fill.hw.refs f - 1 else ctx_fill.hw.refs f }
+  let ctx_rel : arch_x86_core.core_state.Core (GenericHw E) := { ctx_fill with hw := hw_rel }
+  have hrel_step : (arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings
+      (GenericHw.hardwareInst E)).release ctx_fill newFrame = ok ctx_rel := by
+    dsimp only [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings]
+    unfold arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.release
+           arch_x86_core.paging.release_page
+    rw [hnew_num, Std.bind_ok]
+    simp only [GenericHw.hardwareInst, GenericHw.frameRefsInst, hdst_refs_fill, ↓reduceIte, Std.bind_ok]
+    rfl
+  -- `GenericInv hw_rel.maskUserTlb` and `absGenericHw hw_rel = absGenericHw ctx_fill.hw`
+  have hinv_rel_hi : GenericInv hw_rel.maskUserTlb :=
+    { walk_leaf_slot := hinv_fill_hi.walk_leaf_slot
+      ram_hi_zero := hinv_fill_hi.ram_hi_zero
+      pt_not_root := hinv_fill_hi.pt_not_root
+      pt_not_pd := hinv_fill_hi.pt_not_pd
+      pt_not_zero := hinv_fill_hi.pt_not_zero
+      pt_not_shared := hinv_fill_hi.pt_not_shared
+      pt_not_data := hinv_fill_hi.pt_not_data
+      pt_unique := hinv_fill_hi.pt_unique
+      refs_lt_max := fun f => by
+        dsimp only [GenericHw.maskUserTlb, hw_rel]
+        have hlt : ctx_fill.hw.refs f < 2 ^ 32 := hinv_fill_hi.refs_lt_max f
+        split_ifs <;> omega
+      root_not_zero := hinv_fill_hi.root_not_zero
+      root_ne_null := hinv_fill_hi.root_ne_null
+      pt_ne_null := hinv_fill_hi.pt_ne_null
+      root_not_shared := hinv_fill_hi.root_not_shared
+      root_not_data := hinv_fill_hi.root_not_data
+      legacy_root_self := hinv_fill_hi.legacy_root_self
+      pae_root_self := hinv_fill_hi.pae_root_self
+      pae_pd_not_root := hinv_fill_hi.pae_pd_not_root
+      pae_phys_bits := hinv_fill_hi.pae_phys_bits
+      cr4_pae_matches := hinv_fill_hi.cr4_pae_matches
+      cr0_pg_on := hinv_fill_hi.cr0_pg_on
+      tlb_coherent := hinv_fill_hi.tlb_coherent
+      kernel_not_root := hinv_fill_hi.kernel_not_root
+      kernel_not_pt := hinv_fill_hi.kernel_not_pt
+      kernel_not_data := hinv_fill_hi.kernel_not_data
+      pae_pml4_mapped := hinv_fill_hi.pae_pml4_mapped
+      pae_pml4_disjoint := hinv_fill_hi.pae_pml4_disjoint }
+  have habs_rel : absGenericHw ctx_rel.hw =
+      ArchAbiSpec.setPage (absGenericHw ctx.hw) args.page.bv
+        (.privatePage (Ring0Refinement.abstractProt prot) exec (ctx.hw.ram (frameVal srcFrame))) := by
+    change absGenericHw ctx_fill.hw = _
+    rw [habs_fill, habs_copy, hdec_eq]
+  -- Step 6: `flush_tlb_for` via `flush_tlb_for_preserves_inv_hi`
+  obtain ⟨ctx_final, hflush_eq, hinv_final, htlb_final, habs_final, _⟩ :=
+    flush_tlb_for_preserves_inv_hi ctx_rel hinv_rel_hi
+  -- Step 7: Stitch `edit_mappings` → `edit_range` → `edit_loop` → `edit_loop_loop` (`copy = true`)
+  have hoff0 : arch_x86_core.arch_abi.mapping.UserPage.offset args.page 0#usize = ok (core.result.Result.Ok args.page) := by
+    have h := userPage_offset_k args.page 0#usize halign (by simp; omega)
+    simpa using h
+  have hstart : arch_x86_core.high_paging.START = ok 549755813888#u64 := by
+    unfold arch_x86_core.high_paging.START
+    simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
+  have hlt_hi : ¬ (args.page >= 549755813888#u64) := by
+    change ¬ (549755813888 ≤ args.page.val); omega
+  have hadd01 : (0#usize + 1#usize : Result Std.Usize) = ok 1#usize := by
+    simp only [HAdd.hAdd, Add.add, UScalar.add, UScalar.tryMk, UScalar.tryMkOpt, UScalar.check_bounds, Result.ofOption]
+    split_ifs with hb
+    · rfl
+    · exfalso; apply hb; rw [decide_eq_true_eq]
+      change (0#usize).val + (1#usize).val < 2 ^ UScalarTy.Usize.numBits
+      exact (1#usize).bv.isLt
+  have hsub10 : (1#usize - 0#usize : Result Std.Usize) = ok 1#usize := by
+    simp only [HSub.hSub, Sub.sub, UScalar.sub]; split_ifs with h
+    · exfalso; change (1 : Nat) < 0 at h; omega
+    · apply congrArg ok; apply UScalar.eq_of_val_eq
+      change (BitVec.ofNat UScalarTy.Usize.numBits ((1#usize).val - (0#usize).val)).toNat = (1#usize).val
+      rw [BitVec.toNat_ofNat]
+      rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; decide)
+  have hlt01 : (0#usize < 1#usize) := by change (0#usize).val < (1#usize).val; decide
+  have hnlt11 : ¬ (1#usize < 1#usize) := by change ¬ ((1#usize).val < (1#usize).val); decide
+  have hne10 : ¬ (1#usize = 0#usize) := by intro h; have := congrArg UScalar.val h; revert this; decide
+  have hfill_step : arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.fill
+      (GenericHw.hardwareInst E) ctx_copy args.page 1#usize nextPe =
+      ok (core.result.Result.Ok (), ctx_fill) := by
+    unfold arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.fill
+           arch_x86_core.arch_abi.mapping.UserPage.address
+    have hrange1 := assert_user_range_n args.page 1#usize halign (by simp; omega)
+    rw [hrange1, Std.bind_ok]; simp only [hne10, ↓reduceIte, Std.bind_ok, hstart, hlt_hi]
+    have hnext0 : core.iter.range.IteratorRange.next core.iter.range.StepUsize
+        { start := 0#usize, «end» := 1#usize } = ok (some 0#usize, { start := 1#usize, «end» := 1#usize }) := by
+      unfold core.iter.range.IteratorRange.next core.iter.range.StepUsize core.iter.range.UScalarStep
+             core.cmp.PartialOrdUsize core.cmp.impls.PartialOrdUsize.lt liftFun2
+             core.clone.CloneUsize core.iter.range.UScalarStep.forward_checked
+      have hmax0 : 0 < UScalar.max UScalarTy.Usize := by scalar_tac
+      simp [hmax0]
+    have hnext1 : core.iter.range.IteratorRange.next core.iter.range.StepUsize
+        { start := 1#usize, «end» := 1#usize } = ok (none, { start := 1#usize, «end» := 1#usize }) := by
+      unfold core.iter.range.IteratorRange.next core.iter.range.StepUsize core.iter.range.UScalarStep
+             core.cmp.PartialOrdUsize core.cmp.impls.PartialOrdUsize.lt liftFun2
+      simp
+    have hbind2 : ∀ {α β γ : Type} (a : α) (b : β) (f : α → β → Result γ),
+        (do let (x, y) ← ok (a, b); f x y) = f a b := fun _ _ _ => by rw [Std.bind_ok]; rfl
+    rw [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop]
+    rw [hnext0, hbind2]; dsimp only
+    rw [hoff0, Std.bind_ok]
+    simp only [core.result.Result.map_err, core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok]
+    have hpe : (GenericHw.hardwareInst E).pagingEntryInst = EntryModel.inst := rfl
+    rw [hpe, hrep_eq, hbind2]
+    simp only [core.result.Result.map_err, core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok]
+    rw [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.fill_loop]
+    rw [hnext1, Std.bind_ok]; rfl
+  have hrr_step : arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run
+      (GenericHw.hardwareInst E) ctx args.page 1#usize =
+      ok (core.result.Result.Ok (.CopyOnWrite { backing := .Borrowed srcFrame, attributes := curAttr }, 1#usize), ctx) := by
+    unfold arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run
+           arch_x86_core.arch_abi.mapping.UserPage.address
+    rw [hzf, Std.bind_ok, Std.bind_ok, hstart, Std.bind_ok]
+    simp only [hlt_hi, ↓reduceIte]
+    have hpe : (GenericHw.hardwareInst E).pagingEntryInst = EntryModel.inst := rfl
+    rw [hpe, hread_low, Std.bind_ok]
+    simp only [core.result.Result.Insts.CoreOpsTry.branch, Std.bind_ok]
+    have hepp_eq : EntryModel.inst (E := E).epp = ok (UScalar.ofNat (EntryModel.epp E) (by
+        unfold EntryModel.epp; cases EntryModel.isPae (E := E) <;> scalar_tac)) := EntryModel.epp_eq
+    let eppU : Std.Usize := UScalar.ofNat (EntryModel.epp E) (by
+        unfold EntryModel.epp; cases EntryModel.isPae (E := E) <;> scalar_tac)
+    have hepp_pos : 0 < eppU.val := by
+      change 0 < EntryModel.epp E; unfold EntryModel.epp; cases EntryModel.isPae (E := E) <;> decide
+    have hepp_le : eppU.val ≤ 1024 := by
+      change EntryModel.epp E ≤ 1024; unfold EntryModel.epp; cases EntryModel.isPae (E := E) <;> decide
+    have hmod_lt : idx % eppU.val < eppU.val := Nat.mod_lt _ hepp_pos
+    have hmod_le : idx % eppU.val ≤ 1024 := by omega
+    have hdiv4k : (args.page / 4096#u64 : Result Std.U64) = ok ⟨BitVec.ofNat 64 idx⟩ := by
+      simp only [HDiv.hDiv, UScalar.div]
+      have hne : ((4096#u64).bv != 0) = true := by decide
+      simp only [hne, ↓reduceIte]; congr 1; apply UScalar.eq_of_val_eq
+      change args.page.val / 4096 = idx % 2 ^ 64
+      rw [Nat.mod_eq_of_lt (by omega)]
+    let rU : Std.Usize := ⟨BitVec.ofNat _ (idx % eppU.val)⟩
+    have hrU_val : rU.val = idx % eppU.val := by
+      change (BitVec.ofNat UScalarTy.Usize.numBits (idx % eppU.val)).toNat = idx % eppU.val
+      rw [BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
+    have hrem : (UScalar.cast .Usize (⟨BitVec.ofNat 64 idx⟩ : Std.U64) % eppU : Result Std.Usize) =
+        ok rU := by
+      simp only [HMod.hMod, UScalar.rem]
+      split_ifs with h
+      · congr 1; apply UScalar.eq_of_val_eq
+        have hidx_lt64 : idx < 2 ^ 64 := by omega
+        have hcast : (UScalar.cast .Usize (⟨BitVec.ofNat 64 idx⟩ : Std.U64)).val = idx := by
+          change (BitVec.setWidth UScalarTy.Usize.numBits (BitVec.ofNat 64 idx)).toNat = idx
+          rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hidx_lt64]
+          exact Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
+        change (UScalar.cast .Usize (⟨BitVec.ofNat 64 idx⟩ : Std.U64)).val % eppU.val = rU.val
+        rw [hcast, hrU_val]
+      · exfalso; apply h; simp only [bne_iff_ne]; omega
+    let remU : Std.Usize := ⟨BitVec.ofNat _ (eppU.val - rU.val)⟩
+    have hremU_val : remU.val = eppU.val - rU.val := by
+      change (BitVec.ofNat UScalarTy.Usize.numBits (eppU.val - rU.val)).toNat = eppU.val - rU.val
+      rw [BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
+    have hsub_epp : (eppU - rU : Result Std.Usize) = ok remU := by
+      simp only [HSub.hSub, Sub.sub, UScalar.sub]
+      rw [if_neg (show ¬ (eppU.val < rU.val) by omega)]
+      rfl
+    have hmin : core.cmp.impls.OrdUsize.min 1#usize remU = 1#usize := by
+      unfold core.cmp.impls.OrdUsize.min
+      have hnlt : ¬ (remU < 1#usize) := by
+        change ¬ (remU.val < (1#usize).val)
+        have h1v : (1#usize).val = 1 := by decide
+        omega
+      rw [if_neg hnlt]
+    rw [hepp_eq, Std.bind_ok, hdiv4k, Std.bind_ok, lift, Std.bind_ok, hrem, Std.bind_ok,
+        hsub_epp, Std.bind_ok, lift, Std.bind_ok, hmin]
+    rw [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.read_run_loop]
+    simp only [hnlt11, ↓reduceIte, Std.bind_ok]
+  have hne_src_zf : core.cmp.PartialEq.ne.trait_default
+      arch_x86_core.arch_abi.mapping.PhysicalFrame.Insts.CoreCmpPartialEqPhysicalFrame srcFrame zf = ok true := by
+    simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default, hframeEq, hzf_val, hsrc_ne_zero]
+  have hprot_ne : core.cmp.PartialEq.ne.trait_default
+      arch_x86_core.arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection
+      prot arch_x86_core.arch_abi.mapping.Protection.ReadWrite = ok true := by
+    rcases hprot with rfl | rfl <;>
+      simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+            arch_x86_core.arch_abi.mapping.Protection.Insts.CoreCmpPartialEqProtection.eq,
+            arch_x86_core.arch_abi.mapping.Protection.read_discriminant]
+  dsimp only [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings] at hcopy_step hrel_step
+  have hbind2 : ∀ {α β γ : Type} (a : α) (b : β) (f : α → β → Result γ),
+      (do let (x, y) ← ok (a, b); f x y) = f a b := fun _ _ _ => by rw [Std.bind_ok]; rfl
+  have hloop_eq : arch_x86_core.arch_ring0.mapping.edit_loop_loop
+      (arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings (GenericHw.hardwareInst E))
+      ctx args.page 1#usize (.Protect prot exec) zf 0#usize =
+      ok (core.result.Result.Ok (), ctx_rel) := by
+    rw [arch_x86_core.arch_ring0.mapping.edit_loop_loop]
+    simp only [hlt01, ↓reduceIte, hoff0, hsub10, Std.bind_ok]
+    dsimp only [arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings]
+    rw [hrr_step, hbind2]
+    have hmp : arch_x86_core.arch_ring0.mapping.mapped
+        (.CopyOnWrite { backing := .Borrowed srcFrame, attributes := curAttr }) =
+        ok (some { backing := .Borrowed srcFrame, attributes := curAttr }) := rfl
+    have hfill_eq' : arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings.fill
+        (GenericHw.hardwareInst E) ctx_copy args.page 1#usize
+        (copyOnEditNextPe prot newFrame (setExec curAttr exec)) =
+        ok (core.result.Result.Ok (), ctx_fill) := hfill_step
+    have hloop_end : arch_x86_core.arch_ring0.mapping.edit_loop_loop
+        (arch_x86_core.core_state.Core.Insts.Arch_ring0MappingEditMappings (GenericHw.hardwareInst E))
+        ctx_rel args.page 1#usize (.Protect prot exec) zf 1#usize =
+        ok (core.result.Result.Ok (), ctx_rel) := by
+      rw [arch_x86_core.arch_ring0.mapping.edit_loop_loop]
+      simp only [hnlt11, ↓reduceIte]
+    rcases hprot with rfl | rfl
+    · dsimp only [copyOnEditNextPe] at hfill_eq'
+      simp [hmp, hwithExec, hprot_ne, hne_src_zf, arch_x86_core.arch_ring0.page_entry.Backing.frame,
+            hcopy_step, hfill_eq', hrel_step, hadd01]
+      exact hloop_end
+    · dsimp only [copyOnEditNextPe] at hfill_eq'
+      simp [hmp, hwithExec, hprot_ne, hne_src_zf, arch_x86_core.arch_ring0.page_entry.Backing.frame,
+            hcopy_step, hfill_eq', hrel_step, hadd01]
+      exact hloop_end
+  refine ⟨ctx_final, ?_, hinv_final, htlb_final, habs_final.trans habs_rel⟩
+  unfold arch_x86_core.mapping.edit_mappings
+  have hlock : (GenericHw.hardwareInst E).lock ctx.hw = ok () := rfl
+  rw [hlock, Std.bind_ok, hzf, Std.bind_ok, hcnt, hop]
+  unfold arch_x86_core.arch_ring0.mapping.edit_range arch_x86_core.arch_ring0.mapping.edit_loop
+  have hrange := assert_user_range_n args.page 1#usize halign (by simp; omega)
+  rw [hrange, Std.bind_ok]
+  simp only [hne10, ↓reduceIte]
+  rw [hloop_eq, hbind2, hflush_eq, Std.bind_ok]
 
 end MultiPageRefinement

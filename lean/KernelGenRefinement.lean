@@ -26,7 +26,9 @@ def KernelRootValid {E : Type} [EntryModel E] (hw : GenericHw E) : Prop :=
   ∃ krootFrame : BitVec 64,
     hw.mmuTranslate (BitVec.ofNat 32 (hw.machine.kernel_root.val + first * wb)) ring0Read =
       some (krootFrame, BitVec.ofNat 12 (first * wb)) ∧
-    (EntryModel.isPae (E := E) = true → hw.ram krootFrame 5 = hw.ram hw.rootFrame 5)
+    (EntryModel.isPae (E := E) = true → hw.ram krootFrame 5 = hw.ram hw.rootFrame 5) ∧
+    hw.ram krootFrame (if EntryModel.isPae (E := E) then 6 else 771) =
+      hw.ram hw.rootFrame (if EntryModel.isPae (E := E) then 6 else 771)
 
 /-- `live_paging.reload_kernel_root` updates ONLY kernel-half root slots (`[5..512)` in PAE/Compat,
     `[769..1024)` in Legacy), leaving ALL user entries, self-recursive entries, `absGenericHw`,
@@ -46,7 +48,9 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
       (∀ f, f ≠ hw.rootFrame → hw1.ram f = hw.ram f) ∧
       (EntryModel.isPae (E := E) = true → ∀ k, k < 6 → hw1.ram hw.rootFrame k = hw.ram hw.rootFrame k) ∧
       (EntryModel.isPae (E := E) = false → ∀ k, k < 769 → hw1.ram hw.rootFrame k = hw.ram hw.rootFrame k) ∧
-      (EntryModel.isPae (E := E) = false → ∀ f i, (hw1.ram f i &&& 0xFFFF_FFFF_0000_0000#64) = 0#64) := by
+      (EntryModel.isPae (E := E) = false → ∀ f i, (hw1.ram f i &&& 0xFFFF_FFFF_0000_0000#64) = 0#64) ∧
+      hw1.ram hw.rootFrame (if EntryModel.isPae (E := E) then 6 else 771) =
+        hw.ram hw.rootFrame (if EntryModel.isPae (E := E) then 6 else 771) := by
   have hu_add : ∀ a b c : Std.Usize, a.val + b.val = c.val → (a + b : Result Std.Usize) = ok c := by
     intro a b c h
     simp only [HAdd.hAdd, Add.add, UScalar.add, UScalar.tryMk, UScalar.tryMkOpt, UScalar.check_bounds,
@@ -76,7 +80,7 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
   cases hp : EntryModel.isPae (E := E)
   · -- Legacy mode (`isPae = false`, `first = 769`, `epp = 1024`, `size = 4`)
     simp only [hp, Bool.false_eq_true, ↓reduceIte] at hkroot ⊢
-    rcases hkroot with ⟨hkr_lt, krootFrame, hkr_tr, _⟩
+    rcases hkroot with ⟨hkr_lt, krootFrame, hkr_tr, _, hkr_temp⟩
     have hepp : (EntryModel.inst (E := E)).epp = ok 1024#usize := by
       rw [EntryModel.epp_eq]; congr 1; apply UScalar.eq_of_val_eq; simp [EntryModel.epp, hp]
     have hdiv : arch_x86_core.arch_abi.PAGE_SIZE / 1024#usize = ok 4#usize := by
@@ -131,7 +135,7 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
           if f = hw.rootFrame ∧ 769 ≤ i ∧ i < 769 + 255 then
             hw.ram krootFrame (769 + (i - 769))
           else hw.ram f i }
-    refine ⟨hw1, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+    refine ⟨hw1, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩
     · rw [Std.bind_ok, hepp, Std.bind_ok, hdiv, Std.bind_ok]
       have hrw : (GenericHw.hardwareInst E).root_window = ok 0xC030_0000#usize := by
         simp [GenericHw.hardwareInst, hp]
@@ -147,9 +151,11 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
       · omega
       · rfl
     · intro _ f i; simp only [hw1]; split_ifs <;> exact hinv.ram_hi_zero hp _ _
+    · simp only [hw1, true_and, show 769 ≤ 771 by omega, show 771 < 769 + 255 by omega, ↓reduceIte]
+      simpa using hkr_temp
   · -- PAE / Compat mode (`isPae = true`, `first = 5`, `epp = 512`, `size = 8`)
     simp only [hp, ↓reduceIte] at hkroot ⊢
-    rcases hkroot with ⟨hkr_lt, krootFrame, hkr_tr, hkr_pml4⟩
+    rcases hkroot with ⟨hkr_lt, krootFrame, hkr_tr, hkr_pml4, hkr_temp⟩
     have hepp : (EntryModel.inst (E := E)).epp = ok 512#usize := by
       rw [EntryModel.epp_eq]; congr 1; apply UScalar.eq_of_val_eq; simp [EntryModel.epp, hp]
     have hdiv : arch_x86_core.arch_abi.PAGE_SIZE / 512#usize = ok 8#usize := by
@@ -204,7 +210,7 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
           if f = hw.rootFrame ∧ 5 ≤ i ∧ i < 5 + 507 then
             hw.ram krootFrame (5 + (i - 5))
           else hw.ram f i }
-    refine ⟨hw1, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+    refine ⟨hw1, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_⟩
     · rw [Std.bind_ok, hepp, Std.bind_ok, hdiv, Std.bind_ok]
       have hrw : (GenericHw.hardwareInst E).root_window = ok 0xC060_3000#usize := by
         simp [GenericHw.hardwareInst, hp]
@@ -224,6 +230,8 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
         · rfl
     · intro hfalse; exact absurd hfalse (by simp)
     · intro hfalse; exact absurd hfalse (by simp)
+    · simp only [hw1, true_and, show 5 ≤ 6 by omega, show 6 < 5 + 507 by omega, ↓reduceIte]
+      simpa using hkr_temp
 
 /-- Extended version of `refresh_kernel_mappings_for_refines` that also exposes user-half
     PDE/leaf-PT/PDPT/refs/TLB preservation across a kernel-generation refresh. -/
@@ -256,21 +264,29 @@ theorem refresh_kernel_mappings_for_refines_full {E : Type} [EntryModel E]
         ctx.hw.ram (leafPtFrame ctx.hw idx) (leafPtIdx E idx)) ∧
       (EntryModel.isPae (E := E) = true → ∀ k < 3,
         present64 (ctx_out.hw.ram ctx_out.hw.rootFrame k) = present64 (ctx.hw.ram ctx.hw.rootFrame k) ∧
-        (ctx_out.hw.ram ctx_out.hw.rootFrame k &&& 0x2#64) = (ctx.hw.ram ctx.hw.rootFrame k &&& 0x2#64)) ∧
-      (∀ a, ctx_out.hw.tlb a = none ∨ ctx_out.hw.tlb a = ctx.hw.tlb a) := by
+        (ctx_out.hw.ram ctx_out.hw.rootFrame k &&& 0x2#64) = (ctx.hw.ram ctx.hw.rootFrame k &&& 0x2#64) ∧
+        frame64 (ctx_out.hw.ram ctx_out.hw.rootFrame k) = frame64 (ctx.hw.ram ctx.hw.rootFrame k)) ∧
+      (∀ a, ctx_out.hw.tlb a = none ∨ ctx_out.hw.tlb a = ctx.hw.tlb a) ∧
+      (ctx_out.hw.ram ctx_out.hw.rootFrame (if EntryModel.isPae (E := E) then 6 else 771) =
+          ctx.hw.ram ctx.hw.rootFrame (if EntryModel.isPae (E := E) then 6 else 771) ∧
+       ctx_out.hw.zeroFrame = ctx.hw.zeroFrame ∧
+       ctx_out.hw.isShared = ctx.hw.isShared ∧
+       ctx_out.hw.kernelFrames = ctx.hw.kernelFrames ∧
+       (∀ f, f ≠ ctx.hw.rootFrame → ctx_out.hw.ram f = ctx.hw.ram f)) := by
   unfold arch_x86_core.live_paging.refresh_kernel_mappings_for
   have hgen_r : (GenericHw.hardwareInst E).generation ctx.hw = ok ctx.hw.gen := rfl
   rw [hgen_r, Std.bind_ok]
   by_cases heq : ctx.state.paging.kernel_generation = ctx.hw.gen
   · simp only [heq, ↓reduceIte]
     exact ⟨ctx, rfl, hinv, rfl, rfl, heq, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-           fun _ => rfl, rfl, fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => ⟨rfl, rfl⟩, fun _ => Or.inr rfl⟩
+           fun _ => rfl, rfl, fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => ⟨rfl, rfl, rfl⟩, fun _ => Or.inr rfl,
+           ⟨rfl, rfl, rfl, rfl, fun _ _ => rfl⟩⟩
   · simp only [heq, ↓reduceIte]
     have hlock : (GenericHw.hardwareInst E).lock ctx.hw = ok () := rfl
     rw [hlock, Std.bind_ok]
     rcases reload_kernel_root_refines ctx.hw hinv (hkroot heq)
       with ⟨hw1, hreload, hrf, hcr0, hcr2, hcr4, htlb, hrefs, hzf, his, hsr, hkf, hsfx, hsregs, hgen, hefer, hmach,
-            hram_ne, hram_pae, hram_leg, hram_hi⟩
+            hram_ne, hram_pae, hram_leg, hram_hi, hram_temp⟩
     rw [hreload, Std.bind_ok]
     have hgen1 : (GenericHw.hardwareInst E).generation hw1 = ok ctx.hw.gen := by
       change ok hw1.gen = ok ctx.hw.gen; rw [hgen]
@@ -493,9 +509,15 @@ theorem refresh_kernel_mappings_for_refines_full {E : Type} [EntryModel E]
               exact (congrFun (hrel2.ram_ne _ hnr) _).trans (hpte1 idx hidx hpde),
             fun hp k hk => by
               dsimp only; rw [hrel2.rootFrame]
-              obtain ⟨_, _, hp_eq, hw_eq, _⟩ := hrel2.ram_root_lt k hk
-              rw [hp_eq, hw_eq, hrf, hram_pae hp k (by omega)]; exact ⟨rfl, rfl⟩,
-            fun _ => Or.inl rfl⟩
+              obtain ⟨_, hf_eq, hp_eq, hw_eq, _⟩ := hrel2.ram_root_lt k hk
+              rw [hp_eq, hw_eq, hf_eq, hrf, hram_pae hp k (by omega)]; exact ⟨rfl, rfl, rfl⟩,
+            fun _ => Or.inl rfl,
+            ⟨by dsimp only; rw [hrel2.rootFrame]
+                have hge : 3 ≤ (if EntryModel.isPae (E := E) then 6 else 771) := by
+                  cases EntryModel.isPae (E := E) <;> simp
+                rw [hrel2.ram_root_ge _ hge, hrf]; exact hram_temp,
+             hrel2.zeroFrame.trans hzf, hrel2.isShared.trans his, hrel2.kernelFrames.trans hkf,
+             fun f hf => by dsimp only; rw [hrel2.ram_ne f (by rw [hrf]; exact hf)]; exact hram_ne f hf⟩⟩
     unfold arch_x86_core.live_paging.flush_tlb_for
            arch_x86_core.cpu.CpuCapabilities.physical_address_bits
            arch_x86_core.live_paging.reload_cr3
@@ -529,7 +551,7 @@ theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
       ctx_out.hw.machine = ctx.hw.machine ∧
       (EntryModel.isPae (E := E) = true → ctx_out.hw.ram ctx_out.hw.rootFrame 5 = ctx.hw.ram ctx.hw.rootFrame 5) := by
   rcases refresh_kernel_mappings_for_refines_full ctx hinv hkroot
-    with ⟨c, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, _, _, _, _, _⟩
+    with ⟨c, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, _, _, _, _, _, _⟩
   exact ⟨c, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩
 
 end KernelGenRefinement
