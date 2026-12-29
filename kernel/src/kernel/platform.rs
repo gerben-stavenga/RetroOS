@@ -744,7 +744,7 @@ pub(crate) fn dma_buffer(
     if suffix != 0 { unsafe { phys_mm::free_phys_contig(page + pages as u64, suffix); } }
     map_kernel_physical(va >> 12, pages, page, arch_abi::KernelMapMode::Cacheable);
     unsafe { core::ptr::write_bytes(va as *mut u8, 0, bytes) };
-    Some(Region { va, phys, bytes })
+    Some(unsafe { Region::from_mapped(va, phys, bytes) })
 }
 
 /// Reserve the final physical channels once wiring is settled. The card carries

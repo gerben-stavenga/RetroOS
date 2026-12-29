@@ -13,7 +13,6 @@ pub(super) fn platform() -> super::Platform {
         pci_write32: |_, _, _, _, _| panic!("PCI write in host test"),
         map_uncached: |_, _| panic!("mapping in host test"),
         allocate_dma: |_| panic!("physical allocation in host test"),
-        allocate_permanent: |_| panic!("boot allocation in host test"),
         now: || panic!("clock in host test"),
         push_key: |key| input::KEYS.with(|keys| keys.borrow_mut().push(key)),
         push_mouse: |x, y, buttons| input::MOUSE.with(|events| events.borrow_mut().push((x, y, buttons))),
@@ -33,9 +32,20 @@ impl Fixture {
         let mut dma = alloc::vec![0u64; DMA_PAGES * 4096 / 8];
         let mut mmio = alloc::vec![0u64; 4096 / 8];
         let mut controller = Controller::new(0, (0, 0, 0));
-        controller.dma_va = dma.as_mut_ptr() as usize;
+        controller.dma = Some(unsafe {
+            crate::kernel::drivers::dma::Region::test_mapping(
+                dma.as_mut_ptr().cast(),
+                0x100000,
+                dma.len() * 8,
+            )
+        });
         controller.dma_phys = 0x100000;
-        controller.mmio_va = mmio.as_mut_ptr() as usize;
+        controller.mmio = Some(unsafe {
+            crate::kernel::drivers::dma::Mmio::test_mapping(
+                mmio.as_mut_ptr().cast(),
+                mmio.len() * 8,
+            )
+        });
         controller.rt = 0x100;
         controller.db = 0x200;
         Self {
@@ -57,22 +67,13 @@ impl Fixture {
 
     fn event(&mut self, index: usize, kind: u32, slot: u32, dci: u32, cc: u32, residual: u32) {
         let c = &self.controller;
-        unsafe {
-            let trb = (c.dma_va + EVT_OFF + index * 16) as *mut u32;
-            trb.add(2).write((cc << 24) | residual);
-            trb.add(3)
-                .write(c.evt_cycle | (kind << 10) | (dci << 16) | (slot << 24));
-        }
+        let off = EVT_OFF + index * 16;
+        c.dma().write32(off + 8, (cc << 24) | residual);
+        c.dma().write32(off + 12, c.evt_cycle | (kind << 10) | (dci << 16) | (slot << 24));
     }
 
     fn report(&mut self, index: usize, bytes: &[u8]) {
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                (self.controller.dma_va + report_off(index)) as *mut u8,
-                bytes.len(),
-            );
-        }
+        self.controller.dma().write_bytes(report_off(index), bytes);
     }
 }
 
@@ -361,7 +362,7 @@ fn boot_interfaces_negotiate_protocol_before_configuring_endpoints() {
         f.event(1, 32, 1, 1, 1, 0); // SET_IDLE
         f.event(2, 33, 1, 0, 1, 0); // Configure Endpoint
         assert!(f.controller.configure_hid(1, &dev, ep, role, pipe, 32));
-        let setup = unsafe { *((f.controller.dma_va + ep0_off(0)) as *const u64) };
+        let setup = f.controller.dma().read64(ep0_off(0));
         assert_eq!(setup, 0x0000_0003_0000_0b21); // interface 3, protocol 0
         assert!(!f.controller.pipes[pipe].keyboard_report_id);
         assert_eq!(f.controller.pipes[pipe].enq, 0);
@@ -408,16 +409,14 @@ fn downstream_address_context_keeps_route_and_transaction_translator() {
             .unwrap();
         f.event(0, 33, 6, 0, 1, 0);
         assert!(f.controller.address_device(6, 7, route, 2, stride));
-        unsafe {
-            let ctx = f.controller.dma_va + INCTX_OFF + stride;
-            assert_eq!(*(ctx as *const u32), (1 << 27) | (2 << 20) | 0x23);
-            assert_eq!(*((ctx + 4) as *const u32), 7 << 16);
-            assert_eq!(*((ctx + 8) as *const u32), 4 | (3 << 8));
-            assert_eq!(
-                *((f.controller.dma_va + DCBAA_OFF + 6 * 8) as *const u64),
-                f.controller.dma_phys + device_context_off(7) as u64
-            );
-        }
+        let ctx = INCTX_OFF + stride;
+        assert_eq!(f.controller.dma().read32(ctx), (1 << 27) | (2 << 20) | 0x23);
+        assert_eq!(f.controller.dma().read32(ctx + 4), 7 << 16);
+        assert_eq!(f.controller.dma().read32(ctx + 8), 4 | (3 << 8));
+        assert_eq!(
+            f.controller.dma().read64(DCBAA_OFF + 6 * 8),
+            f.controller.dma_phys + device_context_off(7) as u64
+        );
     }
 }
 

@@ -1,4 +1,6 @@
 //! Boot-lifetime DMA backing for MHI controllers and segmented firmware.
+#![forbid(unsafe_code)]
+
 use super::{Firmware, Memory, SEGMENT};
 use crate::kernel::drivers::dma::Region;
 use alloc::vec::Vec;
@@ -27,41 +29,22 @@ impl Dma {
         let alignment = pages.checked_next_power_of_two()?;
         crate::kernel::platform::dma_buffer(pages, alignment, address_bits).map(Self)
     }
-    fn address(&self, offset: usize, count: usize) -> usize {
-        assert!(
-            offset
-                .checked_add(count)
-                .is_some_and(|end| end <= self.0.size_bytes())
-        );
-        self.0.va + offset
-    }
 }
 impl Memory for Dma {
     fn physical(&self) -> u64 {
         self.0.phys
     }
     fn read32(&self, offset: usize) -> u32 {
-        assert!(offset.is_multiple_of(4));
-        unsafe { core::ptr::read_volatile(self.address(offset, 4) as *const u32) }
+        self.0.read32(offset)
     }
     fn write32(&mut self, offset: usize, value: u32) {
-        assert!(offset.is_multiple_of(4));
-        unsafe {
-            core::ptr::write_volatile(self.address(offset, 4) as *mut u32, value);
-        }
+        self.0.write32(offset, value);
     }
     fn copy_in(&mut self, offset: usize, bytes: &[u8]) {
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                self.address(offset, bytes.len()) as *mut u8,
-                bytes.len(),
-            );
-        }
+        self.0.write_bytes(offset, bytes);
     }
     fn copy_out(&self, offset: usize, count: usize) -> Vec<u8> {
-        unsafe { core::slice::from_raw_parts(self.address(offset, count) as *const u8, count) }
-            .to_vec()
+        self.0.read_vec(offset, count)
     }
 }
 

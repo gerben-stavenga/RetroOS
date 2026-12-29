@@ -148,7 +148,6 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
             arch_abi::KernelMapMode::Uncached,
         ),
         allocate_dma: phys_mm::alloc_contig,
-        allocate_permanent: |layout| arch::allocate_permanent(layout).map_err(|_| ()),
         now: || arch::now(false),
         push_key: |key| crate::kernel::irq_dispatch::post(crate::Irq::Key(key), arch::now(false)),
         push_mouse: |dx, dy, buttons| {

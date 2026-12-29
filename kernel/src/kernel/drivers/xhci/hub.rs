@@ -207,40 +207,28 @@ impl Controller {
             return None;
         }
         let mut bytes = [0; 7];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = unsafe { core::ptr::read_volatile((self.dma_va + XFER_OFF + i) as *const u8) };
-        }
+        self.dma().read_bytes(XFER_OFF, &mut bytes);
         let descriptor = Descriptor::parse(bytes)?;
         // Linux xhci_update_hub_device: copy live Slot, mark Hub, configure
         // port count and TT think time. Keep default single-TT alternate setting.
-        unsafe {
-            let input = self.dma_va + INCTX_OFF;
-            core::ptr::write_bytes(input as *mut u8, 0, 4096);
-            core::ptr::write_volatile((input + 4) as *mut u32, 1);
-            let ctx = input + stride;
-            core::ptr::copy_nonoverlapping(
-                (self.dma_va + device_context_off(dev.lane)) as *const u8,
-                ctx as *mut u8,
-                stride,
-            );
-            let dw0 = core::ptr::read_volatile(ctx as *const u32);
-            core::ptr::write_volatile(ctx as *mut u32, (dw0 | (1 << 26)) & !(1 << 25));
-            let dw1 = core::ptr::read_volatile((ctx + 4) as *const u32);
-            core::ptr::write_volatile(
-                (ctx + 4) as *mut u32,
-                (dw1 & 0x00ff_ffff) | (descriptor.ports << 24),
-            );
-            let dw2 = core::ptr::read_volatile((ctx + 8) as *const u32) & !(3 << 16);
-            core::ptr::write_volatile(
-                (ctx + 8) as *mut u32,
-                dw2 | if dev.speed == 3 {
-                    descriptor.think_time << 16
-                } else {
-                    0
-                },
-            );
-            core::ptr::write_volatile((ctx + 12) as *mut u32, 0);
-        }
+        self.dma().zero(INCTX_OFF, 4096);
+        self.dma().write32(INCTX_OFF + 4, 1);
+        let ctx = INCTX_OFF + stride;
+        self.dma().copy_within(device_context_off(dev.lane), ctx, stride);
+        let dw0 = self.dma().read32(ctx);
+        self.dma().write32(ctx, (dw0 | (1 << 26)) & !(1 << 25));
+        let dw1 = self.dma().read32(ctx + 4);
+        self.dma().write32(ctx + 4, (dw1 & 0x00ff_ffff) | (descriptor.ports << 24));
+        let dw2 = self.dma().read32(ctx + 8) & !(3 << 16);
+        self.dma().write32(
+            ctx + 8,
+            dw2 | if dev.speed == 3 {
+                descriptor.think_time << 16
+            } else {
+                0
+            },
+        );
+        self.dma().write32(ctx + 12, 0);
         self.ring_cmd(
             self.dma_phys + INCTX_OFF as u64,
             0,
@@ -266,7 +254,7 @@ impl Controller {
         if !self.control(slot, lane, 0xa3, 0, 0, port, 4) {
             return None;
         }
-        Some(unsafe { core::ptr::read_volatile((self.dma_va + XFER_OFF) as *const u32) })
+        Some(self.dma().read32(XFER_OFF))
     }
     fn reset_hub_port(&mut self, slot: u32, lane: usize, downstream: u32) -> Option<u32> {
         let mut stable = 0;

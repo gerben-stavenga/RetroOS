@@ -14,6 +14,10 @@
 //! never any machine-side driver logic. The DMA window is shared with the
 //! ac97/hda sinks (only one sink is ever active), see `ac97.rs`.
 
+#![forbid(unsafe_code)]
+
+use super::dma::Region;
+
 // ── SB16 DSP / mixer port OFFSETS from the card's base ──────────────────────
 //    The base is the card's own (`Sb16::base`), never a guess: a card
 //    jumpered to 0x240 used to be driven through 0x220's ports, which is
@@ -73,8 +77,8 @@ pub struct Sb16 {
 /// Physical-SB state that exists only while the kernel mixer owns the card.
 /// This value is contained by `sound::Sink`; it is never handed to DOS.
 pub struct Sb16Output {
-    /// Physical base of the transfer ring, for (re)programming the 8237.
-    phys: u32,
+    /// Mapped channel-5 DMA transfer ring.
+    dma: Region,
     /// Frames already reported to the sink. Re-baselined at `start`, so a
     /// restart never reports the previous session's frames.
     reported: u64,
@@ -371,8 +375,8 @@ pub fn zero_channel_buf(card: &Sb16, chan: u8) {
     }
     // 64 KB window on an 8-bit channel, 128 KB on a 16-bit one.
     let (pages, fill) = if chan >= 4 { (32usize, 0x00u8) } else { (16usize, 0x80u8) };
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, page, arch_abi::KernelMapMode::Uncached);
-    unsafe { core::ptr::write_bytes(DMA_WIN_VA as *mut u8, fill, pages * 0x1000) };
+    let dma = Region::map_fixed_uncached(DMA_WIN_VA, page, pages);
+    dma.fill_bytes(0, pages * 0x1000, fill);
 }
 
 /// Construct the kernel mixer's physical Sound Blaster output.
@@ -391,9 +395,9 @@ pub fn open_output<A: crate::Core>(machine: &mut A, device: &Sb16) -> Option<Sb1
         );
         return None;
     }
-    let phys = open_ring(machine, device)?;
+    let dma = open_ring(machine, device)?;
     Some(Sb16Output {
-        phys,
+        dma,
         reported: 0,
         last_pos: 0,
         consumed: 0,
@@ -402,7 +406,7 @@ pub fn open_output<A: crate::Core>(machine: &mut A, device: &Sb16) -> Option<Sb1
 
 /// Map the permanent channel-5 buffer and wake the card up. The ring's
 /// CONTENT is the engine's business; this hands over where it lives.
-fn open_ring<A: crate::Core>(machine: &mut A, card: &Sb16) -> Option<u32> {
+fn open_ring<A: crate::Core>(machine: &mut A, card: &Sb16) -> Option<Region> {
     // Map the permanent contiguous channel-5 buffer into the stolen low-mem
     // window so the kernel can write PCM; the DSP reads it by physical address.
     let phys_page = card.dma_page(DMA_CHANNEL);
@@ -411,11 +415,10 @@ fn open_ring<A: crate::Core>(machine: &mut A, card: &Sb16) -> Option<u32> {
         return None;
     }
     let pages = RING_BYTES.div_ceil(0x1000);
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, arch_abi::KernelMapMode::Uncached);
-    let dma_phys = (phys_page * 0x1000) as u32;
+    let dma = Region::map_fixed_uncached(DMA_WIN_VA, phys_page, pages);
 
     // Start from silence so the first auto-init lap before prime isn't garbage.
-    unsafe { core::ptr::write_bytes(DMA_WIN_VA as *mut u8, 0, RING_BYTES) };
+    dma.zero(0, RING_BYTES);
 
     // A native DOS program may have left the CT1745 voice/master levels
     // attenuated.  The kernel sink owns the DAC now, so re-establish a full
@@ -426,7 +429,7 @@ fn open_ring<A: crate::Core>(machine: &mut A, card: &Sb16) -> Option<u32> {
     dsp_write_at(machine, card.base, CMD_SPEAKER_ON);
 
     crate::compact_println!("sb16: sink on {:#05x}, DMA {}", card.base, DMA_CHANNEL);
-    Some(dma_phys)
+    Some(dma)
 }
 
 // ── the four things a `sound::sink::Device` must do ─────────────────────────
@@ -441,12 +444,7 @@ use crate::kernel::portio::{inb, outb};
 
 impl Sb16Output {
     pub fn ring(&mut self) -> &'static mut [crate::kernel::sound::Frame] {
-        unsafe {
-            core::slice::from_raw_parts_mut(
-                DMA_WIN_VA as *mut crate::kernel::sound::Frame,
-                RING_FRAMES,
-            )
-        }
+        self.dma.frames_mut(0, RING_FRAMES)
     }
 
     pub fn rate(&self) -> u32 {
@@ -458,7 +456,7 @@ impl Sb16Output {
     }
 
     pub fn start(&mut self, base: u16) {
-        crate::kernel::portio::isa_dma_program(5, self.phys, RING_BYTES as u32, DMA5_MODE_AUTO_READ, true);
+        crate::kernel::portio::isa_dma_program(5, self.dma.phys as u32, RING_BYTES as u32, DMA5_MODE_AUTO_READ, true);
         self.last_pos = 0;
         self.consumed = 0;
         self.reported = 0;

@@ -9,6 +9,8 @@
 //! move sectors to and from it" — which disk is the boot disk, and what lives
 //! on it, is decided by `startup`.
 
+#![forbid(unsafe_code)]
+
 use super::storage::{Buffer, Command, Error, Hardware, Operation, Storage, poll, poll_with_clock};
 #[cfg(test)]
 use super::storage::COMMAND_TIMEOUT_NS;
@@ -500,7 +502,7 @@ impl BusMaster {
         outb(ata.channel.ctrl, 0);
         // Advertise DMA capability for the selected drive in BMIDE status.
         outb(base + 2, inb(base + 2) | (1 << (5 + ata.drive)) | 6);
-        let buffer = unsafe { dma.buffer(4096, 256 * 512) };
+        let (dma, buffer) = dma.split_tail_buffer(4096, 256 * 512);
         Some((Self { base, dma }, buffer))
     }
 
@@ -509,7 +511,7 @@ impl BusMaster {
         outb(self.base, direction); // stop before replacing PRDT
         let table = ide_prds(buffer.physical_address().unwrap() as u32, c.sectors * 512);
         for (index, word) in table.iter().enumerate() {
-            unsafe { core::ptr::write_volatile((self.dma.va as *mut u32).add(index), *word); }
+            self.dma.write32(index * 4, *word);
         }
         outl(self.base + 4, self.dma.phys as u32);
         outb(self.base + 2, inb(self.base + 2) | 6);

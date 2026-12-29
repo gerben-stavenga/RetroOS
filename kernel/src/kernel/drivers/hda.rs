@@ -38,7 +38,9 @@
 //! DMA-window pool. HDA and AC'97 are mutually exclusive (one `Audio` verdict),
 //! so reusing the same virtual window is safe.
 
-use core::ptr::{read_volatile, write_volatile};
+#![forbid(unsafe_code)]
+
+use super::dma::{Mmio, Region};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 // ── Stolen kernel VAs (dead UMA slice of the low-mem identity window) ─────────
@@ -153,10 +155,8 @@ const REALTEK_VENDOR_NID: u32 = 0x20;
 const REALTEK_EAPD_COEF_INDEX: u32 = 0x10;
 const REALTEK_EAPD_COEF_MASK: u32 = 1 << 9;
 
-// Written once during single-threaded boot, then reachable only through the
-// unique capability returned by `probe`. Rust cannot express that phase
-// transition, so the unsafe proof is confined to `install` below.
-static mut HDA: Option<Hda> = None;
+static PROBED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static BAR_MMIO: spin::Once<Mmio> = spin::Once::new();
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 enum OutputRoute {
@@ -289,29 +289,21 @@ fn spin(n: usize) {
 
 // ── MMIO helpers (volatile, the BAR is mapped present + PCD) ──────────────────
 #[inline]
-fn r8(off: usize) -> u8 {
-    unsafe { read_volatile((BAR_WIN_VA + off) as *const u8) }
+fn bar() -> Mmio {
+    *BAR_MMIO.get().expect("HDA BAR not mapped")
 }
 #[inline]
-fn r16(off: usize) -> u16 {
-    unsafe { read_volatile((BAR_WIN_VA + off) as *const u16) }
-}
+fn r8(off: usize) -> u8 { bar().read8(off) }
 #[inline]
-fn r32(off: usize) -> u32 {
-    unsafe { read_volatile((BAR_WIN_VA + off) as *const u32) }
-}
+fn r16(off: usize) -> u16 { bar().read16(off) }
 #[inline]
-fn w8(off: usize, v: u8) {
-    unsafe { write_volatile((BAR_WIN_VA + off) as *mut u8, v) }
-}
+fn r32(off: usize) -> u32 { bar().read(off) }
 #[inline]
-fn w16(off: usize, v: u16) {
-    unsafe { write_volatile((BAR_WIN_VA + off) as *mut u16, v) }
-}
+fn w8(off: usize, v: u8) { bar().write8(off, v) }
 #[inline]
-fn w32(off: usize, v: u32) {
-    unsafe { write_volatile((BAR_WIN_VA + off) as *mut u32, v) }
-}
+fn w16(off: usize, v: u16) { bar().write16(off, v) }
+#[inline]
+fn w32(off: usize, v: u32) { bar().write(off, v) }
 
 fn stop_controller_dma() {
     let gcap = r16(GCAP);
@@ -327,7 +319,7 @@ fn stop_controller_dma() {
 }
 
 pub struct Hda {
-    dma_va: usize,
+    dma: Region,
     dma_phys: u32,
     /// First output stream descriptor base (0x80 + ISS*0x20).
     sd: usize,
@@ -455,12 +447,8 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Option<&'static mut Hda> {
 /// capability. `startup` calls `probe` once before threads exist; after this
 /// handoff no code names the slot again.
 fn install(device: Hda) -> &'static mut Hda {
-    unsafe {
-        let slot = &raw mut HDA;
-        assert!((*slot).is_none(), "HDA probed twice");
-        *slot = Some(device);
-        (*slot).as_mut().unwrap()
-    }
+    assert!(!PROBED.swap(true, core::sync::atomic::Ordering::AcqRel), "HDA probed twice");
+    alloc::boxed::Box::leak(alloc::boxed::Box::new(device))
 }
 
 fn collect_hda_controllers<A: crate::Core>(
@@ -611,12 +599,8 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
         crate::compact_println!("hda: {:02x}:{:02x}.{} skipped: no BAR", bus, dev, func);
         return None;
     }
-    crate::kernel::platform::map_kernel_physical(
-        BAR_WIN_VA >> 12,
-        BAR_PAGES,
-        bar_phys >> 12,
-        arch_abi::KernelMapMode::Uncached,
-    );
+    let mmio = Mmio::map_fixed_uncached(BAR_WIN_VA, bar_phys, BAR_PAGES);
+    BAR_MMIO.call_once(|| mmio);
     BAR_MAPPED.store(true, core::sync::atomic::Ordering::Relaxed);
     stop_controller_dma();
 
@@ -632,11 +616,11 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
         crate::compact_println!("hda: {:02x}:{:02x}.{} failed: no DMA buffer", bus, dev, func);
         return None;
     }
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, DMA_PAGES, phys_page, arch_abi::KernelMapMode::Uncached);
-    let dma_phys = (phys_page * 0x1000) as u32;
+    let dma = Region::map_fixed_uncached(DMA_WIN_VA, phys_page, DMA_PAGES);
+    let dma_phys = dma.phys as u32;
 
     let mut d = Hda {
-        dma_va: DMA_WIN_VA,
+        dma,
         dma_phys,
         sd,
         rirb_rp: 0,
@@ -870,13 +854,11 @@ impl Hda {
     /// descriptor requests an interrupt on completion.
     fn build_bdl(&mut self) {
         for i in 0..NUM_BUF {
-            let entry = self.dma_va + BDL_OFF + i * 16;
-            unsafe {
-                write_volatile(entry as *mut u32, self.buf_phys(i)); // addr low
-                write_volatile((entry + 4) as *mut u32, 0); // addr high
-                write_volatile((entry + 8) as *mut u32, BUF_BYTES as u32); // length
-                write_volatile((entry + 12) as *mut u32, 0); // flags: no IOC
-            }
+            let entry = BDL_OFF + i * 16;
+            self.dma.write32(entry, self.buf_phys(i)); // addr low
+            self.dma.write32(entry + 4, 0); // addr high
+            self.dma.write32(entry + 8, BUF_BYTES as u32); // length
+            self.dma.write32(entry + 12, 0); // flags: no IOC
         }
     }
 
@@ -934,13 +916,7 @@ impl Hda {
         // hardware ever runs past the freshly primed buffers (session start,
         // underrun) it must find silence, not a replay of the previous
         // session's audio.
-        unsafe {
-            core::ptr::write_bytes(
-                (self.dma_va + BUF_OFF) as *mut u8,
-                0,
-                NUM_BUF * BUF_BYTES,
-            );
-        }
+        self.dma.zero(BUF_OFF, NUM_BUF * BUF_BYTES);
     }
 
     fn shutdown_controller(&mut self) {
@@ -994,9 +970,7 @@ impl Hda {
         let cmd = (self.cad << 28) | (nid << 20) | (verb & 0xF_FFFF);
         // Push at (CORBWP + 1) and advance the write pointer.
         let wp = (r16(CORBWP) as usize + 1) % CORB_ENTRIES;
-        unsafe {
-            write_volatile((self.dma_va + CORB_OFF + wp * 4) as *mut u32, cmd);
-        }
+        self.dma.write32(CORB_OFF + wp * 4, cmd);
         w16(CORBWP, wp as u16);
 
         // The response lands at our next RIRB slot; wait for RIRBWP to reach it.
@@ -1016,7 +990,7 @@ impl Hda {
         }
         self.rirb_rp = want;
         // RIRB entry = { response: u32, response_ex: u32 }.
-        let resp = unsafe { read_volatile((self.dma_va + RIRB_OFF + want * 8) as *const u32) };
+        let resp = self.dma.read32(RIRB_OFF + want * 8);
         // Clear RIRBSTS (RINTFL bit0 / OIS bit2, both RW1C). QEMU's CORB engine
         // stops processing once it has written RINTCNT responses since the count
         // was last reset; clearing RIRBSTS resets that counter, so the NEXT verb
@@ -1700,12 +1674,7 @@ impl Hda {
     /// Split out the DMA memory capability before handing this device to the
     /// sink. The mapping is permanent and disjoint from the `Hda` object.
     pub fn ring(&mut self) -> &'static mut [crate::kernel::sound::Frame] {
-        unsafe {
-            core::slice::from_raw_parts_mut(
-                (self.dma_va + BUF_OFF) as *mut crate::kernel::sound::Frame,
-                RING_FRAMES,
-            )
-        }
+        self.dma.frames_mut(BUF_OFF, RING_FRAMES)
     }
 }
 

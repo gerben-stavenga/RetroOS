@@ -26,6 +26,10 @@
 
 // ── PCI config space (0xCF8 address / 0xCFC data) ───────────────────────────
 
+#![forbid(unsafe_code)]
+
+use super::dma::Region;
+
 // ── AC'97 register offsets ──────────────────────────────────────────────────
 // NAM (Native Audio Mixer, BAR0): the codec's mixer/rate registers (16-bit).
 const NAM_RESET: u16 = 0x00;
@@ -62,8 +66,7 @@ const RING_FRAMES: usize = NUM_BUF * BUF_FRAMES;
 /// CIV/PICB bookkeeping that turns a cursor position into "N frames played".
 pub struct Ac97 {
     nabm: u16,      // NABM I/O base
-    dma_va: usize,  // kernel VA of the mapped channel buffer
-    dma_phys: u32,  // its physical base address (for the codec / BDL)
+    dma: Region,
     /// Last cursor position seen, in frames from the ring origin.
     last_pos_frames: u64,
     /// Frames already reported to the sink.
@@ -71,9 +74,7 @@ pub struct Ac97 {
     played_frames: u64,
 }
 
-// Written once during single-threaded boot, then reachable only through the
-// unique capability returned by `probe`.
-static mut AC97: Option<Ac97> = None;
+static PROBED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Find an AC'97 codec (class 0x04, subclass 0x01) anywhere on PCI.
 fn scan<A: crate::Core>(machine: &mut A) -> Option<(u8, u8, u8)> {
@@ -84,12 +85,8 @@ fn scan<A: crate::Core>(machine: &mut A) -> Option<(u8, u8, u8)> {
 pub fn probe<A: crate::Core>(machine: &mut A) -> Option<&'static mut Ac97> {
     let (bus, dev, func) = scan(machine)?;
     let device = bring_up(machine, bus, dev, func)?;
-    unsafe {
-        let slot = &raw mut AC97;
-        assert!((*slot).is_none(), "AC97 probed twice");
-        *slot = Some(device);
-        (*slot).as_mut()
-    }
+    assert!(!PROBED.swap(true, core::sync::atomic::Ordering::AcqRel), "AC97 probed twice");
+    Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(device)))
 }
 
 /// Bring up the codec at `bus:dev.func`.
@@ -156,13 +153,12 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
     if phys_page == 0 {
         return None;
     }
-    crate::kernel::platform::map_kernel_physical(DMA_WIN_VA >> 12, pages, phys_page, arch_abi::KernelMapMode::Uncached);
-    let dma_phys = (phys_page * 0x1000) as u32;
+    let dma = Region::map_fixed_uncached(DMA_WIN_VA, phys_page, pages);
+    let dma_phys = dma.phys as u32;
 
     let mut d = Ac97 {
         nabm,
-        dma_va: DMA_WIN_VA,
-        dma_phys,
+        dma,
         last_pos_frames: 0,
         reported_frames: 0,
         played_frames: 0,
@@ -175,20 +171,18 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
 impl Ac97 {
     /// Physical address of PCM ring buffer `i`.
     fn buf_phys(&self, i: usize) -> u32 {
-        self.dma_phys + (BDL_BYTES + i * BUF_BYTES) as u32
+        self.dma.phys as u32 + (BDL_BYTES + i * BUF_BYTES) as u32
     }
     /// Fill the BDL: entry i → buffer i, length in 16-bit samples. Progress is
     /// polled from CIV/PICB, so every control word disables completion
     /// interrupts.
     fn build_bdl(&mut self) {
         for i in 0..NUM_BUF {
-            let entry = self.dma_va + i * 8;
+            let entry = i * 8;
             let samples = (BUF_BYTES / 2) as u16; // 1024 samples = 512 stereo frames
-            unsafe {
-                core::ptr::write_volatile(entry as *mut u32, self.buf_phys(i));
-                core::ptr::write_volatile((entry + 4) as *mut u16, samples);
-                core::ptr::write_volatile((entry + 6) as *mut u16, 0);
-            }
+            self.dma.write32(entry, self.buf_phys(i));
+            self.dma.write16(entry + 4, samples);
+            self.dma.write16(entry + 6, 0);
         }
     }
 
@@ -198,12 +192,7 @@ impl Ac97 {
 
 impl Ac97 {
     pub fn ring(&mut self) -> &'static mut [crate::kernel::sound::Frame] {
-        unsafe {
-            core::slice::from_raw_parts_mut(
-                (self.dma_va + BDL_BYTES) as *mut crate::kernel::sound::Frame,
-                RING_FRAMES,
-            )
-        }
+        self.dma.frames_mut(BDL_BYTES, RING_FRAMES)
     }
 }
 

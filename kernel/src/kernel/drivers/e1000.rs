@@ -4,7 +4,9 @@
 //! https://github.com/qemu/qemu/blob/master/hw/net/e1000x_regs.h
 //! https://www.intel.com/content/dam/doc/datasheet/82574l-gbe-controller-datasheet.pdf
 
-use super::dma::Mmio;
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
+use super::dma::{Mmio, Region};
 use crate::kernel::{net::EthernetDevice, pci, portio};
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
@@ -42,50 +44,41 @@ const EOP: u8 = 2;
 const FRAME_ERRORS: u8 = 0x97; // CE, SE, SEQ, CXE, RXE; checksums belong to IPv4.
 
 struct Ring {
-    va: usize,
-    phys: u64,
+    dma: Region,
 }
 impl Ring {
     fn allocate() -> Option<Self> {
-        let memory = crate::kernel::platform::dma_buffer(
+        let dma = crate::kernel::platform::dma_buffer(
             (PACKETS + DEPTH * BUFFER).div_ceil(crate::PAGE_SIZE),
             1, 64,
         )?;
-        Some(Self {
-            va: memory.va,
-            phys: memory.phys,
-        })
+        Some(Self { dma })
     }
-    fn descriptor(&self, index: usize) -> usize {
-        self.va + index * DESCRIPTOR
+    fn phys(&self) -> u64 { self.dma.phys }
+    fn descriptor_off(&self, index: usize) -> usize {
+        index * DESCRIPTOR
     }
-    fn packet(&self, index: usize) -> usize {
-        self.va + PACKETS + index * BUFFER
+    fn packet_off(&self, index: usize) -> usize {
+        PACKETS + index * BUFFER
     }
     fn read8(&self, index: usize, offset: usize) -> u8 {
-        unsafe { core::ptr::read_volatile((self.descriptor(index) + offset) as *const u8) }
+        self.dma.read8(self.descriptor_off(index) + offset)
     }
     fn read16(&self, index: usize, offset: usize) -> u16 {
-        unsafe { core::ptr::read_volatile((self.descriptor(index) + offset) as *const u16) }
+        self.dma.read16(self.descriptor_off(index) + offset)
     }
     fn write8(&self, index: usize, offset: usize, value: u8) {
-        unsafe {
-            core::ptr::write_volatile((self.descriptor(index) + offset) as *mut u8, value);
-        }
+        self.dma.write8(self.descriptor_off(index) + offset, value);
     }
     fn write16(&self, index: usize, offset: usize, value: u16) {
-        unsafe {
-            core::ptr::write_volatile((self.descriptor(index) + offset) as *mut u16, value);
-        }
+        self.dma.write16(self.descriptor_off(index) + offset, value);
     }
     fn write32(&self, index: usize, offset: usize, value: u32) {
-        unsafe {
-            core::ptr::write_volatile((self.descriptor(index) + offset) as *mut u32, value);
-        }
+        self.dma.write32(self.descriptor_off(index) + offset, value);
     }
     fn initialize(&self, receive: bool) {
         for index in 0..DEPTH {
-            let physical = self.phys + PACKETS as u64 + (index * BUFFER) as u64;
+            let physical = self.phys() + PACKETS as u64 + (index * BUFFER) as u64;
             self.write32(index, 0, physical as u32);
             self.write32(index, 4, (physical >> 32) as u32);
             self.write32(index, 8, 0);
@@ -157,11 +150,11 @@ impl IntelEthernet {
                 registers.write(MTA + index * 4, 0);
             }
             hardware.configure();
-            registers.write64(RDBAL, rx.phys);
+            registers.write64(RDBAL, rx.phys());
             registers.write(RDLEN, (DEPTH * DESCRIPTOR) as u32);
             registers.write(RDH, 0);
             registers.write(RDT, (DEPTH - 1) as u32);
-            registers.write64(TDBAL, tx.phys);
+            registers.write64(TDBAL, tx.phys());
             registers.write(TDLEN, (DEPTH * DESCRIPTOR) as u32);
             registers.write(TDH, 0);
             registers.write(TDT, 0);
@@ -221,12 +214,7 @@ impl EthernetDevice for IntelEthernet {
                 && errors & FRAME_ERRORS == 0
                 && (14..=1514).contains(&length)
             {
-                Some(
-                    unsafe {
-                        core::slice::from_raw_parts(self.rx.packet(index) as *const u8, length)
-                    }
-                    .to_vec(),
-                )
+                Some(self.rx.dma.read_vec(self.rx.packet_off(index), length))
             } else {
                 None
             };
@@ -253,13 +241,7 @@ impl EthernetDevice for IntelEthernet {
             return false;
         }
         let index = self.tx_next;
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                frame.as_ptr(),
-                self.tx.packet(index) as *mut u8,
-                frame.len(),
-            );
-        }
+        self.tx.dma.write_bytes(self.tx.packet_off(index), frame);
         self.tx.write16(index, 8, frame.len() as u16);
         self.tx.write8(index, 10, 0);
         self.tx.write8(index, 11, 0x0b); // EOP | IFCS | RS, legacy format.
@@ -315,12 +297,10 @@ mod tests {
         regs[STATUS / 4] = 2;
         let registers = unsafe { Mmio::test_mapping(regs.as_mut_ptr(), BAR_BYTES) };
         let rx_ring = Ring {
-            va: rx.as_mut_ptr() as usize,
-            phys: 0x12345000,
+            dma: unsafe { Region::test_mapping(rx.as_mut_ptr().cast(), 0x12345000, PACKETS + DEPTH * BUFFER) },
         };
         let tx_ring = Ring {
-            va: tx.as_mut_ptr() as usize,
-            phys: 0x12367000,
+            dma: unsafe { Region::test_mapping(tx.as_mut_ptr().cast(), 0x12367000, PACKETS + DEPTH * BUFFER) },
         };
         rx_ring.initialize(true);
         tx_ring.initialize(false);
@@ -353,8 +333,7 @@ mod tests {
             assert_eq!(nic.tx.read16(clean, 8), 1514);
             assert_eq!(nic.tx.read8(clean, 11), 0x0b);
             assert_eq!(registers[TDT / 4], nic.tx_next as u32);
-            let bytes =
-                unsafe { core::slice::from_raw_parts(nic.tx.packet(clean) as *const u8, 1514) };
+            let bytes = nic.tx.dma.read_vec(nic.tx.packet_off(clean), 1514);
             assert!(bytes.iter().all(|b| *b == 0xa5));
             // A later completion cannot release an earlier owned descriptor.
             nic.tx.write8((clean + 1) % DEPTH, 12, DD);
@@ -373,9 +352,7 @@ mod tests {
     fn receive_bounds_errors_and_fragmented_frames() {
         let (_rx, _tx, registers, mut nic) = fixture();
         for index in 0..DEPTH {
-            unsafe {
-                core::ptr::write_bytes(nic.rx.packet(index) as *mut u8, index as u8, 60);
-            }
+            nic.rx.dma.fill_bytes(nic.rx.packet_off(index), 60, index as u8);
             nic.rx.write16(index, 8, 60);
             nic.rx.write8(index, 12, DD | EOP);
         }

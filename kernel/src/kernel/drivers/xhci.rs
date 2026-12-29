@@ -4,7 +4,10 @@
 //! input queue as i8042 input. Boot supplies the platform operations; controller
 //! protocols and HID handling live entirely in this kernel driver.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 use lib::keyboard::KeyRepeat;
+use super::dma::{Mmio as DmaMmio, Region as DmaRegion};
 
 /// Boot-supplied mechanisms. Allocations and mappings remain resident until reboot.
 /// Callbacks run on the boot CPU with interrupts masked, including during polling.
@@ -14,7 +17,6 @@ pub struct Platform {
     pub map_uncached: fn(usize, u64),
     /// Allocate contiguous physical pages below 4 GiB; return a page number.
     pub allocate_dma: fn(usize) -> Option<u64>,
-    pub allocate_permanent: fn(core::alloc::Layout) -> Result<*mut u8, ()>,
     pub now: fn() -> u64,
     pub push_key: fn(crate::KeyEvent),
     pub push_mouse: fn(i16, i16, u8),
@@ -28,7 +30,6 @@ fn platform() -> &'static Platform {
 }
 
 fn map_uncached(vpage: usize, page: u64) { (platform().map_uncached)(vpage, page); }
-const PAGE_SIZE: usize = 4096;
 
 // ── PCI config space (arch-owned 0xCF8/0xCFC mechanism) ────────────────────
 // q35 (and real chipsets) route this for every bus, so it reaches a controller
@@ -297,6 +298,8 @@ struct Controller {
     pci: (u8, u8, u8),
     mmio_va: usize,
     dma_va: usize,
+    mmio: Option<DmaMmio>,
+    dma: Option<DmaRegion>,
     rt: usize,
     db: usize,
     dma_phys: u64,
@@ -315,6 +318,8 @@ impl Controller {
             pci,
             mmio_va: MMIO_BASE + index * CONTROLLER_STRIDE,
             dma_va: MMIO_BASE + index * CONTROLLER_STRIDE + 0x10000,
+            mmio: None,
+            dma: None,
             rt: 0,
             db: 0,
             dma_phys: 0,
@@ -327,21 +332,24 @@ impl Controller {
             pipes: [HidPipe::empty(0); HID_PIPES],
         }
     }
-    fn map_mmio(&self, phys: u64, pages: usize) {
-        for i in 0..pages {
-            map_uncached(
-                self.mmio_va / PAGE_SIZE + i,
-                phys / PAGE_SIZE as u64 + i as u64,
-            );
-        }
+    fn map_mmio(&mut self, phys: u64, pages: usize) {
+        self.mmio = Some(DmaMmio::map_pages_with(self.mmio_va, phys, pages, map_uncached));
+    }
+
+    fn mmio(&self) -> DmaMmio {
+        self.mmio.expect("xHCI MMIO not mapped")
+    }
+
+    fn dma(&self) -> &DmaRegion {
+        self.dma.as_ref().expect("xHCI DMA not mapped")
     }
 
     fn r32(&self, off: usize) -> u32 {
-        unsafe { core::ptr::read_volatile((self.mmio_va + off) as *const u32) }
+        self.mmio().read(off)
     }
 
     fn w32(&self, off: usize, v: u32) {
-        unsafe { core::ptr::write_volatile((self.mmio_va + off) as *mut u32, v) }
+        self.mmio().write(off, v)
     }
 
     /// 64-bit controller registers: write low then high dword (always safe; some
@@ -356,50 +364,46 @@ impl Controller {
     /// the cycle bit is added here. At the ring's last slot (the Link TRB) we flip
     /// its cycle bit, wrap, and toggle our cycle.
     fn ring_cmd(&mut self, param: u64, status: u32, control: u32) {
-        unsafe {
-            let trb = (self.dma_va + CMD_OFF + self.cmd_enq * 16) as *mut u32;
-            core::ptr::write_volatile(trb as *mut u64, param);
-            core::ptr::write_volatile(trb.add(2), status);
-            core::ptr::write_volatile(trb.add(3), control | self.cmd_cycle);
-            self.cmd_enq += 1;
-            if self.cmd_enq == RING_TRBS - 1 {
-                let link = (self.dma_va + CMD_OFF + (RING_TRBS - 1) * 16) as *mut u32;
-                let c = core::ptr::read_volatile(link.add(3)) & !1;
-                core::ptr::write_volatile(link.add(3), c | self.cmd_cycle);
-                self.cmd_enq = 0;
-                self.cmd_cycle ^= 1;
-            }
-            self.w32(self.db, 0); // doorbell 0 (at self.mmio_va + self.db) = command ring
+        let trb = CMD_OFF + self.cmd_enq * 16;
+        self.dma().write64(trb, param);
+        self.dma().write32(trb + 8, status);
+        self.dma().write32(trb + 12, control | self.cmd_cycle);
+        self.cmd_enq += 1;
+        if self.cmd_enq == RING_TRBS - 1 {
+            let link = CMD_OFF + (RING_TRBS - 1) * 16;
+            let c = self.dma().read32(link + 12) & !1;
+            self.dma().write32(link + 12, c | self.cmd_cycle);
+            self.cmd_enq = 0;
+            self.cmd_cycle ^= 1;
         }
+        self.w32(self.db, 0); // doorbell 0 (at self.mmio_va + self.db) = command ring
     }
 
     /// Non-blocking: if an event TRB is ready, dequeue it (advancing ERDP) and
     /// return (trb_type, completion_code, slot_id, endpoint_id, residual); else None.
     fn try_event(&mut self) -> Option<(u32, u32, u32, u32, u32)> {
-        unsafe {
-            let trb = (self.dma_va + EVT_OFF + self.evt_deq * 16) as *const u32;
-            let ctrl = core::ptr::read_volatile(trb.add(3));
-            if ctrl & 1 != self.evt_cycle {
-                return None;
-            }
-            let ttype = (ctrl >> 10) & 0x3F;
-            let status = core::ptr::read_volatile(trb.add(2));
-            let cc = status >> 24;
-            let residual = status & 0x00ff_ffff;
-            let slot = ctrl >> 24;
-            let endpoint = (ctrl >> 16) & 0x1f;
-            self.evt_deq += 1;
-            if self.evt_deq == RING_TRBS {
-                self.evt_deq = 0;
-                self.evt_cycle ^= 1;
-            }
-            // Advance ERDP (bits 4:63) and clear the Event-Handler-Busy bit.
-            self.w64(
-                self.rt + IR0_ERDP,
-                (self.dma_phys + (EVT_OFF + self.evt_deq * 16) as u64) | (1 << 3),
-            );
-            Some((ttype, cc, slot, endpoint, residual))
+        let trb = EVT_OFF + self.evt_deq * 16;
+        let ctrl = self.dma().read32(trb + 12);
+        if ctrl & 1 != self.evt_cycle {
+            return None;
         }
+        let ttype = (ctrl >> 10) & 0x3F;
+        let status = self.dma().read32(trb + 8);
+        let cc = status >> 24;
+        let residual = status & 0x00ff_ffff;
+        let slot = ctrl >> 24;
+        let endpoint = (ctrl >> 16) & 0x1f;
+        self.evt_deq += 1;
+        if self.evt_deq == RING_TRBS {
+            self.evt_deq = 0;
+            self.evt_cycle ^= 1;
+        }
+        // Advance ERDP (bits 4:63) and clear the Event-Handler-Busy bit.
+        self.w64(
+            self.rt + IR0_ERDP,
+            (self.dma_phys + (EVT_OFF + self.evt_deq * 16) as u64) | (1 << 3),
+        );
+        Some((ttype, cc, slot, endpoint, residual))
     }
 
     /// Dequeue one event TRB (bounded wait). None on timeout.
@@ -442,20 +446,18 @@ impl Controller {
     /// Enqueue a TRB on the EP0 transfer ring (no doorbell — the caller rings it
     /// once per transfer descriptor). Handles the Link TRB wrap like the cmd ring.
     fn ep0_trb(&mut self, lane: usize, param: u64, status: u32, control: u32) {
-        unsafe {
-            let ring = ep0_off(lane);
-            let trb = (self.dma_va + ring + self.ep0_enq[lane] * 16) as *mut u32;
-            core::ptr::write_volatile(trb as *mut u64, param);
-            core::ptr::write_volatile(trb.add(2), status);
-            core::ptr::write_volatile(trb.add(3), control | self.ep0_cycle[lane]);
-            self.ep0_enq[lane] += 1;
-            if self.ep0_enq[lane] == RING_TRBS - 1 {
-                let link = (self.dma_va + ring + (RING_TRBS - 1) * 16) as *mut u32;
-                let c = core::ptr::read_volatile(link.add(3)) & !1;
-                core::ptr::write_volatile(link.add(3), c | self.ep0_cycle[lane]);
-                self.ep0_enq[lane] = 0;
-                self.ep0_cycle[lane] ^= 1;
-            }
+        let ring = ep0_off(lane);
+        let trb = ring + self.ep0_enq[lane] * 16;
+        self.dma().write64(trb, param);
+        self.dma().write32(trb + 8, status);
+        self.dma().write32(trb + 12, control | self.ep0_cycle[lane]);
+        self.ep0_enq[lane] += 1;
+        if self.ep0_enq[lane] == RING_TRBS - 1 {
+            let link = ring + (RING_TRBS - 1) * 16;
+            let c = self.dma().read32(link + 12) & !1;
+            self.dma().write32(link + 12, c | self.ep0_cycle[lane]);
+            self.ep0_enq[lane] = 0;
+            self.ep0_cycle[lane] ^= 1;
         }
     }
 
@@ -526,45 +528,32 @@ impl Controller {
             return false;
         };
         let phys = page * 0x1000;
-        self.map_dma(phys, DMA_PAGES);
-        unsafe {
-            core::ptr::write_bytes(self.dma_va as *mut u8, 0, DMA_PAGES * 0x1000);
-            self.dma_phys = phys;
-        }
+        let region = DmaRegion::map_pages_with(self.dma_va, page, DMA_PAGES, map_uncached);
+        region.zero(0, DMA_PAGES * 0x1000);
+        self.dma = Some(region);
+        self.dma_phys = phys;
 
         // Allocate the full hardware-requested count, not a fixed pool. Only the
         // pointer array is contiguous; one temporary VA zeros each separate page.
         // All pages remain reserved for the boot lifetime, including on failure.
-        let array = unsafe {
-            core::slice::from_raw_parts_mut(
-                (self.dma_va + SCRATCH_OFF) as *mut u64,
-                (DMA_PAGES * 0x1000 - SCRATCH_OFF) / 8,
-            )
-        };
-        let scratch = dma::scratchpads(self.r32(0x08), array, || {
+        let mut array = alloc::vec![0u64; (DMA_PAGES * 0x1000 - SCRATCH_OFF) / 8];
+        let temporary = self.dma_va + DMA_PAGES * 0x1000;
+        let scratch = dma::scratchpads(self.r32(0x08), &mut array, || {
             let page = (platform().allocate_dma)(1)?;
-            let temporary = self.dma_va + DMA_PAGES * 0x1000;
-            map_uncached(
-                temporary / 0x1000,
-                page,
-            );
-            unsafe {
-                core::ptr::write_bytes(temporary as *mut u8, 0, 0x1000);
-            }
+            let tmp = DmaRegion::map_pages_with(temporary, page, 1, map_uncached);
+            tmp.zero(0, 0x1000);
             Some(page * 0x1000)
         });
         let Some(scratch) = scratch else {
             lib::compact_println!("xHCI: scratchpad allocation failed - skipping");
             return false;
         };
+        for (i, &addr) in array[..scratch].iter().enumerate() {
+            self.dma().write64(SCRATCH_OFF + i * 8, addr);
+        }
         lib::compact_println!("xHCI: scratchpad buffers allocated: {}", scratch);
         if scratch != 0 {
-            unsafe {
-                core::ptr::write_volatile(
-                    (self.dma_va + DCBAA_OFF) as *mut u64,
-                    phys + SCRATCH_OFF as u64,
-                );
-            }
+            self.dma().write64(DCBAA_OFF, phys + SCRATCH_OFF as u64);
         }
         // Publish only after every scratchpad and its pointer have been initialized.
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -573,19 +562,14 @@ impl Controller {
 
         // Command ring: a Link TRB at the end loops back to the start (TRB type 6,
         // Toggle-Cycle set). CRCR points at it with Ring-Cycle-State = 1.
-        let link = (self.dma_va + CMD_OFF + (RING_TRBS - 1) * 16) as *mut u32;
-        unsafe {
-            core::ptr::write_volatile(link as *mut u64, phys + CMD_OFF as u64);
-            core::ptr::write_volatile(link.add(3), (6 << 10) | (1 << 1));
-        }
+        let link = CMD_OFF + (RING_TRBS - 1) * 16;
+        self.dma().write64(link, phys + CMD_OFF as u64);
+        self.dma().write32(link + 12, (6 << 10) | (1 << 1));
         self.w64(op + OP_CRCR, (phys + CMD_OFF as u64) | 1);
 
         // Event ring: one ERST segment describing the event-ring buffer.
-        unsafe {
-            let erst = self.dma_va + ERST_OFF;
-            core::ptr::write_volatile(erst as *mut u64, phys + EVT_OFF as u64);
-            core::ptr::write_volatile((erst + 8) as *mut u32, RING_TRBS as u32);
-        }
+        self.dma().write64(ERST_OFF, phys + EVT_OFF as u64);
+        self.dma().write32(ERST_OFF + 8, RING_TRBS as u32);
         self.w32(rt + IR0_ERSTSZ, 1);
         self.w64(rt + IR0_ERDP, phys + EVT_OFF as u64);
         self.w64(rt + IR0_ERSTBA, phys + ERST_OFF as u64);
@@ -593,15 +577,6 @@ impl Controller {
         // Run.
         self.w32(op + OP_USBCMD, self.r32(op + OP_USBCMD) | USBCMD_RS);
         wait(|| self.r32(op + OP_USBSTS) & USBSTS_HCH == 0)
-    }
-
-    fn map_dma(&self, phys: u64, pages: usize) {
-        for i in 0..pages {
-            map_uncached(
-                self.dma_va / PAGE_SIZE + i,
-                phys / PAGE_SIZE as u64 + i as u64,
-            );
-        }
     }
 
     /// Reset and allow recovery before addressing, using Linux's PORTSC write
@@ -626,20 +601,18 @@ impl Controller {
     /// Initialise the default-control-endpoint (EP0) transfer ring: zeroed, with a
     /// Link TRB at the end looping to the start (Toggle Cycle set).
     fn init_ep0_ring(&mut self, lane: usize) {
-        unsafe {
-            let ring = ep0_off(lane);
-            core::ptr::write_bytes((self.dma_va + ring) as *mut u8, 0, 0x1000);
-            let link = (self.dma_va + ring + (RING_TRBS - 1) * 16) as *mut u32;
-            core::ptr::write_volatile(link as *mut u64, self.dma_phys + ring as u64);
-            core::ptr::write_volatile(link.add(3), (6 << 10) | (1 << 1));
-            // Reset the producer cursor to match the fresh ring: Address Device sets
-            // the new slot's EP0 TR-dequeue pointer to offset 0 with DCS=1, so
-            // self.control() must enqueue from offset 0 with cycle 1. Without this, a
-            // SECOND device (cursor left advanced by the first) enqueues where the
-            // controller isn't reading, and every control transfer times out.
-            self.ep0_enq[lane] = 0;
-            self.ep0_cycle[lane] = 1;
-        }
+        let ring = ep0_off(lane);
+        self.dma().zero(ring, 0x1000);
+        let link = ring + (RING_TRBS - 1) * 16;
+        self.dma().write64(link, self.dma_phys + ring as u64);
+        self.dma().write32(link + 12, (6 << 10) | (1 << 1));
+        // Reset the producer cursor to match the fresh ring: Address Device sets
+        // the new slot's EP0 TR-dequeue pointer to offset 0 with DCS=1, so
+        // self.control() must enqueue from offset 0 with cycle 1. Without this, a
+        // SECOND device (cursor left advanced by the first) enqueues where the
+        // controller isn't reading, and every control transfer times out.
+        self.ep0_enq[lane] = 0;
+        self.ep0_cycle[lane] = 1;
     }
 
     /// Build the input context (Slot + EP0) and issue Address Device, moving the
@@ -654,44 +627,31 @@ impl Controller {
         stride: usize,
     ) -> bool {
         self.init_ep0_ring(lane);
-        unsafe {
-            let inctx = self.dma_va + INCTX_OFF;
-            core::ptr::write_bytes(inctx as *mut u8, 0, 0x1000);
-            // Input Control Context: Add Slot (bit 0) + EP0 (bit 1).
-            core::ptr::write_volatile((inctx + 4) as *mut u32, 0x3);
-            // Slot Context: Context Entries = 1 (27:31), Speed (20:23); Root-Hub
-            // Port Number (16:23 of dword 1).
-            let slotc = inctx + stride;
-            core::ptr::write_volatile(slotc as *mut u32, (1 << 27) | (speed << 20) | route.string);
-            core::ptr::write_volatile((slotc + 4) as *mut u32, route.root_port << 16);
-            core::ptr::write_volatile(
-                (slotc + 8) as *mut u32,
-                route.tt_slot | (route.tt_port << 8),
-            );
-            core::ptr::write_bytes(
-                (self.dma_va + device_context_off(lane)) as *mut u8,
-                0,
-                0x1000,
-            );
-            // EP0 Context: EP Type = Control (4) at 3:5, Max Packet Size at 16:31,
-            // CErr = 3 at 1:2; TR Dequeue Pointer (64-bit) with DCS = 1.
-            let mps: u32 = match speed {
-                4 => 512,
-                3 => 64,
-                _ => 8,
-            };
-            let ep0 = inctx + 2 * stride;
-            core::ptr::write_volatile((ep0 + 4) as *mut u32, (mps << 16) | (4 << 3) | (3 << 1));
-            core::ptr::write_volatile(
-                (ep0 + 8) as *mut u64,
-                (self.dma_phys + ep0_off(lane) as u64) | 1,
-            );
-            // DCBAA[slot] → device (output) context.
-            core::ptr::write_volatile(
-                (self.dma_va + DCBAA_OFF + slot as usize * 8) as *mut u64,
-                self.dma_phys + device_context_off(lane) as u64,
-            );
-        }
+        self.dma().zero(INCTX_OFF, 0x1000);
+        // Input Control Context: Add Slot (bit 0) + EP0 (bit 1).
+        self.dma().write32(INCTX_OFF + 4, 0x3);
+        // Slot Context: Context Entries = 1 (27:31), Speed (20:23); Root-Hub
+        // Port Number (16:23 of dword 1).
+        let slotc = INCTX_OFF + stride;
+        self.dma().write32(slotc, (1 << 27) | (speed << 20) | route.string);
+        self.dma().write32(slotc + 4, route.root_port << 16);
+        self.dma().write32(slotc + 8, route.tt_slot | (route.tt_port << 8));
+        self.dma().zero(device_context_off(lane), 0x1000);
+        // EP0 Context: EP Type = Control (4) at 3:5, Max Packet Size at 16:31,
+        // CErr = 3 at 1:2; TR Dequeue Pointer (64-bit) with DCS = 1.
+        let mps: u32 = match speed {
+            4 => 512,
+            3 => 64,
+            _ => 8,
+        };
+        let ep0 = INCTX_OFF + 2 * stride;
+        self.dma().write32(ep0 + 4, (mps << 16) | (4 << 3) | (3 << 1));
+        self.dma().write64(ep0 + 8, (self.dma_phys + ep0_off(lane) as u64) | 1);
+        // DCBAA[slot] → device (output) context.
+        self.dma().write64(
+            DCBAA_OFF + slot as usize * 8,
+            self.dma_phys + device_context_off(lane) as u64,
+        );
         // Address Device (TRB type 11): input-context pointer, slot id in 31:24.
         let inctx_phys = self.dma_phys + INCTX_OFF as u64;
         self.ring_cmd(inctx_phys, 0, (11 << 10) | (slot << 24));
@@ -700,13 +660,11 @@ impl Controller {
 
     /// Initialise the interrupt-IN endpoint transfer ring (Link TRB at end).
     fn init_int_ring(&mut self, pipe: usize) {
-        unsafe {
-            let ring = interrupt_off(pipe);
-            core::ptr::write_bytes((self.dma_va + ring) as *mut u8, 0, HID_RING_TRBS * 16);
-            let link = (self.dma_va + ring + (HID_RING_TRBS - 1) * 16) as *mut u32;
-            core::ptr::write_volatile(link as *mut u64, self.dma_phys + ring as u64);
-            core::ptr::write_volatile(link.add(3), (6 << 10) | (1 << 1));
-        }
+        let ring = interrupt_off(pipe);
+        self.dma().zero(ring, HID_RING_TRBS * 16);
+        let link = ring + (HID_RING_TRBS - 1) * 16;
+        self.dma().write64(link, self.dma_phys + ring as u64);
+        self.dma().write32(link + 12, (6 << 10) | (1 << 1));
     }
 
     /// Configure Endpoint (TRB type 12): add the interrupt-IN endpoint (DCI =
@@ -723,43 +681,33 @@ impl Controller {
         self.init_int_ring(pipe);
         let mps = ep.mps;
         let dci = ep.ep * 2 + 1; // IN
-        unsafe {
-            let inctx = self.dma_va + INCTX_OFF;
-            core::ptr::write_bytes(inctx as *mut u8, 0, 0x1000);
-            // Input Control Context: add Slot (bit 0) + this endpoint (bit dci).
-            core::ptr::write_volatile((inctx + 4) as *mut u32, 1 | (1 << dci));
-            // Preserve routing and TT ancestry when adding endpoints. The root
-            // port, downstream route string and translator belong to the device,
-            // independently of which HID interfaces have been configured.
-            let slotc = inctx + stride;
-            core::ptr::copy_nonoverlapping(
-                (self.dma_va + device_context_off(lane)) as *const u8,
-                slotc as *mut u8,
-                stride,
-            );
-            let current_entries = core::ptr::read_volatile(slotc as *const u32) >> 27;
-            let dw0 = core::ptr::read_volatile(slotc as *const u32) & !(0x1F << 27);
-            core::ptr::write_volatile(slotc as *mut u32, dw0 | (current_entries.max(dci) << 27));
-            // Endpoint Context at (1 + dci) * stride: Interval (16:23); EP Type =
-            // Interrupt IN (7) at 3:5, Max Packet Size (16:31), CErr = 3 (1:2); TR
-            // Dequeue Pointer with DCS = 1.
-            let epc = inctx + (1 + dci as usize) * stride;
-            core::ptr::write_volatile(epc as *mut u32, interval << 16);
-            core::ptr::write_volatile((epc + 4) as *mut u32, (mps << 16) | (7 << 3) | (3 << 1));
-            core::ptr::write_volatile(
-                (epc + 8) as *mut u64,
-                (self.dma_phys + interrupt_off(pipe) as u64) | 1,
-            );
-            // DW4: Average TRB Length (0:15) + Max ESIT Payload (16:31). A real
-            // xHCI uses Max ESIT Payload to reserve periodic-schedule bandwidth for
-            // an interrupt endpoint; left 0, an Intel/AMD controller *accepts*
-            // Configure Endpoint (so we print "keyboard ready") but allocates zero
-            // bandwidth and never services the endpoint — reports never arrive.
-            // QEMU doesn't model periodic scheduling, which is why high-speed worked
-            // with this field missing. For a boot keyboard both equal the report
-            // size (Max ESIT Payload = MPS × (MaxBurst+1) = mps × 1).
-            core::ptr::write_volatile((epc + 16) as *mut u32, (mps << 16) | mps);
-        }
+        self.dma().zero(INCTX_OFF, 0x1000);
+        // Input Control Context: add Slot (bit 0) + this endpoint (bit dci).
+        self.dma().write32(INCTX_OFF + 4, 1 | (1 << dci));
+        // Preserve routing and TT ancestry when adding endpoints. The root
+        // port, downstream route string and translator belong to the device,
+        // independently of which HID interfaces have been configured.
+        let slotc = INCTX_OFF + stride;
+        self.dma().copy_within(device_context_off(lane), slotc, stride);
+        let current_entries = self.dma().read32(slotc) >> 27;
+        let dw0 = self.dma().read32(slotc) & !(0x1F << 27);
+        self.dma().write32(slotc, dw0 | (current_entries.max(dci) << 27));
+        // Endpoint Context at (1 + dci) * stride: Interval (16:23); EP Type =
+        // Interrupt IN (7) at 3:5, Max Packet Size (16:31), CErr = 3 (1:2); TR
+        // Dequeue Pointer with DCS = 1.
+        let epc = INCTX_OFF + (1 + dci as usize) * stride;
+        self.dma().write32(epc, interval << 16);
+        self.dma().write32(epc + 4, (mps << 16) | (7 << 3) | (3 << 1));
+        self.dma().write64(epc + 8, (self.dma_phys + interrupt_off(pipe) as u64) | 1);
+        // DW4: Average TRB Length (0:15) + Max ESIT Payload (16:31). A real
+        // xHCI uses Max ESIT Payload to reserve periodic-schedule bandwidth for
+        // an interrupt endpoint; left 0, an Intel/AMD controller *accepts*
+        // Configure Endpoint (so we print "keyboard ready") but allocates zero
+        // bandwidth and never services the endpoint — reports never arrive.
+        // QEMU doesn't model periodic scheduling, which is why high-speed worked
+        // with this field missing. For a boot keyboard both equal the report
+        // size (Max ESIT Payload = MPS × (MaxBurst+1) = mps × 1).
+        self.dma().write32(epc + 16, (mps << 16) | mps);
         let inctx_phys = self.dma_phys + INCTX_OFF as u64;
         self.ring_cmd(inctx_phys, 0, (12 << 10) | (slot << 24));
         match self.wait_event(33) {
@@ -791,27 +739,20 @@ impl Controller {
     /// — otherwise larger control transfers babble. (High-speed is always 64, so
     /// this is a no-op there.)
     fn evaluate_ep0_mps(&mut self, slot: u32, lane: usize, mps: u32, stride: usize) -> bool {
-        unsafe {
-            let inctx = self.dma_va + INCTX_OFF;
-            core::ptr::write_bytes(inctx as *mut u8, 0, 0x1000);
-            // Copy the controller's live Slot + EP0 output contexts into the input
-            // context before patching MPS. A real xHCI requires a valid input Slot
-            // Context for Evaluate Context (matches Linux xhci_check_maxpacket) —
-            // zeroing it made the command a silent no-op on the laptop, so the
-            // config descriptor read still ran at the addressed MPS 8 and babbled.
-            core::ptr::copy_nonoverlapping(
-                (self.dma_va + device_context_off(lane)) as *const u8,
-                (inctx + stride) as *mut u8,
-                2 * stride,
-            );
-            // Input Control Context: add EP0 (bit 1) only.
-            core::ptr::write_volatile((inctx + 4) as *mut u32, 0x2);
-            // EP0 Context (DCI 1, at 2*stride): patch only Max Packet Size (16:31),
-            // preserving the copied EP type / CErr / TR Dequeue Pointer.
-            let ep0 = inctx + 2 * stride;
-            let dw1 = core::ptr::read_volatile((ep0 + 4) as *const u32) & 0x0000_FFFF;
-            core::ptr::write_volatile((ep0 + 4) as *mut u32, (mps << 16) | dw1);
-        }
+        self.dma().zero(INCTX_OFF, 0x1000);
+        // Copy the controller's live Slot + EP0 output contexts into the input
+        // context before patching MPS. A real xHCI requires a valid input Slot
+        // Context for Evaluate Context (matches Linux xhci_check_maxpacket) —
+        // zeroing it made the command a silent no-op on the laptop, so the
+        // config descriptor read still ran at the addressed MPS 8 and babbled.
+        self.dma().copy_within(device_context_off(lane), INCTX_OFF + stride, 2 * stride);
+        // Input Control Context: add EP0 (bit 1) only.
+        self.dma().write32(INCTX_OFF + 4, 0x2);
+        // EP0 Context (DCI 1, at 2*stride): patch only Max Packet Size (16:31),
+        // preserving the copied EP type / CErr / TR Dequeue Pointer.
+        let ep0 = INCTX_OFF + 2 * stride;
+        let dw1 = self.dma().read32(ep0 + 4) & 0x0000_FFFF;
+        self.dma().write32(ep0 + 4, (mps << 16) | dw1);
         let inctx_phys = self.dma_phys + INCTX_OFF as u64;
         self.ring_cmd(inctx_phys, 0, (13 << 10) | (slot << 24));
         matches!(self.wait_event(33), Some((1, _)))
@@ -820,26 +761,28 @@ impl Controller {
     /// Queue one Normal TRB on a HID interrupt-IN ring and ring that endpoint's
     /// doorbell so the controller polls it once.
     fn arm_report(&mut self, index: usize) {
-        unsafe {
-            let pipe = &mut self.pipes[index];
-            let ring = interrupt_off(pipe.pipe);
-            let report = report_off(pipe.pipe);
-            core::ptr::write_bytes((self.dma_va + report) as *mut u8, 0, pipe.report_len);
-            let trb = (self.dma_va + ring + pipe.enq * 16) as *mut u32;
-            core::ptr::write_volatile(trb as *mut u64, self.dma_phys + report as u64);
-            core::ptr::write_volatile(trb.add(2), pipe.report_len as u32);
-            core::ptr::write_volatile(trb.add(3), (1 << 5) | (1 << 10) | pipe.cycle); // IOC, Normal
-            pipe.enq += 1;
-            if pipe.enq == HID_RING_TRBS - 1 {
-                let link = (self.dma_va + ring + (HID_RING_TRBS - 1) * 16) as *mut u32;
-                let c = core::ptr::read_volatile(link.add(3)) & !1;
-                core::ptr::write_volatile(link.add(3), c | pipe.cycle);
-                pipe.enq = 0;
-                pipe.cycle ^= 1;
-            }
-            let (slot, dci) = (pipe.slot, pipe.dci);
-            self.w32(self.db + slot as usize * 4, dci);
+        let (pipe_id, report_len, enq, cycle, slot, dci) = {
+            let p = &self.pipes[index];
+            (p.pipe, p.report_len, p.enq, p.cycle, p.slot, p.dci)
+        };
+        let ring = interrupt_off(pipe_id);
+        let report = report_off(pipe_id);
+        self.dma().zero(report, report_len);
+        let trb = ring + enq * 16;
+        self.dma().write64(trb, self.dma_phys + report as u64);
+        self.dma().write32(trb + 8, report_len as u32);
+        self.dma().write32(trb + 12, (1 << 5) | (1 << 10) | cycle); // IOC, Normal
+        let next_enq = enq + 1;
+        if next_enq == HID_RING_TRBS - 1 {
+            let link = ring + (HID_RING_TRBS - 1) * 16;
+            let c = self.dma().read32(link + 12) & !1;
+            self.dma().write32(link + 12, c | cycle);
+            self.pipes[index].enq = 0;
+            self.pipes[index].cycle ^= 1;
+        } else {
+            self.pipes[index].enq = next_enq;
         }
+        self.w32(self.db + slot as usize * 4, dci);
     }
 
     /// Diff a HID keyboard report against the previous one and push make/break
@@ -894,16 +837,10 @@ impl Controller {
     }
 
     fn read_report(&self, index: usize) -> ([u8; 16], usize) {
-        unsafe {
-            let pipe = &self.pipes[index];
-            let mut report = [0u8; 16];
-            for (i, byte) in report.iter_mut().take(pipe.report_len).enumerate() {
-                *byte = core::ptr::read_volatile(
-                    (self.dma_va + report_off(pipe.pipe) + i) as *const u8,
-                );
-            }
-            (report, pipe.report_len)
-        }
+        let pipe = &self.pipes[index];
+        let mut report = [0u8; 16];
+        self.dma().read_bytes(report_off(pipe.pipe), &mut report[..pipe.report_len]);
+        (report, pipe.report_len)
     }
 
     /// Called from the timer IRQ: dispatch completed keyboard/mouse reports and
@@ -1035,8 +972,7 @@ impl Controller {
         if !self.control(slot, lane, 0x80, 0x06, 0x0100, 0, 8) {
             return false;
         }
-        let mps0 =
-            unsafe { core::ptr::read_volatile((self.dma_va + XFER_OFF + 7) as *const u8) } as u32;
+        let mps0 = self.dma().read8(XFER_OFF + 7) as u32;
         // Only full-speed EP0 varies. SuperSpeed encodes an exponent, not bytes.
         speed != 1
             || (matches!(mps0, 8 | 16 | 32 | 64)
@@ -1049,9 +985,7 @@ impl Controller {
     /// left addressed so the caller can arm it in place — no re-address, which on a
     /// full-speed device can leave it configured-but-silent.
     fn classify_addressed(&mut self, slot: u32, lane: usize, port: u32, speed: u32) -> PortDevice {
-        let xfer = self.dma_va + XFER_OFF;
-        let rd = |o: usize| unsafe { core::ptr::read_volatile((xfer + o) as *const u8) as u32 };
-        let dev_class = rd(4); // bDeviceClass from the 8-byte device descriptor
+        let dev_class = self.dma().read8(XFER_OFF + 4) as u32; // bDeviceClass from the 8-byte device descriptor
         let mut dev = PortDevice {
             lane,
             port,
@@ -1064,6 +998,7 @@ impl Controller {
         // Read the WHOLE config descriptor (wTotalLength can exceed 64 on a
         // composite device) and walk its interface / endpoint descriptors.
         if self.control(slot, lane, 0x80, 0x06, 0x0200, 0, 255) {
+            let rd = |o: usize| self.dma().read8(XFER_OFF + o) as u32;
             dev.cfg_value = rd(5);
             let total = ((rd(2) | (rd(3) << 8)) as usize).min(255);
             let (mut cur_iface, mut is_kbd, mut is_boot_kbd, mut is_mouse) =
@@ -1264,9 +1199,9 @@ impl Controller {
         if let Err(error) = handoff::acquire(
             self.r32(0x10),
             |offset| self.r32(offset),
-            |offset| unsafe {
-                let byte = (self.mmio_va + offset) as *mut u8;
-                core::ptr::write_volatile(byte, core::ptr::read_volatile(byte) | 1);
+            |offset| {
+                let mmio = self.mmio();
+                mmio.write8(offset, mmio.read8(offset) | 1);
             },
             |offset, value| self.w32(offset, value),
             || (platform().now)(),
@@ -1403,19 +1338,17 @@ impl Controller {
     }
 }
 
-// Boot initializes permanent controller state in the loader-reserved pool.
-// This keeps the larger input capacity out of the size-constrained core image.
-// Afterwards only the BSP timer IRQ mutates it; addresses never change.
-static mut CONTROLLERS: [*mut Controller; MAX_CONTROLLERS] =
-    [core::ptr::null_mut(); MAX_CONTROLLERS];
-static mut CONTROLLER_COUNT: usize = 0;
+static CONTROLLERS: spin::Mutex<alloc::vec::Vec<alloc::boxed::Box<Controller>>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+static NEXT_POLL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Initialize once during boot, with interrupts masked on the boot CPU.
 pub fn init(operations: Platform) {
     assert!(!PLATFORM.is_completed(), "xHCI initialized twice");
     PLATFORM.call_once(|| operations);
-    for_each_xhci(|bus, dev, func| unsafe {
-        let index = CONTROLLER_COUNT;
+    let mut controllers = CONTROLLERS.lock();
+    for_each_xhci(|bus, dev, func| {
+        let index = controllers.len();
         if index == MAX_CONTROLLERS {
             lib::compact_println!(
                 "xHCI: controller limit reached, skipping {:02x}:{:02x}.{}",
@@ -1425,47 +1358,45 @@ pub fn init(operations: Platform) {
             );
             return;
         }
-        let Ok(storage) = (platform().allocate_permanent)(core::alloc::Layout::new::<Controller>()) else {
-            lib::compact_println!("xHCI: no boot memory for controller state");
-            return;
-        };
-        let controller = storage.cast::<Controller>();
-        controller.write(Controller::new(index, (bus, dev, func)));
-        (*controller).init();
-        CONTROLLERS[index] = controller;
-        CONTROLLER_COUNT += 1;
+        let mut controller = alloc::boxed::Box::new(Controller::new(index, (bus, dev, func)));
+        controller.init();
+        controllers.push(controller);
     });
-    if unsafe { CONTROLLER_COUNT } == 0 {
+    if controllers.is_empty() {
         lib::compact_println!("xHCI: none found");
     }
 }
 
 pub fn poll(now: u64) {
     // Called with interrupts disabled on the boot CPU, never during init.
-    unsafe {
-        for index in 0..CONTROLLER_COUNT {
-            let base = (&raw mut CONTROLLERS).cast::<*mut Controller>();
-            let mut other_buttons = 0;
-            for other in 0..CONTROLLER_COUNT {
-                if other != index { other_buttons |= (&**base.add(other)).mouse_buttons(); }
-            }
-            (&mut **base.add(index)).poll_with_buttons(other_buttons, now);
+    let mut controllers = CONTROLLERS.lock();
+    let count = controllers.len();
+    for index in 0..count {
+        let mut other_buttons = 0;
+        for other in 0..count {
+            if other != index { other_buttons |= controllers[other].mouse_buttons(); }
         }
+        controllers[index].poll_with_buttons(other_buttons, now);
     }
 }
 
 /// HID endpoints require bounded polling even without new reports (repeat).
 /// Called by the event loop with interrupts masked, independently of IRQ0.
 pub fn poll_deadline(now: u64) -> Option<u64> {
-    static mut NEXT: u64 = 0;
-    unsafe {
-        let active = (0..CONTROLLER_COUNT).any(|i|
-            (*CONTROLLERS[i]).pipes.iter().any(|pipe| pipe.ready));
-        if !active { NEXT = 0; return None; }
-        if now >= NEXT {
-            poll(now);
-            NEXT = now.saturating_add(1_000_000);
-        }
-        Some(NEXT)
+    let active = {
+        let controllers = CONTROLLERS.lock();
+        controllers.iter().any(|c| c.pipes.iter().any(|pipe| pipe.ready))
+    };
+    if !active {
+        NEXT_POLL.store(0, core::sync::atomic::Ordering::Relaxed);
+        return None;
     }
+    let next = NEXT_POLL.load(core::sync::atomic::Ordering::Relaxed);
+    if now >= next {
+        poll(now);
+        let updated = now.saturating_add(1_000_000);
+        NEXT_POLL.store(updated, core::sync::atomic::Ordering::Relaxed);
+        return Some(updated);
+    }
+    Some(next)
 }

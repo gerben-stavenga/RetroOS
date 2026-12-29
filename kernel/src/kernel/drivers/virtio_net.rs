@@ -2,7 +2,9 @@
 //! No offloads, merged RX buffers, packed rings, MSI, or legacy-only transport.
 //! Reference: https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html
 
-use super::dma::Mmio;
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
+use super::dma::{Mmio, Region};
 use crate::kernel::{net::EthernetDevice, pci, portio};
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
@@ -15,8 +17,7 @@ const USED: usize = 4096;
 const PACKETS: usize = 8192;
 
 struct Queue {
-    va: usize,
-    phys: u64,
+    dma: Region,
     size: u16,
     available: u16,
     consumed: u16,
@@ -28,16 +29,16 @@ struct Queue {
 
 impl Queue {
     fn read16(&self, offset: usize) -> u16 {
-        unsafe { core::ptr::read_volatile((self.va + offset) as *const u16) }
+        self.dma.read16(offset)
     }
     fn write16(&self, offset: usize, value: u16) {
-        unsafe { core::ptr::write_volatile((self.va + offset) as *mut u16, value) }
+        self.dma.write16(offset, value);
     }
     fn write32(&self, offset: usize, value: u32) {
-        unsafe { core::ptr::write_volatile((self.va + offset) as *mut u32, value) }
+        self.dma.write32(offset, value);
     }
-    fn packet(&self, id: u16) -> usize {
-        self.va + PACKETS + usize::from(id) * BUFFER
+    fn packet_off(&self, id: u16) -> usize {
+        PACKETS + usize::from(id) * BUFFER
     }
     fn free(&self) -> Option<u16> {
         (0..self.size).find(|&id| !self.busy[usize::from(id)])
@@ -45,7 +46,7 @@ impl Queue {
 
     fn submit(&mut self, id: u16, length: usize, receive: bool) {
         let off = usize::from(id) * 16;
-        let address = self.phys + PACKETS as u64 + u64::from(id) * BUFFER as u64;
+        let address = self.dma.phys + PACKETS as u64 + u64::from(id) * BUFFER as u64;
         self.write32(off, address as u32);
         self.write32(off + 4, (address >> 32) as u32);
         self.write32(off + 8, length as u32);
@@ -72,8 +73,8 @@ impl Queue {
         }
         fence(Ordering::Acquire);
         let off = USED + 4 + usize::from(self.consumed % self.size) * 8;
-        let id = unsafe { core::ptr::read_volatile((self.va + off) as *const u32) };
-        let len = unsafe { core::ptr::read_volatile((self.va + off + 4) as *const u32) };
+        let id = self.dma.read32(off);
+        let len = self.dma.read32(off + 4);
         if id >= u32::from(self.size) || !self.busy[id as usize] {
             return Err(());
         }
@@ -174,9 +175,9 @@ fn make_queue(
         (PACKETS + usize::from(size) * BUFFER).div_ceil(crate::PAGE_SIZE),
         1, 64,
     )?;
+    let dma_phys = dma.phys;
     let q = Queue {
-        va: dma.va,
-        phys: dma.phys,
+        dma,
         size,
         available: 0,
         consumed: 0,
@@ -188,9 +189,9 @@ fn make_queue(
     q.write16(AVAIL, 1); // Poll completions; suppress used-buffer interrupts.
     common.write16(24, size);
     common.write16(26, 0xFFFF);
-    common.write64(32, dma.phys);
-    common.write64(40, dma.phys + AVAIL as u64);
-    common.write64(48, dma.phys + USED as u64);
+    common.write64(32, dma_phys);
+    common.write64(40, dma_phys + AVAIL as u64);
+    common.write64(48, dma_phys + USED as u64);
     common.write16(28, 1);
     Some(q)
 }
@@ -314,16 +315,12 @@ impl EthernetDevice for VirtioNet {
                 }
             };
             let packet = if (HEADER + 14..=HEADER + 1514).contains(&len) {
-                let pointer = self.rx.packet(id) as *const u8;
+                let off = self.rx.packet_off(id);
                 // The device relinquished this buffer through used.idx.
-                let header = unsafe { core::slice::from_raw_parts(pointer, HEADER) };
                 // MRG_RXBUF is not negotiated, so each completion is one
                 // packet. num_buffers is not needed to walk buffer chains.
-                if header[0] == 0 && header[1] == 0 {
-                    Some(
-                        unsafe { core::slice::from_raw_parts(pointer.add(HEADER), len - HEADER) }
-                            .to_vec(),
-                    )
+                if self.rx.dma.read8(off) == 0 && self.rx.dma.read8(off + 1) == 0 {
+                    Some(self.rx.dma.read_vec(off + HEADER, len - HEADER))
                 } else {
                     None
                 }
@@ -348,11 +345,9 @@ impl EthernetDevice for VirtioNet {
         let Some(id) = self.tx.free() else {
             return false;
         };
-        unsafe {
-            let destination = self.tx.packet(id) as *mut u8;
-            core::ptr::write_bytes(destination, 0, HEADER);
-            core::ptr::copy_nonoverlapping(frame.as_ptr(), destination.add(HEADER), frame.len());
-        }
+        let off = self.tx.packet_off(id);
+        self.tx.dma.zero(off, HEADER);
+        self.tx.dma.write_bytes(off + HEADER, frame);
         self.tx.submit(id, HEADER + frame.len(), false);
         true
     }
@@ -398,9 +393,9 @@ mod tests {
         let mut dma = alloc::vec![0u64; (PACKETS + usize::from(size) * BUFFER) / 8];
         let mut registers = alloc::vec![0u32; 16];
         let notify = unsafe { Mmio::test_mapping(registers.as_mut_ptr(), 64) };
+        let bytes = PACKETS + usize::from(size) * BUFFER;
         let queue = Queue {
-            va: dma.as_mut_ptr() as usize,
-            phys: 0x12345000,
+            dma: unsafe { Region::test_mapping(dma.as_mut_ptr().cast(), 0x12345000, bytes) },
             size,
             available: 0,
             consumed: 0,
@@ -425,13 +420,17 @@ mod tests {
         for sequence in 0..65540u32 {
             let id = (sequence % 2) as u16;
             q.submit(id, BUFFER, true);
-            let words = unsafe {
-                core::slice::from_raw_parts((q.va + usize::from(id) * 16) as *const u32, 4)
-            };
+            let desc_off = usize::from(id) * 16;
+            let words = [
+                q.dma.read32(desc_off),
+                q.dma.read32(desc_off + 4),
+                q.dma.read32(desc_off + 8),
+                q.dma.read32(desc_off + 12),
+            ];
             assert_eq!(
                 words,
-                &[
-                    q.phys as u32 + PACKETS as u32 + u32::from(id) * BUFFER as u32,
+                [
+                    q.dma.phys as u32 + PACKETS as u32 + u32::from(id) * BUFFER as u32,
                     0,
                     BUFFER as u32,
                     2
@@ -470,14 +469,12 @@ mod tests {
         assert!(nic.transmit(&b));
         assert!(!nic.can_transmit());
         assert!(!nic.transmit(&a));
-        let first =
-            unsafe { core::slice::from_raw_parts(nic.tx.packet(0) as *const u8, HEADER + 60) };
+        let first = nic.tx.dma.read_vec(nic.tx.packet_off(0), HEADER + 60);
         assert_eq!(&first[..HEADER], &[0; HEADER]);
         assert_eq!(&first[HEADER..], &a);
         complete(&nic.tx, 0, 0, 0);
         assert!(nic.transmit(&b));
-        let first =
-            unsafe { core::slice::from_raw_parts(nic.tx.packet(0) as *const u8, HEADER + 60) };
+        let first = nic.tx.dma.read_vec(nic.tx.packet_off(0), HEADER + 60);
         assert_eq!(&first[HEADER..], &b);
         assert!(nic.tx.busy[1], "the device still owns the second packet");
     }

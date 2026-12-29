@@ -8,6 +8,8 @@
 //!
 //! Queues and bounce memory use the shared boot-lifetime DMA allocator.
 
+#![forbid(unsafe_code)]
+
 use alloc::vec::Vec;
 use core::mem::size_of;
 use super::dma::{Mmio, Region};
@@ -23,9 +25,9 @@ const ACQ_OFF: usize = 0x1000; // admin completion queue
 const IOSQ_OFF: usize = 0x2000; // I/O submission queue (qid 1)
 const IOCQ_OFF: usize = 0x3000; // I/O completion queue (qid 1)
 const IDENT_OFF: usize = 0x4000; // identify / scratch page
-const BOUNCE_OFF: usize = 0x5000;
+const PRP_LIST_OFF: usize = 0x5000; // PRP list page
+const BOUNCE_OFF: usize = 0x6000;
 const BOUNCE_PAGES: usize = 22;
-const PRP_LIST_OFF: usize = 0x1B000;
 
 /// Queue depth (entries). 16 fits both rings comfortably in one page each
 /// (SQ entry = 64 B, CQ entry = 16 B) and we only ever have one in flight.
@@ -45,8 +47,8 @@ const DOORBELL_BASE: usize = 0x1000;
 /// One submission/completion queue pair (admin or I/O).
 struct Queue {
     regs: Mmio,
-    sq_va: usize,
-    cq_va: usize,
+    sq_off: usize,
+    cq_off: usize,
     sq_db: usize, // doorbell register offsets from BAR0
     cq_db: usize,
     tail: usize,
@@ -57,17 +59,17 @@ struct Queue {
 impl Queue {
     /// Submit one 16-dword command and poll its completion. Returns the NVMe
     /// status field (0 = success) or 0xFFFF on timeout.
-    fn exec(&mut self, cmd: &[u32; 16]) -> u16 {
-        let sqe = (self.sq_va + self.tail * 64) as *mut u32;
+    fn exec(&mut self, dma: &Region, cmd: &[u32; 16]) -> u16 {
+        let sqe = self.sq_off + self.tail * 64;
         for (i, &dw) in cmd.iter().enumerate() {
-            unsafe { core::ptr::write_volatile(sqe.add(i), dw) };
+            dma.write32(sqe + i * 4, dw);
         }
         self.tail = (self.tail + 1) % DEPTH;
         self.regs.write(self.sq_db, self.tail as u32);
 
-        let cqe = (self.cq_va + self.head * 16) as *const u32;
+        let cqe = self.cq_off + self.head * 16;
         poll(|| {
-            let dw3 = unsafe { core::ptr::read_volatile(cqe.add(3)) };
+            let dw3 = dma.read32(cqe + 12);
             if ((dw3 >> 16) & 1) == self.phase as u32 {
                 let status = (dw3 >> 17) as u16;
                 self.head += 1;
@@ -122,17 +124,15 @@ fn set_data_prps(c: &mut [u32; 16], dma: &Region, buffer_phys: u64, sectors: u32
     c[8] = list_phys as u32;
     c[9] = (list_phys >> 32) as u32;
     for page in 1..pages {
-        unsafe {
-            core::ptr::write_volatile(
-                (dma.va + PRP_LIST_OFF + (page - 1) * size_of::<u64>()) as *mut u64,
-                buffer_phys + page as u64 * crate::PAGE_SIZE as u64,
-            );
-        }
+        dma.write64(
+            PRP_LIST_OFF + (page - 1) * size_of::<u64>(),
+            buffer_phys + page as u64 * crate::PAGE_SIZE as u64,
+        );
     }
 }
 
 /// Bring up one enumerated NVMe PCI function.
-fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Option<(Nvme, u64)> {
+fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Option<(Nvme, Buffer, u64)> {
 
     // Enable memory space + bus mastering.
     let pcmd = pci::read32(machine, bus, dev, func, 0x04);
@@ -174,16 +174,17 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
         return None;
     }
 
+    let (dma, buffer) = dma.split_tail_buffer(BOUNCE_OFF, BOUNCE_PAGES * crate::PAGE_SIZE);
     let mut n = Nvme {
         admin: Queue {
             regs,
-            sq_va: dma.va + ASQ_OFF, cq_va: dma.va + ACQ_OFF,
+            sq_off: ASQ_OFF, cq_off: ACQ_OFF,
             sq_db: db(0, false), cq_db: db(0, true),
             tail: 0, head: 0, phase: true,
         },
         io: Queue {
             regs,
-            sq_va: dma.va + IOSQ_OFF, cq_va: dma.va + IOCQ_OFF,
+            sq_off: IOSQ_OFF, cq_off: IOCQ_OFF,
             sq_db: db(1, false), cq_db: db(1, true),
             tail: 0, head: 0, phase: true,
         },
@@ -194,17 +195,14 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
     let mut c = cmd(0x06, 1);
     set_prp1(&mut c, dma_phys + IDENT_OFF as u64);
     // cdw10 = CNS 0 (namespace data structure)
-    if n.admin.exec(&c) != 0 {
+    if n.admin.exec(&n.dma, &c) != 0 {
         compact_println!("NVMe: IDENTIFY failed");
         return None;
     }
-    let ident = n.dma.va + IDENT_OFF;
     // NSZE (bytes 0..8): namespace size in logical blocks — the capacity.
-    let sectors = unsafe { core::ptr::read_volatile(ident as *const u64) };
-    let flbas = unsafe { core::ptr::read_volatile((ident + 26) as *const u8) } & 0xF;
-    let lbads = unsafe {
-        core::ptr::read_volatile((ident + 128 + flbas as usize * 4 + 2) as *const u8)
-    };
+    let sectors = n.dma.read64(IDENT_OFF);
+    let flbas = n.dma.read8(IDENT_OFF + 26) & 0xF;
+    let lbads = n.dma.read8(IDENT_OFF + 128 + flbas as usize * 4 + 2);
     if lbads != 9 {
         compact_println!("NVMe: unsupported LBA size 2^{} (want 512)", lbads);
         return None;
@@ -215,7 +213,7 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
     set_prp1(&mut c, dma_phys + IOCQ_OFF as u64);
     c[10] = ((DEPTH as u32 - 1) << 16) | 1; // qsize | qid
     c[11] = 1; // physically contiguous, no interrupts
-    if n.admin.exec(&c) != 0 {
+    if n.admin.exec(&n.dma, &c) != 0 {
         compact_println!("NVMe: create IO CQ failed");
         return None;
     }
@@ -223,12 +221,12 @@ fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Opti
     set_prp1(&mut c, dma_phys + IOSQ_OFF as u64);
     c[10] = ((DEPTH as u32 - 1) << 16) | 1;
     c[11] = (1 << 16) | 1; // CQID 1 | physically contiguous
-    if n.admin.exec(&c) != 0 {
+    if n.admin.exec(&n.dma, &c) != 0 {
         compact_println!("NVMe: create IO SQ failed");
         return None;
     }
 
-    Some((n, sectors))
+    Some((n, buffer, sectors))
 }
 
 fn wait_csts(regs: Mmio, ready: u32) -> bool {
@@ -248,10 +246,7 @@ impl Storage<Nvme> {
     pub fn probe_all<A: crate::Core>(machine: &mut A) -> Vec<Self> {
         let mut disks = Vec::new();
         for (number, (bus, dev, func)) in pci::find_classes(machine, 0x01, 0x08).into_iter().enumerate() {
-            let Some((n, sectors)) = bring_up(machine, bus, dev, func) else { continue };
-            // SAFETY: bring_up exclusively maps this permanently resident DMA
-            // region. The bounce span is disjoint from queues and the PRP list.
-            let buffer = unsafe { n.dma.buffer(BOUNCE_OFF, BOUNCE_PAGES * crate::PAGE_SIZE) };
+            let Some((n, buffer, sectors)) = bring_up(machine, bus, dev, func) else { continue };
             disks.push(Self::new(n, buffer, sectors, &alloc::format!("nvme{number}n1")));
         }
         disks
@@ -273,7 +268,7 @@ impl Hardware for Nvme {
             c[11] = (request.lba >> 32) as u32;
             c[12] = request.sectors - 1;
         }
-        match self.io.exec(&c) {
+        match self.io.exec(&self.dma, &c) {
             0 => Ok(()),
             0xffff => Err(Error::Timeout),
             status => Err(Error::Device(status)),

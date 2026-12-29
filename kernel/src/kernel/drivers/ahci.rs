@@ -4,6 +4,8 @@
 //! Register and command layouts: Intel AHCI 1.3.1, sections 3.3 and 4.2.
 //! https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/serial-ata-ahci-spec-rev1-3-1.pdf
 
+#![forbid(unsafe_code)]
+
 use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering};
 use super::dma::{Mmio, Region};
@@ -45,26 +47,26 @@ impl Ahci {
         self.wait_clear(TFD, 0x88)?;
         self.wait_clear(CI, u32::MAX)?;
         // All descriptors are private to this port; slot zero is idle here.
-        let header = unsafe { core::slice::from_raw_parts_mut(self.dma.va as *mut u32, 8) };
-        let words = unsafe { core::slice::from_raw_parts_mut((self.dma.va + TABLE) as *mut u32, 0x100 / 4) };
-        // Never borrow the received-FIS region: the HBA can update it even
+        // Never touch the received-FIS region: the HBA can update it even
         // while the command slot is idle.
-        header.fill(0);
-        words.fill(0);
-        header[0] = 5 | if write { 1 << 6 } else { 0 }
-            | if data.is_some() { 1 << 16 } else { 0 }; // CFL, W, PRDTL
+        self.dma.zero(0, 32);
+        self.dma.zero(TABLE, 0x100);
+        self.dma.write32(
+            0,
+            5 | if write { 1 << 6 } else { 0 } | if data.is_some() { 1 << 16 } else { 0 },
+        ); // CFL, W, PRDTL
         let table_phys = self.dma.phys + TABLE as u64;
-        header[2] = table_phys as u32;
-        header[3] = (table_phys >> 32) as u32;
+        self.dma.write32(8, table_phys as u32);
+        self.dma.write32(12, (table_phys >> 32) as u32);
         let fis = command_fis(opcode, lba, sectors);
-        for (word, bytes) in words.iter_mut().zip(fis.chunks_exact(4)) {
-            *word = u32::from_le_bytes(bytes.try_into().unwrap());
+        for (i, bytes) in fis.chunks_exact(4).enumerate() {
+            self.dma.write32(TABLE + i * 4, u32::from_le_bytes(bytes.try_into().unwrap()));
         }
         if let Some(phys) = data {
-            let prdt = 0x80 / 4;
-            words[prdt] = phys as u32;
-            words[prdt + 1] = (phys >> 32) as u32;
-            words[prdt + 3] = sectors * 512 - 1;
+            let prdt = TABLE + 0x80;
+            self.dma.write32(prdt, phys as u32);
+            self.dma.write32(prdt + 4, (phys >> 32) as u32);
+            self.dma.write32(prdt + 12, sectors * 512 - 1);
         }
         self.write(SERR, u32::MAX);
         self.write(IS, u32::MAX);
@@ -166,11 +168,12 @@ fn probe_controller<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8,
         }).is_some();
         if !identified || regs.read(port + SIG) != 0x101 { continue; }
         regs.write(port + CMD, regs.read(port + CMD) | ST);
+        let (dma, mut buffer) = dma.split_tail_buffer(BOUNCE, BOUNCE_PAGES * crate::PAGE_SIZE);
         let mut controller = Ahci { regs, port, dma };
         // IDENTIFY uses the same port command machinery and transfer buffer.
-        let phys = controller.dma.phys + BOUNCE as u64;
+        let phys = buffer.physical_address().unwrap();
         if controller.issue(0xec, false, 0, 1, Some(phys)).is_err() { continue; }
-        let words = unsafe { core::slice::from_raw_parts((controller.dma.va + BOUNCE) as *const u16, 256) };
+        let words = buffer.words();
         if words[83] & (1 << 10) == 0 { continue; }
         // Word 106 is valid only with bit14=1, bit15=0. Bit12 means a logical
         // sector larger than 256 words, which this 512-byte block API rejects.
@@ -178,7 +181,6 @@ fn probe_controller<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8,
         let sectors = (0..4).fold(0u64, |n, i| n | ((words[100 + i] as u64) << (i * 16)));
         if sectors == 0 || sectors > 1 << 48 { continue; }
         let name = alloc::format!("ahci{number}p{index}");
-        let buffer = unsafe { controller.dma.buffer(BOUNCE, BOUNCE_PAGES * crate::PAGE_SIZE) };
         disks.push(Storage::new(controller, buffer, sectors, &name));
     }
 }
