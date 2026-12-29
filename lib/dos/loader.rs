@@ -432,6 +432,7 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
         crate::irq::set_cpu_limit(cpu_percent);
     }
 
+    crate::ensure_dll_init();
     crate::gp::install();
     if reset_mcb {
         // Initial process boot: initialize DOS LowMem tables + fresh MCB chain.

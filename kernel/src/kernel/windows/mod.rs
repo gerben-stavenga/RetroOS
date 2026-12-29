@@ -1416,7 +1416,6 @@ fn exec_pe_common<A: crate::Core>(
         d.ldt[..state.ldt.len()].copy_from_slice(&state.ldt);
         for i in 0..state.ldt.len() { d.ldt_alloc[i / 32] |= 1 << (i % 32); }
         d.dfs.init_from_vfs(&guest_windows_path(state.cwd_str()));
-        crate::kernel::dos::publish_dfs_to_dll(&d.dll_rw, &d.dfs);
     }
     ACTIVE_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut process = WindowsProcess { state, dos };
@@ -1824,6 +1823,14 @@ pub fn handle_event<A: crate::Core>(
             let desc = state.ldt.get(idx).copied().unwrap_or(0);
             crate::kernel::memory::ipc(machine)[..8].copy_from_slice(&desc.to_le_bytes());
             regs.rax = if desc != 0 { 0 } else { (-22i32) as u32 as u64 };
+            return thread::KernelAction::Done;
+        }
+        if regs.rax as u32 == dos_abi::SYS_DISPLAY
+            && regs.rbx as u32 == dos_abi::DISPLAY_GET_DOS_INIT
+            && let Some(d) = &process.dos
+        {
+            crate::kernel::dos::write_dos_init_ipc(machine, d);
+            regs.rax = 0;
             return thread::KernelAction::Done;
         }
         return crate::kernel::os_syscall::dispatch(

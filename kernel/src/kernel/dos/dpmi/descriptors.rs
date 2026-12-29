@@ -70,7 +70,7 @@ pub(in crate::kernel::dos) fn install_kernel_ldt_slots<A: crate::Core>(
     // `enter_pm_psp_view` fills PSP_LDT_IDX on each RM→PM transition.
     dos.ldt_alloc[PSP_LDT_IDX / 32] |= 1 << (PSP_LDT_IDX % 32);
 
-    super::super::dosabi::reset_pm_vectors_mem(&dos.dll_rw, &dos.low_mem);
+    super::super::dosabi::reset_dpmi_lowmem(&dos.low_mem);
 }
 
 /// Build an x86 segment descriptor from components.

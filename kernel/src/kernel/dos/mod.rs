@@ -81,7 +81,6 @@ use crate::kernel::bios_display::{DosVideo, EmulatedVga};
 /// BootConfig.c_root; read by the DN/CONFIG launch paths.
 pub use dfs::{c_root, set_c_root};
 pub(crate) use dfs::{configure_c_root, DFS_PATH_MAX, vfs_to_dos, extra_drive_prefix};
-pub(super) use dos::publish_locale_to_dll;
 
 /// Look up `KEY` in a DOS environment block (the RETROOS.INI master
 /// env). Startup reads boot policy out of it — `SB_AUDIO=` — before any
@@ -187,6 +186,7 @@ impl DosRuntime {
     pub fn set_native_vga(&mut self, v: bool) { self.0.write_u8(runtime_offset!(native_vga), u8::from(v)); }
     pub fn set_planar_vga(&mut self, v: bool) { self.0.write_u8(runtime_offset!(planar_vga), u8::from(v)); }
     pub fn set_native_sb(&mut self, v: bool) { self.0.write_u8(runtime_offset!(native_sb), u8::from(v)); }
+    pub fn set_win16(&mut self, v: bool) { self.0.write_u8(runtime_offset!(win16_mode), u8::from(v)); }
     pub fn set_fallback_now(&mut self, now: u64) { self.0.copy_to(runtime_offset!(fallback_now), &now.to_le_bytes()); }
     pub fn set_irq_deferred(&mut self, v: u8) { self.0.write_u8(runtime_offset!(irq_deferred), v); }
 
@@ -199,53 +199,9 @@ impl DosRuntime {
     }
 }
 
-/// Kernel-owned `SharedPages` backing `DOS.DLL`'s writable sections
-/// (`.data`/`.bss`/stacks). Fork clones each segment into a fresh `SharedPages`
-/// so parent and child are isolated without ever using `user_page`/`user_page_mut`.
-pub struct DllRwMem(alloc::vec::Vec<(u32, crate::kernel::platform::SharedPages)>);
-
-impl DllRwMem {
-    pub(crate) fn new(segs: alloc::vec::Vec<(u32, crate::kernel::platform::SharedPages)>) -> Self {
-        Self(segs)
-    }
-
-    pub fn fork_into<A: crate::Core>(&self, machine: &mut A) -> Self {
-        let mut out = alloc::vec::Vec::with_capacity(self.0.len());
-        let mut tmp = alloc::vec![0u8; 4096];
-        for (base_va, pages) in &self.0 {
-            let count = pages.bytes().len() >> 12;
-            let copy = crate::kernel::platform::SharedPages::allocate(count);
-            for p in 0..count {
-                let off = p << 12;
-                pages.copy_from(off, &mut tmp);
-                copy.copy_to(off, &tmp);
-            }
-            copy.map(machine, (*base_va as usize) >> 12, count, true);
-            out.push((*base_va, copy));
-        }
-        Self(out)
-    }
-
-    pub fn copy_to(&self, va: u32, src: &[u8]) {
-        for (base_va, pages) in &self.0 {
-            let len = pages.bytes().len() as u32;
-            if va >= *base_va && va.saturating_sub(*base_va).saturating_add(src.len() as u32) <= len {
-                pages.copy_to((va - *base_va) as usize, src);
-                return;
-            }
-        }
-        panic!("DOS.DLL data VA {:#x} (+{}) is not mapped", va, src.len());
-    }
-    pub fn write_u8(&self, va: u32, val: u8) { self.copy_to(va, &[val]); }
-    pub fn write_u16(&self, va: u32, val: u16) { self.copy_to(va, &val.to_le_bytes()); }
-    pub fn write_u32(&self, va: u32, val: u32) { self.copy_to(va, &val.to_le_bytes()); }
-}
-
 pub struct DosState<A: crate::Core> {
     /// 4 KiB Bidirectional shared runtime channel mapped at `DOS_RUNTIME_VA`.
     pub runtime: DosRuntime,
-    /// Per-instance `DOS.DLL` writable sections (`.data`/`.bss`/stacks).
-    pub dll_rw: DllRwMem,
     /// Per-instance low memory (`0x0000..LOW_MEM_PAGES*4096`: IVT, BDA, `LowMem`).
     pub low_mem: crate::kernel::platform::SharedPages,
     /// Kernel-aliased page backing `DOS.DLL`'s `_arch_regs_page` (`trap_stack_page`).
@@ -306,6 +262,7 @@ pub struct DosState<A: crate::Core> {
     /// 0300 and don't need this — leaving it off for them keeps spec-strict
     /// reflect-to-RM behaviour for INT 21 hooks installed in the IVT.
     pub pm_dos: bool,
+    pub win16_psp: Option<u16>,
     /// Active physical-device mappings requested via `SYS_MMAP_PHYS`, replayed
     /// when a PCI/Voodoo aperture changes backing (kernel-owned, no `DosDllData`).
     pub(super) phys_maps: alloc::vec::Vec<(u32, u32, u32, u32, u32)>,
@@ -331,11 +288,10 @@ impl<A: crate::Core> DosState<A> {
     pub fn new_boxed(machine: &mut A, vga: DosVideo) -> Box<Self> {
         let mut runtime = DosRuntime::allocate(machine);
         runtime.set_fallback_now(machine.now());
-        let (dll_rw, low_mem, custom_font, comm) = dos::setup_instance_mem(machine);
+        let (low_mem, custom_font, comm) = dos::setup_instance_mem(machine);
         let ldt = fresh_ldt();
         Box::init(init!(Self {
             runtime,
-            dll_rw,
             low_mem,
             comm,
             custom_font,
@@ -351,6 +307,7 @@ impl<A: crate::Core> DosState<A> {
             ldt_alloc <- init_zeroed(),
             dpmi_active: false,
             pm_dos: false,
+            win16_psp: None,
             phys_maps: alloc::vec::Vec::new(),
             waiting_child: None,
             wait_exit_code: 0,
@@ -366,7 +323,6 @@ impl<A: crate::Core> DosState<A> {
     /// child are completely isolated.
     pub fn fork_into(&self, machine: &mut A) -> Box<Self> {
         let runtime = self.runtime.fork_into(machine);
-        let dll_rw = self.dll_rw.fork_into(machine);
         let low_pages = self.low_mem.bytes().len() >> 12;
         let low_mem = crate::kernel::platform::SharedPages::allocate(low_pages);
         let mut tmp = alloc::vec![0u8; 4096];
@@ -396,7 +352,6 @@ impl<A: crate::Core> DosState<A> {
         }
         let mut child = Box::init(init!(Self {
             runtime,
-            dll_rw,
             low_mem,
             comm,
             custom_font: self.custom_font.clone(),
@@ -412,6 +367,7 @@ impl<A: crate::Core> DosState<A> {
             ldt_alloc: self.ldt_alloc,
             dpmi_active: self.dpmi_active,
             pm_dos: self.pm_dos,
+            win16_psp: self.win16_psp,
             phys_maps: self.phys_maps.clone(),
             waiting_child: None,
             wait_exit_code: 0,
@@ -1172,7 +1128,6 @@ pub fn exec_dos_into<A: crate::Core>(machine: &mut A, threads: &mut thread::Thre
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&parent_cwd);
-        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let parent_env_data = crate::kernel::text::Encoding::oem().encode(
@@ -1315,7 +1270,6 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         dos_state.pc.vga.initialize_active_address_space(machine);
         dpmi::install_kernel_ldt_slots(machine, dos_state);
         dos_state.dfs.init_from_vfs(&cwd);
-        dos::publish_dfs_to_dll(&dos_state.dll_rw, &dos_state.dfs);
     }
 
     let (col, row) = lib::term::term().cursor_pos();
@@ -1579,11 +1533,8 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
-    dos.dll_rw.write_u16(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, current_psp)) as u32, psp);
-    let dta = (u32::from(psp) << 4) + 0x80;
-    dos.dll_rw.write_u32(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, dta)) as u32, dta);
-    dos.dll_rw.write_u8(dos::dos_dll_data_addr(core::mem::offset_of!(dos_abi::DosDllData, win16_mode)) as u32, 1);
-    dos::publish_dfs_to_dll(&dos.dll_rw, &dos.dfs);
+    dos.win16_psp = Some(psp);
+    dos.runtime.set_win16(true);
     dos::init_win16_psp(&dos.low_mem, psp);
     dos_reset_blocks(machine, &mut dos, dos::heap_start());
     // The NE loader keeps its PSP and environment in these two adjacent pages.
@@ -1591,8 +1542,8 @@ pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::box
     dos
 }
 
-pub(crate) fn publish_dfs_to_dll(dll_rw: &DllRwMem, dfs: &dfs::DfsState) {
-    dos::publish_dfs_to_dll(dll_rw, dfs);
+pub(crate) fn write_dos_init_ipc<A: crate::Core>(machine: &mut A, dos: &DosState<A>) {
+    dos::write_dos_init_ipc(machine, &dos.dfs, dos.win16_psp);
 }
 
 fn reflect_vm86_int_lowmem(low_mem: &crate::kernel::memory::SharedPages, regs: &mut Regs, vector: u8) {

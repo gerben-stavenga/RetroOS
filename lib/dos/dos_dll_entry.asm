@@ -32,7 +32,9 @@ bits 32
 %define DLL_CHAIN_FB_POP_OFF    0x0920
 %define DLL_PM16_RET_OFF        0x0940
 
-%define DOS_DATA_WIN16_OFF      58
+%define DOS_RUNTIME_VA          0xBFF41000
+%define DOS_RT_IRQ_DEFERRED_OFF 0x18
+%define DOS_RT_WIN16_OFF        0x1E
 %define SYS_SIGRETURN           119
 
 extern _DOS_DATA
@@ -421,7 +423,8 @@ _dpmi_raw_pm_to_rm_32:
     jmp L_enter_vm86_staged
 
 _dos_boot_entry_32:
-    mov esp, dword [_DOS_DATA]
+    mov esp, _MAIN_STACK + 32768
+    mov dword [_DOS_DATA], esp
     sub esp, 24
     cld
     push esp
@@ -454,7 +457,7 @@ _dpmi_vec_common:
     mov ax, USER_DS
     mov gs, ax
     movzx eax, byte [ss:ebp + 20]
-    cmp byte [gs:_DOS_DATA + DOS_DATA_WIN16_OFF], 0
+    cmp byte [gs:DOS_RUNTIME_VA + DOS_RT_WIN16_OFF], 0
     je .not_win16
     cmp eax, 0x21
     je .to_rust
@@ -569,6 +572,10 @@ _dpmi_rust_entry:
     mov ax, USER_DS
     mov es, ax
     mov edi, dword [es:_DOS_DATA]
+    test edi, edi
+    jnz .have_sp
+    mov edi, _MAIN_STACK + 32768
+.have_sp:
     sub edi, 68
     mov dword [es:_DOS_DATA], edi
     mov dword [es:edi + 56], edx
@@ -606,6 +613,10 @@ _dpmi_chain_common:
     mov ax, USER_DS
     mov es, ax
     mov edi, dword [es:_DOS_DATA]
+    test edi, edi
+    jnz .have_sp
+    mov edi, _MAIN_STACK + 32768
+.have_sp:
     sub edi, 68
     mov dword [es:_DOS_DATA], edi
     mov dword [es:edi + 56], edx
@@ -663,7 +674,7 @@ _dpmi_rust_flat:
     dd DLL_INT31_FB_OFF
     dw USER_INT_SEL
 .vec_fb:
-    cmp byte [_DOS_DATA + DOS_DATA_WIN16_OFF], 0
+    cmp byte [DOS_RUNTIME_VA + DOS_RT_WIN16_OFF], 0
     jne .win16_fb
     db 0xEA
     dd DLL_VEC_FB_POP_OFF
@@ -993,8 +1004,6 @@ _dos_exc_ret_common:
 %define TF_NT       (1 << 14)
 %define TF_RF       (1 << 16)
 %define TF_VM       (1 << 17)
-%define DOS_RUNTIME_VA          0xBFF41000
-%define DOS_RT_IRQ_DEFERRED_OFF 0x18
 
 _dos_trap_entry:
     cmp eax, 13

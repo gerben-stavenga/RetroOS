@@ -2531,6 +2531,7 @@ fn handle_dos_int21(
                 0x02 => {
                     let id = *ebx & 0xFFFF;
                     if os_syscall3(dos_abi::SYS_DISPLAY, dos_abi::DISPLAY_SET_CODEPAGE, id, 0) == 0 {
+                        refresh_locale_from_kernel();
                         *flags &= !EFLAGS_CF;
                     } else {
                         *eax = (*eax & !0xFFFF) | 0x26;
@@ -3484,6 +3485,64 @@ extern "C" fn vbe_pm_rust(frame: &mut VbePmFrame) {
     frame.es = u32::from(es);
 }
 
+static mut DLL_INITIALIZED: bool = false;
+
+fn read_u16_le(buf: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([buf[off], buf[off + 1]])
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+pub(crate) fn refresh_locale_from_kernel() {
+    if os_syscall3(dos_abi::SYS_DISPLAY, dos_abi::DISPLAY_GET_DOS_INIT, 0, 0) != 0 {
+        return;
+    }
+    let ipc = unsafe { core::slice::from_raw_parts(ipc_ptr() as *const u8, 0x9A0) };
+    let d = dos_data();
+    d.country_id = read_u16_le(ipc, 0x10);
+    d.codepage = read_u16_le(ipc, 0x12);
+    d.oem_codepage = read_u16_le(ipc, 0x14);
+    d.keyboard_layout = ipc[0x16];
+    d.upcase_hi.copy_from_slice(&ipc[0x20..0xA0]);
+}
+
+pub(crate) fn ensure_dll_init() {
+    if unsafe { DLL_INITIALIZED } {
+        return;
+    }
+    unsafe { DLL_INITIALIZED = true; }
+    if os_syscall3(dos_abi::SYS_DISPLAY, dos_abi::DISPLAY_GET_DOS_INIT, 0, 0) != 0 {
+        return;
+    }
+    let ipc = unsafe { core::slice::from_raw_parts(ipc_ptr() as *const u8, 0x9A0) };
+    let d = dos_data();
+    d.video_static_info = read_u32_le(ipc, 0x00);
+    d.vbe_mode_list = read_u32_le(ipc, 0x04);
+    let rm_stack_top = read_u32_le(ipc, 0x08);
+    d.vbe_window_ptr = ((dos_abi::ROM_SEG as u32) << 16) | dos_abi::ROM_VBE_WINDOW_OFF as u32;
+    d.vram_max_bytes = dos_abi::SVGA_LFB_MAX_BYTES;
+    d.fb_max_width = read_u16_le(ipc, 0x0C);
+    d.fb_max_height = read_u16_le(ipc, 0x0E);
+    d.locked_stack = dos_abi::SharedLockedStack::new_with_stacks(4096, 0, rm_stack_top as u16);
+    d.country_id = read_u16_le(ipc, 0x10);
+    d.codepage = read_u16_le(ipc, 0x12);
+    d.oem_codepage = read_u16_le(ipc, 0x14);
+    d.keyboard_layout = ipc[0x16];
+    d.current_drive = ipc[0x17];
+    d.last_drive = ipc[0x18];
+    d.upcase_hi.copy_from_slice(&ipc[0x20..0xA0]);
+    d.drive_prefixes.copy_from_slice(&ipc[0xA0..0x6A0]);
+    d.drive_cwds.copy_from_slice(&ipc[0x6A0..0x9A0]);
+    if ipc[0x19] != 0 {
+        let psp = read_u16_le(ipc, 0x1A);
+        d.win16_mode = 1;
+        d.current_psp = psp;
+        d.dta = (u32::from(psp) << 4) + 0x80;
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn dpmi_dispatch(
     frame: &mut TrapFrame,
@@ -3491,6 +3550,7 @@ extern "C" fn dpmi_dispatch(
     raw_esp: u32,
     masked_sp: u32,
 ) -> u32 {
+    ensure_dll_init();
     let vec = (frame.vector & 0xFF) as u8;
     if vec == 0x31 {
         return dpmi_int31(frame, client_ss as u16, raw_esp);

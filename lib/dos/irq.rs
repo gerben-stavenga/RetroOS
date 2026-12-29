@@ -17,11 +17,39 @@ use dos_abi::{
     USER_EV_MOUSE, USER_EV_PIC_SYNC, USER_EV_TICK, USER_EV_VIP, USER_INT_SEL,
 };
 
+const fn default_pm_vectors() -> [u8; 256 * 8] {
+    let mut out = [0u8; 256 * 8];
+    let mut i = 0usize;
+    while i < 256 {
+        let (sel, off): (u16, u32) = match i as u8 {
+            0x16 => (USER_INT_SEL, 0x0808),
+            0x1A => (USER_INT_SEL, 0x0810),
+            0x1C => (USER_INT_SEL, 0x0818),
+            0x28 => (USER_INT_SEL, 0x0820),
+            0x4B => (USER_INT_SEL, 0x0828),
+            v => (ROM_SEL, (ROM_VEC_OFF + v as u16) as u32),
+        };
+        let off_b = off.to_le_bytes();
+        let sel_b = sel.to_le_bytes();
+        let base = i * 8;
+        out[base] = off_b[0];
+        out[base + 1] = off_b[1];
+        out[base + 2] = off_b[2];
+        out[base + 3] = off_b[3];
+        out[base + 4] = sel_b[0];
+        out[base + 5] = sel_b[1];
+        i += 1;
+    }
+    out
+}
+
+const _: () = assert!(core::mem::offset_of!(dos_abi::DosRuntimePage, win16_mode) == 0x1E);
+
 #[unsafe(no_mangle)]
 pub(crate) static mut DOS_DATA: core::mem::MaybeUninit<DosDllData> =
     core::mem::MaybeUninit::zeroed();
 #[unsafe(no_mangle)]
-pub(crate) static mut PM_VECTORS_DATA: [u8; 256 * 8] = [0; 256 * 8];
+pub(crate) static mut PM_VECTORS_DATA: [u8; 256 * 8] = default_pm_vectors();
 #[unsafe(no_mangle)]
 pub(crate) static mut EXC_CTX_DATA: [u8; 256] = [0; 256];
 #[unsafe(no_mangle)]

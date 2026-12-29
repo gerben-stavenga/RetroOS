@@ -57,6 +57,9 @@ pub const DISPLAY_SURFACE_MAP: u32 = 6;
 pub const DISPLAY_SURFACE_PRESENT: u32 = 7;
 /// Select DOS codepage `id` (`arg1`) and install its VGA font into video RAM.
 pub const DISPLAY_SET_CODEPAGE: u32 = 8;
+/// Write initial DOS/Win16 configuration (LowMem addresses, framebuffer max
+/// geometry, locale/upcase table, DFS drive mounts/CWDs, Win16 PSP) into `IPC_VA[0..0x9A0]`.
+pub const DISPLAY_GET_DOS_INIT: u32 = 9;
 
 /// Native paths include the DOS drive mount prefix as well as the guest path.
 /// A 260-byte LFN plus a 126-byte mount prefix must fit without truncation.
@@ -548,6 +551,8 @@ pub struct DosRuntimePage {
     /// The emulated VGA's planar window (`0xA0000..0xC0000`) traps: DOS.DLL
     /// emulates its page faults.
     pub planar_vga: u8,
+    /// Non-zero when this `DOS.DLL` instance serves a Win16 process.
+    pub win16_mode: u8,
     pub event_ring: UserEventRing,
 }
 const _: () = assert!(core::mem::size_of::<DosRuntimePage>() <= 4096);
