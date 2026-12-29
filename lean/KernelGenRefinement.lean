@@ -225,13 +225,9 @@ theorem reload_kernel_root_refines {E : Type} [EntryModel E]
     · intro hfalse; exact absurd hfalse (by simp)
     · intro hfalse; exact absurd hfalse (by simp)
 
-/-- **Main Arbitrary-`kernel_generation` Theorem (`live_paging.refresh_kernel_mappings_for`)**:
-    Works for ANY `ctx.state.paging.kernel_generation` and ANY `ctx.hw.gen` (ALL 3 paging modes)!
-    - If `kernel_generation = ctx.hw.gen`: returns `ok ctx` immediately (no `KernelRootValid` needed).
-    - If `kernel_generation ≠ ctx.hw.gen`: runs `reload_kernel_root` + `flush_tlb_for`, updates
-      `kernel_generation := ctx.hw.gen`, flushes the TLB, and preserves `GenericInv`, `absGenericHw`,
-      `state.paging.mode`, `ring1_regs`, `cr2`, `savedFx`, `savedRegs`, and `hw.gen`! -/
-theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
+/-- Extended version of `refresh_kernel_mappings_for_refines` that also exposes user-half
+    PDE/leaf-PT/PDPT/refs/TLB preservation across a kernel-generation refresh. -/
+theorem refresh_kernel_mappings_for_refines_full {E : Type} [EntryModel E]
     (ctx : arch_x86_core.core_state.Core (GenericHw E))
     (hinv : GenericInv ctx.hw)
     (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) :
@@ -252,13 +248,23 @@ theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
       ctx_out.hw.gen = ctx.hw.gen ∧
       ctx_out.hw.eferLma = ctx.hw.eferLma ∧
       ctx_out.hw.machine = ctx.hw.machine ∧
-      (EntryModel.isPae (E := E) = true → ctx_out.hw.ram ctx_out.hw.rootFrame 5 = ctx.hw.ram ctx.hw.rootFrame 5) := by
+      (EntryModel.isPae (E := E) = true → ctx_out.hw.ram ctx_out.hw.rootFrame 5 = ctx.hw.ram ctx.hw.rootFrame 5) ∧
+      ctx_out.hw.refs = ctx.hw.refs ∧
+      (∀ idx, idx < 786432 → userPde ctx_out.hw idx = userPde ctx.hw idx) ∧
+      (∀ idx, idx < 786432 → EntryModel.isPresent (userPde ctx.hw idx) = true →
+        ctx_out.hw.ram (leafPtFrame ctx_out.hw idx) (leafPtIdx E idx) =
+        ctx.hw.ram (leafPtFrame ctx.hw idx) (leafPtIdx E idx)) ∧
+      (EntryModel.isPae (E := E) = true → ∀ k < 3,
+        present64 (ctx_out.hw.ram ctx_out.hw.rootFrame k) = present64 (ctx.hw.ram ctx.hw.rootFrame k) ∧
+        (ctx_out.hw.ram ctx_out.hw.rootFrame k &&& 0x2#64) = (ctx.hw.ram ctx.hw.rootFrame k &&& 0x2#64)) ∧
+      (∀ a, ctx_out.hw.tlb a = none ∨ ctx_out.hw.tlb a = ctx.hw.tlb a) := by
   unfold arch_x86_core.live_paging.refresh_kernel_mappings_for
   have hgen_r : (GenericHw.hardwareInst E).generation ctx.hw = ok ctx.hw.gen := rfl
   rw [hgen_r, Std.bind_ok]
   by_cases heq : ctx.state.paging.kernel_generation = ctx.hw.gen
   · simp only [heq, ↓reduceIte]
-    exact ⟨ctx, rfl, hinv, rfl, rfl, heq, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    exact ⟨ctx, rfl, hinv, rfl, rfl, heq, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+           fun _ => rfl, rfl, fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => ⟨rfl, rfl⟩, fun _ => Or.inr rfl⟩
   · simp only [heq, ↓reduceIte]
     have hlock : (GenericHw.hardwareInst E).lock ctx.hw = ok () := rfl
     rw [hlock, Std.bind_ok]
@@ -451,13 +457,45 @@ theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
       with ⟨c2, hsync2, habs2, hmode2, hgen2, hr1_2, hsup2, hgdt2, hrel2⟩
     have hrel_fl : SyncHwRel { hw1 with tlb := fun _ => none } c2.hw :=
       { hrel2 with }
+    have hupde2 : ∀ idx, idx < 786432 → userPde (E := E) { c2.hw with tlb := fun _ => none } idx = userPde ctx.hw idx := by
+      intro idx hidx
+      have h21 : userPde (E := E) { c2.hw with tlb := fun _ => none } idx = userPde hw1 idx := by
+        unfold userPde; dsimp only; rw [hrel2.rootFrame]
+        cases hp : EntryModel.isPae (E := E)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          by_cases hlt3 : idx / 1024 < 3
+          · exact (hrel2.ram_root_lt _ hlt3).2.2.2.2 hp
+          · exact hrel2.ram_root_ge _ (by omega)
+        · simp only [↓reduceIte]
+          have hlt3 : idx / 262144 < 3 := by omega
+          obtain ⟨_, hf_eq, hp_eq, _, _⟩ := hrel2.ram_root_lt _ hlt3
+          rw [hp_eq, hf_eq]
+          split_ifs
+          · exact congrFun (hrel2.ram_ne _ (by
+              rw [hrf, hram_pae hp _ (by omega)]
+              exact hinv.pae_pd_not_root hp _ (by omega))) _
+          · rfl
+      exact h21.trans (hupde1 idx hidx)
     refine ⟨{ c2 with hw := { c2.hw with tlb := fun _ => none } }, ?_,
             hrel_fl.preserves_inv_flushed hinv_flushed, habs2.trans habs1, hmode2, hgen2, hr1_2,
             hsup2, hgdt2, hrel2.rootFrame.trans hrf,
             hrel2.cr2.trans hcr2, hrel2.savedFx.trans hsfx, hrel2.savedRegs.trans hsregs,
             hrel2.gen.trans hgen, hrel2.eferLma.trans hefer, hrel2.machine.trans hmach,
             fun hp => by
-              dsimp only; rw [hrel2.rootFrame, hrel2.ram_root_ge 5 (by omega), hrf, hram_pae hp 5 (by omega)]⟩
+              dsimp only; rw [hrel2.rootFrame, hrel2.ram_root_ge 5 (by omega), hrf, hram_pae hp 5 (by omega)],
+            hrel2.refs.trans hrefs, hupde2,
+            fun idx hidx hpde => by
+              dsimp only
+              have hlpf2 : leafPtFrame (E := E) { c2.hw with tlb := fun _ => none } idx = leafPtFrame ctx.hw idx := by
+                unfold leafPtFrame; rw [hupde2 idx hidx]
+              rw [hlpf2]
+              have hnr : leafPtFrame ctx.hw idx ≠ hw1.rootFrame := by rw [hrf]; exact hinv.pt_not_root idx hidx hpde
+              exact (congrFun (hrel2.ram_ne _ hnr) _).trans (hpte1 idx hidx hpde),
+            fun hp k hk => by
+              dsimp only; rw [hrel2.rootFrame]
+              obtain ⟨_, _, hp_eq, hw_eq, _⟩ := hrel2.ram_root_lt k hk
+              rw [hp_eq, hw_eq, hrf, hram_pae hp k (by omega)]; exact ⟨rfl, rfl⟩,
+            fun _ => Or.inl rfl⟩
     unfold arch_x86_core.live_paging.flush_tlb_for
            arch_x86_core.cpu.CpuCapabilities.physical_address_bits
            arch_x86_core.live_paging.reload_cr3
@@ -465,5 +503,33 @@ theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
     rw [hmach1, Std.bind_ok, Std.bind_ok, hsync2, Std.bind_ok]
     dsimp only
     simp [massert, GenericHw.hardwareInst, GenericHw.x86Inst]
+
+/-- **Main Arbitrary-`kernel_generation` Theorem (`live_paging.refresh_kernel_mappings_for`)**:
+    Works for ANY `ctx.state.paging.kernel_generation` and ANY `ctx.hw.gen` (ALL 3 paging modes)! -/
+theorem refresh_kernel_mappings_for_refines {E : Type} [EntryModel E]
+    (ctx : arch_x86_core.core_state.Core (GenericHw E))
+    (hinv : GenericInv ctx.hw)
+    (hkroot : ctx.state.paging.kernel_generation ≠ ctx.hw.gen → KernelRootValid ctx.hw) :
+    ∃ ctx_out,
+      arch_x86_core.live_paging.refresh_kernel_mappings_for (GenericHw.hardwareInst E) EntryModel.inst ctx =
+        ok ctx_out ∧
+      GenericInv ctx_out.hw ∧
+      absGenericHw ctx_out.hw = absGenericHw ctx.hw ∧
+      ctx_out.state.paging.mode = ctx.state.paging.mode ∧
+      ctx_out.state.paging.kernel_generation = ctx.hw.gen ∧
+      ctx_out.state.ring1_regs = ctx.state.ring1_regs ∧
+      ctx_out.state.supply = ctx.state.supply ∧
+      ctx_out.state.gdt = ctx.state.gdt ∧
+      ctx_out.hw.rootFrame = ctx.hw.rootFrame ∧
+      ctx_out.hw.cr2 = ctx.hw.cr2 ∧
+      ctx_out.hw.savedFx = ctx.hw.savedFx ∧
+      ctx_out.hw.savedRegs = ctx.hw.savedRegs ∧
+      ctx_out.hw.gen = ctx.hw.gen ∧
+      ctx_out.hw.eferLma = ctx.hw.eferLma ∧
+      ctx_out.hw.machine = ctx.hw.machine ∧
+      (EntryModel.isPae (E := E) = true → ctx_out.hw.ram ctx_out.hw.rootFrame 5 = ctx.hw.ram ctx.hw.rootFrame 5) := by
+  rcases refresh_kernel_mappings_for_refines_full ctx hinv hkroot
+    with ⟨c, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, _, _, _, _, _⟩
+  exact ⟨c, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩
 
 end KernelGenRefinement

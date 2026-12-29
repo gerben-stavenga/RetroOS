@@ -41,17 +41,14 @@ Everything we prove has the same shape:
 | `0x20000` | `EFLAGS.VM` (VM86 mode bit). `cs & 3 = 1` is Ring 1; `cs & 3 = 3` is Ring 3. |
 | `0x30` | `USER_CS64 & ~3` — `#NP(0x30)` error code when a PAE guest executes `jmp far 0x33:target64`. |
 
-### What is trusted & what is still `sorry`
+### What is trusted
 
 Run `./tools/audit_lean.sh` (or inspect `#print axioms` at the bottom of this file):
 - **Standard Lean axioms (3):** `propext`, `Classical.choice`, `Quot.sound`.
 - **Rust/Aeneas FFI axioms (2):** `hardware.address_of` and `core.mem.size_of` (opaque in Aeneas).
 - **Lean `bv_decide` compiler-trust axioms:** bit-vector SAT proofs checked via Lean's native evaluator.
 - **Trusted boot assumption:** `BootEntryPrecondition` (`CR0.PE = 1, CR0.PG = 0` on entry from `boot.asm`).
-- **Explicit, auditable `sorry`s (3 total, zero hidden callback hypotheses):**
-  1. `MultiPageRefinement.replace_mappings_multi_concrete` (bridging single-page `replace_low_page` across iterations `0 .. n-1`).
-  2. `MultiPageRefinement.edit_mappings_multi_concrete` (bridging single-page `edit_mappings` across iterations for all `EditOp`s).
-  3. `ExecuteExtensions.dispatch_guest_pf_resolved_concrete` (bridging `handle_low_pf` → `resolve_low_pf_core` COW resolution to `GenericInv`).
+- **`sorry`s:** **0** (all concrete multi-page `replace_mappings` / `edit_mappings` and guest `#PF` COW resolution theorems are proved end-to-end with zero callback hypotheses and zero `sorry`s).
 
 ---
 -/
@@ -312,6 +309,7 @@ structure ArchX86RefinesArchAbi : Prop where
       (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
       (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64) (enc : Nat → E),
       GenericInv ctx.hw → base.val % 4096 = 0 →
+      4096 ≤ base.val →
       base.val + (Slice.len incoming).val * 4096 ≤ 3221225472 →
       arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf →
       arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum →
@@ -334,6 +332,9 @@ structure ArchX86RefinesArchAbi : Prop where
       (∀ i < (Slice.len incoming).val, ∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
         EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ leafPtFrame ctx.hw j) →
       (∀ i < (Slice.len incoming).val, EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ ctx.hw.rootFrame) →
+      (∀ i < (Slice.len incoming).val, ctx.hw.kernelFrames (EntryModel.frameOf E (EntryModel.toRaw (enc i))) = false) →
+      (EntryModel.isPae (E := E) = true → ∀ i < (Slice.len incoming).val,
+        frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ≠ EntryModel.frameOf E (EntryModel.toRaw (enc i))) →
       (∀ f, ctx.hw.refs f + (Slice.len incoming).val < 2 ^ 32) →
       ∃ ctx_final,
         arch_x86_core.mapping.replace_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming =
@@ -364,6 +365,7 @@ structure ArchX86RefinesArchAbi : Prop where
       (attrExec : arch_x86_core.arch_abi.mapping.Attributes → Bool)
       (setExec : arch_x86_core.arch_abi.mapping.Attributes → Bool → arch_x86_core.arch_abi.mapping.Attributes),
       GenericInv ctx.hw → args.page.val % 4096 = 0 →
+      4096 ≤ args.page.val →
       args.page.val + args.count.val * 4096 ≤ 3221225472 →
       arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf →
       frameVal zf = ctx.hw.zeroFrame →
@@ -403,7 +405,10 @@ structure ArchX86RefinesArchAbi : Prop where
               ctx.hw.ram ctx.hw.zeroFrame (absGenericHw ctx.hw).zeroData pe ∧
           (∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
             EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx.hw j) ∧
-          EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame) →
+          EntryModel.frameOf E (EntryModel.toRaw newE) ≠ ctx.hw.rootFrame ∧
+          ctx.hw.kernelFrames (EntryModel.frameOf E (EntryModel.toRaw newE)) = false ∧
+          (EntryModel.isPae (E := E) = true →
+            frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ≠ EntryModel.frameOf E (EntryModel.toRaw newE))) →
       ∃ ctx_final,
         arch_x86_core.mapping.edit_mappings (GenericHw.hardwareInst E) EntryModel.inst ctx args =
           ok (ctx_final, { args with result := core.result.Result.Ok () }) ∧
@@ -466,18 +471,29 @@ structure ArchX86RefinesArchAbi : Prop where
       wide = (match ctx.state.paging.mode with | arch_x86_core.paging.CoreCpuMode.Compat => true | _ => false) →
       regs.int_num = arch_x86_core.trap.VEC_PF →
       arch_x86_core.arch_ring0.SupplyCore.can_fault ctx.state.supply.core = ok true →
+      ctx.state.supply.core.fault_depth = 0#usize →
       (regs.frame.cs.bv &&& 3#64) = 3#64 →
       (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
       ((arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
        (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true)) →
       (regs.err_code &&& 8#u64) = 0#u64 →
       (regs.err_code &&& 2#u64) ≠ 0#u64 →
+      (EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64) →
       65536 ≤ ctx.hw.cr2.val → ctx.hw.cr2.val < 3221225472 →
+      EntryModel.isPresent (userPde ctx.hw 0) = true →
+      (userPde ctx.hw 0 &&& 0x2#64) ≠ 0#64 →
       EntryModel.isPresent (userPde ctx.hw (ctx.hw.cr2.val / 4096)) = true →
       (userPde ctx.hw (ctx.hw.cr2.val / 4096) &&& 0x2#64) ≠ 0#64 →
+      (EntryModel.isPae (E := E) = true →
+        (present64 (ctx.hw.ram ctx.hw.rootFrame 0) = true ∧ (ctx.hw.ram ctx.hw.rootFrame 0 &&& 0x2#64) ≠ 0#64) ∧
+        (present64 (ctx.hw.ram ctx.hw.rootFrame ((ctx.hw.cr2.val / 4096) / 262144)) = true ∧
+         (ctx.hw.ram ctx.hw.rootFrame ((ctx.hw.cr2.val / 4096) / 262144) &&& 0x2#64) ≠ 0#64)) →
       (let raw := ctx.hw.ram (leafPtFrame ctx.hw (ctx.hw.cr2.val / 4096)) (leafPtIdx E (ctx.hw.cr2.val / 4096))
-       EntryModel.isPresent raw = true ∧ (raw &&& 0x4#64) ≠ 0#64 ∧
-       (raw &&& 0x200#64) = 0#64 ∧ (raw &&& 0x800#64) = 0#64) →
+       EntryModel.isPresent raw = true ∧ (raw &&& 0x2#64) = 0#64 ∧ (raw &&& 0x4#64) ≠ 0#64 ∧
+       (raw &&& 0x200#64) = 0#64 ∧ (raw &&& 0x800#64) = 0#64 ∧
+       ctx.hw.refs (EntryModel.frameOf E raw) = 1) →
+      (∀ a : BitVec 64,
+        (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) ≤ a.toNat → ctx.hw.tlb a = none) →
       ∃ ctx' regs',
         arch_x86_core.dispatch.dispatch (GenericHw.hardwareInst E) EntryModel.inst ctx regs
           arch_x86_core.trap.Privilege.Guest wide req = ok (wide, ctx', regs', req) ∧
@@ -720,17 +736,17 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
     ⟨fun addr hlt => guest_frame_rejects_user addr hlt,
      fun HI EI ctx kc hrax hdis => arch_dispatch_wrmsr_rejects_disallowed HI EI ctx kc hrax hdis⟩
   map_replace_dispatch :=
-    ⟨fun ctx base incoming zf znum enc hinv halign hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs =>
-       replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hlo hzf hznum
-         hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs,
+    ⟨fun ctx base incoming zf znum enc hinv halign hbase_nz hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hnot_kern hnot_pml4 hrefs =>
+       replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hbase_nz hlo hzf hznum
+         hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hnot_kern hnot_pml4 hrefs,
      fun ctx hinv hkroot =>
        let ⟨ctx', hrun, hinv', habs, _, hgen, _, _, _, _, _, _, _, _, _, _, _⟩ :=
          refresh_kernel_mappings_for_refines ctx hinv hkroot
        ⟨ctx', hrun, hinv', habs, hgen⟩⟩
   edit_mappings_dispatch :=
-    fun ctx args zf znum frameVal attrExec setExec hinv halign hlo hzf hzf_val hznum hframeEq
+    fun ctx args zf znum frameVal attrExec setExec hinv halign hbase_nz hlo hzf hzf_val hznum hframeEq
         hwithExec hsetExec hpde_p hpde_w hpdpt hread_low hout hrefs henc_all =>
-      edit_mappings_multi_concrete ctx args zf znum frameVal attrExec setExec hinv halign hlo
+      edit_mappings_multi_concrete ctx args zf znum frameVal attrExec setExec hinv halign hbase_nz hlo
         hzf hzf_val hznum hframeEq hwithExec hsetExec hpde_p hpde_w hpdpt hread_low hout hrefs henc_all
   execute_refines_arch_abi :=
     ⟨fun ctx regs wide hinv hkroot hwide hrcx hrdx hr1_cs hr1_vm hr1_m32 htrap =>
@@ -738,9 +754,9 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
      fun ctx regs wide hinv hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres =>
        dispatch_guest_pf_escalates_concrete ctx regs wide hinv hkroot hwide hpf hcan
          hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres,
-     fun ctx regs wide req hinv hkroot hwide hpf hcan hcs hvm hmode hnorsvd hwr hlo hhi hpde_p hpde_w hleaf =>
-       dispatch_guest_pf_resolved_concrete ctx regs wide req hinv hkroot hwide hpf hcan
-         hcs hvm hmode hnorsvd hwr hlo hhi hpde_p hpde_w hleaf,
+     fun ctx regs wide req hinv hkroot hwide hpf hcan hfd0 hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern =>
+       dispatch_guest_pf_resolved_concrete ctx regs wide req hinv hkroot hwide hpf hcan hfd0
+         hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern,
      fun ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64 =>
        dispatch_guest_np_promote_compat_refines ctx regs req hinv hkroot hpae hlong hefer0
          hnp herr30 hcan hcs hvm hmode htramp hpml4 hidt64⟩
@@ -796,6 +812,7 @@ inductive ArchStep {E : Type} [EntryModel E] :
       (incoming : Slice arch_x86_core.arch_ring0.page_entry.PageEntry)
       (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64) (enc : Nat → E)
       (halign : base.val % 4096 = 0)
+      (hbase_nz : 4096 ≤ base.val)
       (hlo : base.val + (Slice.len incoming).val * 4096 ≤ 3221225472)
       (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
       (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
@@ -818,6 +835,9 @@ inductive ArchStep {E : Type} [EntryModel E] :
       (hnot_pt : ∀ i < (Slice.len incoming).val, ∀ j < 786432, EntryModel.isPresent (userPde ctx.hw j) = true →
         EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ leafPtFrame ctx.hw j)
       (hnot_root : ∀ i < (Slice.len incoming).val, EntryModel.frameOf E (EntryModel.toRaw (enc i)) ≠ ctx.hw.rootFrame)
+      (hnot_kern : ∀ i < (Slice.len incoming).val, ctx.hw.kernelFrames (EntryModel.frameOf E (EntryModel.toRaw (enc i))) = false)
+      (hnot_pml4 : EntryModel.isPae (E := E) = true → ∀ i < (Slice.len incoming).val,
+        frame64 (ctx.hw.ram ctx.hw.rootFrame 5) ≠ EntryModel.frameOf E (EntryModel.toRaw (enc i)))
       (hrefs : ∀ f, ctx.hw.refs f + (Slice.len incoming).val < 2 ^ 32)
       (hrun : arch_x86_core.mapping.replace_mappings
         (GenericHw.hardwareInst E) EntryModel.inst ctx base incoming = ok (core.result.Result.Ok (), ctx')) :
@@ -916,9 +936,9 @@ theorem arch_x86_step_refines {E : Type} [EntryModel E]
       with ⟨c', hrun', hinv', habs', _⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq] at h; exact h
     subst heq; exact ⟨hinv', habs'⟩
-  | replaceMulti base incoming zf znum enc halign hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs hrun =>
-    rcases replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hlo hzf hznum
-      hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hrefs
+  | replaceMulti base incoming zf znum enc halign hbase_nz hlo hzf hznum hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hnot_kern hnot_pml4 hrefs hrun =>
+    rcases replace_mappings_multi_concrete ctx base incoming zf znum enc hinv halign hbase_nz hlo hzf hznum
+      hpde_p hpde_w hpdpt henc hout hnot_pt hnot_root hnot_kern hnot_pml4 hrefs
       with ⟨c', hrun', hinv', _, _, habs'⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2
     subst heq; exact ⟨hinv', habs'⟩

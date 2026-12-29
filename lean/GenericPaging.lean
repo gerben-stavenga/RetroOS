@@ -933,6 +933,61 @@ lemma GenericHw.hwWalk_eq_walkMode {E : Type} [EntryModel E] (hw : GenericHw E)
   unfold GenericHw.hwWalk walkMode
   rw [hinv.cr4_pae_matches]
 
+/-- Mask out cached TLB entries outside the recursive page-table window
+    (`[0xC000_0000, 0xC040_0000)` in Legacy, `[0xC000_0000, 0xC060_4000)` in PAE/Compat).
+    Translations inside this window depend ONLY on `rootFrame` and PAE PDs (`k < 4`),
+    never on user leaf PTs, so `GenericInv hw.maskUserTlb` is invariant across leaf PT writes! -/
+def GenericHw.maskUserTlb {E : Type} [EntryModel E] (hw : GenericHw E) : GenericHw E :=
+  { hw with tlb := fun a =>
+      if 3221225472 ≤ a.toNat ∧
+         a.toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776)
+      then hw.tlb a else none }
+
+lemma GenericInv.toMaskUserTlb {E : Type} [EntryModel E] {hw : GenericHw E}
+    (hinv : GenericInv hw) : GenericInv hw.maskUserTlb :=
+  { hinv with
+    tlb_coherent := fun va acc frame perms htlb => by
+      dsimp only [GenericHw.maskUserTlb] at htlb
+      by_cases hwin : 3221225472 ≤ (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat ∧
+          (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat <
+            (if EntryModel.isPae (E := E) then 3227533312 else 3225419776)
+      · simp only [hwin, and_self, ↓reduceIte] at htlb
+        exact hinv.tlb_coherent va acc frame perms htlb
+      · simp only [hwin, ↓reduceIte] at htlb; exact absurd htlb (by simp) }
+
+/-- Hardware MMU translation (`hw.mmuTranslate`) equals `walkMode E` on any recursive
+    page-table address inside the window whenever `GenericInv hw.maskUserTlb` holds. -/
+lemma GenericHw.mmuTranslate_eq_walkMode_hi {E : Type} [EntryModel E] (hw : GenericHw E)
+    (hinv : GenericInv hw.maskUserTlb) (va : BitVec 32) (acc : Access)
+    (hlo : 3221225472 ≤ va.toNat)
+    (hhi : va.toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776)) :
+    hw.mmuTranslate va acc = walkMode E hw.physMem hw.rootFrame va acc := by
+  have hwin : 3221225472 ≤ (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat ∧
+      (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat <
+        (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
+    have hbv1 : ∀ x : BitVec 32, 3221225472#32 ≤ x →
+        3221225472#64 ≤ (BitVec.setWidth 64 x &&& 0xFFFF_FFFF_FFFF_F000#64) := by
+      clear * -; bv_decide
+    have hbv2 : ∀ x : BitVec 32, (BitVec.setWidth 64 x &&& 0xFFFF_FFFF_FFFF_F000#64) ≤ BitVec.setWidth 64 x := by
+      clear * -; bv_decide
+    have h1 := hbv1 va hlo
+    have h2 := hbv2 va
+    change 3221225472 ≤ (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat at h1
+    change (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64).toNat ≤ (BitVec.setWidth 64 va).toNat at h2
+    have hsw : (BitVec.setWidth 64 va).toNat = va.toNat := by
+      rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (by have := va.isLt; omega)]
+    omega
+  unfold GenericHw.mmuTranslate; dsimp only
+  cases htlb : hw.tlb (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64) with
+  | none => exact hw.maskUserTlb.hwWalk_eq_walkMode hinv va acc
+  | some fp =>
+    rcases fp with ⟨frame, perms⟩
+    dsimp only
+    have htlb' : hw.maskUserTlb.tlb (BitVec.setWidth 64 va &&& 0xFFFF_FFFF_FFFF_F000#64) = some (frame, perms) := by
+      dsimp only [GenericHw.maskUserTlb]; simp only [hwin, and_self, ↓reduceIte, htlb]
+    rw [hinv.tlb_coherent va acc frame perms htlb']
+    exact hw.maskUserTlb.hwWalk_eq_walkMode hinv va acc
+
 /-- Hardware MMU translation (`hw.mmuTranslate`, TLB-first + `CR4.PAE`) equals `walkMode E` whenever `GenericInv hw` holds. -/
 lemma GenericHw.mmuTranslate_eq_walkMode {E : Type} [EntryModel E] (hw : GenericHw E)
     (hinv : GenericInv hw) (va : BitVec 32) (acc : Access) :
@@ -950,12 +1005,9 @@ lemma GenericHw.mmuTranslate_eq_walkMode {E : Type} [EntryModel E] (hw : Generic
 -- 5. Generic Recursive `load_entry` & `swap_entry` (Proved ONCE for ALL `E`!)
 -- ============================================================================
 
-/-- **Theorem 1 (`live_paging.load_entry` Generic over `E`)**:
-    For ANY `[EntryModel E]`, `live_paging.load_entry` at user leaf `index < 786432`
-    reads `(leafPtFrame hw index, leafPtIdx E index)` via `walkMode E`! -/
-theorem load_leaf_entry_generic {E : Type} [EntryModel E]
+theorem load_leaf_entry_generic_hi {E : Type} [EntryModel E]
     (hw : GenericHw E) (index : Std.Usize)
-    (hinv : GenericInv hw) (hidx : index.val < 786432)
+    (hinv : GenericInv hw.maskUserTlb) (hidx : index.val < 786432)
     (hpde_p : EntryModel.isPresent (userPde hw index.val) = true)
     (hpde_w : (userPde hw index.val &&& 0x2#64) ≠ 0#64)
     (hpdpt_pw : EntryModel.isPae (E := E) = true →
@@ -969,47 +1021,76 @@ theorem load_leaf_entry_generic {E : Type} [EntryModel E]
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     exact congrArg (· % 2 ^ 32) haddr_val
-  have hwalk := hinv.walk_leaf_slot index.val ring0Read hidx hpde_p hpde_w hpdpt_pw (Or.inl rfl)
+  have haddr_hi : 3221225472 ≤ (BitVec.setWidth 32 addr.bv).toNat := by
+    rw [haddr_bv, BitVec.toNat_ofNat]
+    have heb : EntryModel.entryBytes E ≤ 8 := by unfold EntryModel.entryBytes; split_ifs <;> omega
+    have hlt : 3221225472 + index.val * EntryModel.entryBytes E < 2 ^ 32 := by
+      have : index.val * EntryModel.entryBytes E ≤ 786432 * 8 := Nat.mul_le_mul (by omega) heb
+      omega
+    rw [Nat.mod_eq_of_lt hlt]; omega
+  have haddr_lt : (BitVec.setWidth 32 addr.bv).toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
+    rw [haddr_bv, BitVec.toNat_ofNat]
+    cases hp : EntryModel.isPae (E := E)
+    · have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
+      rw [heb, Nat.mod_eq_of_lt (by omega)]; simp; omega
+    · have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
+      rw [heb, Nat.mod_eq_of_lt (by omega)]; simp; omega
+  have hwalk : walkMode E hw.physMem hw.rootFrame
+      (BitVec.ofNat 32 (3221225472 + index.val * EntryModel.entryBytes E)) ring0Read =
+      some (leafPtFrame hw index.val, BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)) :=
+    hinv.walk_leaf_slot index.val ring0Read hidx hpde_p hpde_w hpdpt_pw (Or.inl rfl)
   unfold arch_x86_core.live_paging.load_entry
   simp only [GenericHw.hardwareInst]
   rw [hslot, bind_ok]
   unfold arch_x86_core.live_paging.read_entry_at
   rw [EntryModel.is_pae_eq]
+  have hpae : hw.paeEnabled = EntryModel.isPae E := hinv.cr4_pae_matches
   cases hp : EntryModel.isPae (E := E)
-  · -- Entry32 (`load_u32` via `walkLegacy`)
-    have hload32 : (GenericHw.x86Inst E).load core.marker.CopyU32 hw addr = hw.readU32 addr := by
-      unfold GenericHw.x86Inst GenericHw.load; simp [hinv.cr4_pae_matches, hp]
+  · have hload32 : (GenericHw.x86Inst E).load core.marker.CopyU32 hw addr = hw.readU32 addr := by
+      unfold GenericHw.x86Inst GenericHw.load; simp [hpae, hp]
     have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
     have hepp : EntryModel.epp E = 1024 := by simp [EntryModel.epp, hp]
     have hoff : (BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)).toNat / 4 =
         leafPtIdx E index.val := by
       rw [heb, BitVec.toNat_ofNat]; unfold leafPtIdx; rw [hepp]; omega
     simp only [hload32, GenericHw.readU32]
-    rw [hw.mmuTranslate_eq_walkMode hinv, haddr_bv, hwalk]; dsimp only; rw [hoff]
+    rw [hw.mmuTranslate_eq_walkMode_hi hinv _ _ haddr_hi haddr_lt, haddr_bv, hwalk]; dsimp only; rw [hoff]
     simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, EntryModel.from_raw_eq]
-    have hhi := hinv.ram_hi_zero hp (leafPtFrame hw index.val) (leafPtIdx E index.val)
+    have hhi : (hw.ram (leafPtFrame hw index.val) (leafPtIdx E index.val) &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 :=
+      hinv.ram_hi_zero hp (leafPtFrame hw index.val) (leafPtIdx E index.val)
     have hmask : ∀ x : BitVec 64, (x &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 →
         BitVec.setWidth 64 (BitVec.setWidth 32 x) = x := by bv_decide
     change ok (EntryModel.ofRaw (BitVec.setWidth 64 (BitVec.setWidth 32 (hw.ram (leafPtFrame hw index.val) (leafPtIdx E index.val))))) = _
     rw [hmask _ hhi]
-  · -- Entry64 (`load_u64` via `walkNormalRoot` = `walkPae` = `walkLong4` low)
-    have hload64 : (GenericHw.x86Inst E).load core.marker.CopyU64 hw addr = hw.readU64 addr := by
-      unfold GenericHw.x86Inst GenericHw.load; simp [hinv.cr4_pae_matches, hp]
+  · have hload64 : (GenericHw.x86Inst E).load core.marker.CopyU64 hw addr = hw.readU64 addr := by
+      unfold GenericHw.x86Inst GenericHw.load; simp [hpae, hp]
     have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
     have hepp : EntryModel.epp E = 512 := by simp [EntryModel.epp, hp]
     have hoff : (BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)).toNat / 8 =
         leafPtIdx E index.val := by
       rw [heb, BitVec.toNat_ofNat]; unfold leafPtIdx; rw [hepp]; omega
     simp only [hload64, GenericHw.readU64]
-    rw [hw.mmuTranslate_eq_walkMode hinv, haddr_bv, hwalk]; dsimp only; rw [hoff]
+    rw [hw.mmuTranslate_eq_walkMode_hi hinv _ _ haddr_hi haddr_lt, haddr_bv, hwalk]; dsimp only; rw [hoff]
     simp only [↓reduceIte, bind_ok, EntryModel.from_raw_eq]
 
-/-- **Theorem 2 (`live_paging.swap_entry` Generic over `E`)**:
-    For ANY `[EntryModel E]`, `live_paging.swap_entry` at user leaf `index < 786432`
-    atomically swaps ONLY `(leafPtFrame hw index, leafPtIdx E index)` via `walkMode E`! -/
-theorem swap_leaf_entry_generic {E : Type} [EntryModel E]
-    (hw : GenericHw E) (index : Std.Usize) (newE : E)
+/-- **Theorem 1 (`live_paging.load_entry` Generic over `E`)**:
+    For ANY `[EntryModel E]`, `live_paging.load_entry` at user leaf `index < 786432`
+    reads `(leafPtFrame hw index, leafPtIdx E index)` via `walkMode E`! -/
+theorem load_leaf_entry_generic {E : Type} [EntryModel E]
+    (hw : GenericHw E) (index : Std.Usize)
     (hinv : GenericInv hw) (hidx : index.val < 786432)
+    (hpde_p : EntryModel.isPresent (userPde hw index.val) = true)
+    (hpde_w : (userPde hw index.val &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true →
+      present64 (hw.ram hw.rootFrame (index.val / 262144)) = true ∧
+      (hw.ram hw.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64) :
+    arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) hw index =
+    ok (EntryModel.ofRaw (hw.ram (leafPtFrame hw index.val) (leafPtIdx E index.val))) :=
+  load_leaf_entry_generic_hi hw index hinv.toMaskUserTlb hidx hpde_p hpde_w hpdpt_pw
+
+theorem swap_leaf_entry_generic_hi {E : Type} [EntryModel E]
+    (hw : GenericHw E) (index : Std.Usize) (newE : E)
+    (hinv : GenericInv hw.maskUserTlb) (hidx : index.val < 786432)
     (hpde_p : EntryModel.isPresent (userPde hw index.val) = true)
     (hpde_w : (userPde hw index.val &&& 0x2#64) ≠ 0#64)
     (hpdpt_pw : EntryModel.isPae (E := E) = true →
@@ -1027,20 +1108,36 @@ theorem swap_leaf_entry_generic {E : Type} [EntryModel E]
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
     exact congrArg (· % 2 ^ 32) haddr_val
-  have hwalk := hinv.walk_leaf_slot index.val ring0Write hidx hpde_p hpde_w hpdpt_pw (Or.inr rfl)
+  have haddr_hi : 3221225472 ≤ (BitVec.setWidth 32 addr.bv).toNat := by
+    rw [haddr_bv, BitVec.toNat_ofNat]
+    have heb : EntryModel.entryBytes E ≤ 8 := by unfold EntryModel.entryBytes; split_ifs <;> omega
+    have hlt : 3221225472 + index.val * EntryModel.entryBytes E < 2 ^ 32 := by
+      have : index.val * EntryModel.entryBytes E ≤ 786432 * 8 := Nat.mul_le_mul (by omega) heb
+      omega
+    rw [Nat.mod_eq_of_lt hlt]; omega
+  have haddr_lt : (BitVec.setWidth 32 addr.bv).toNat < (if EntryModel.isPae (E := E) then 3227533312 else 3225419776) := by
+    rw [haddr_bv, BitVec.toNat_ofNat]
+    cases hp : EntryModel.isPae (E := E)
+    · have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
+      rw [heb, Nat.mod_eq_of_lt (by omega)]; simp; omega
+    · have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
+      rw [heb, Nat.mod_eq_of_lt (by omega)]; simp; omega
+  have hwalk : walkMode E hw.physMem hw.rootFrame
+      (BitVec.ofNat 32 (3221225472 + index.val * EntryModel.entryBytes E)) ring0Write =
+      some (leafPtFrame hw index.val, BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)) :=
+    hinv.walk_leaf_slot index.val ring0Write hidx hpde_p hpde_w hpdpt_pw (Or.inr rfl)
   unfold arch_x86_core.live_paging.swap_entry
   simp only [GenericHw.hardwareInst]
   rw [hslot, bind_ok, EntryModel.is_pae_eq]
   cases hp : EntryModel.isPae (E := E)
-  · -- Entry32 (`swap_u32` via `walkLegacy`)
-    have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
+  · have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
     have hepp : EntryModel.epp E = 1024 := by simp [EntryModel.epp, hp]
     have hoff : (BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)).toNat / 4 =
         leafPtIdx E index.val := by
       rw [heb, BitVec.toNat_ofNat]; unfold leafPtIdx; rw [hepp]; omega
     simp only [Bool.false_eq_true, ↓reduceIte, EntryModel.raw_eq, GenericHw.x86Inst, GenericHw.swapU32,
                bind_ok, lift]
-    rw [hw.mmuTranslate_eq_walkMode hinv, haddr_bv, hwalk]; dsimp only; rw [hoff]
+    rw [hw.mmuTranslate_eq_walkMode_hi hinv _ _ haddr_hi haddr_lt, haddr_bv, hwalk]; dsimp only; rw [hoff]
     simp only [bind_ok, EntryModel.from_raw_eq]
     have hmask : ∀ x : BitVec 64, (x &&& 0xFFFF_FFFF_0000_0000#64) = 0#64 →
         BitVec.setWidth 64 (BitVec.setWidth 32 x) = x := by bv_decide
@@ -1050,15 +1147,32 @@ theorem swap_leaf_entry_generic {E : Type} [EntryModel E]
       hmask _ (hinv.ram_hi_zero hp ptF ptI)
     simp only [ptF, ptI] at hnew_w hold_w ⊢
     simp [hnew_w, hold_w]
-  · -- Entry64 (`swap_u64` via `walkNormalRoot` = `walkPae` = `walkLong4` low)
-    have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
+  · have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
     have hepp : EntryModel.epp E = 512 := by simp [EntryModel.epp, hp]
     have hoff : (BitVec.ofNat 12 (leafPtIdx E index.val * EntryModel.entryBytes E)).toNat / 8 =
         leafPtIdx E index.val := by
       rw [heb, BitVec.toNat_ofNat]; unfold leafPtIdx; rw [hepp]; omega
     simp only [↓reduceIte, EntryModel.raw_eq, GenericHw.x86Inst, GenericHw.swapU64, bind_ok]
-    rw [hw.mmuTranslate_eq_walkMode hinv, haddr_bv, hwalk]; dsimp only; rw [hoff]
+    rw [hw.mmuTranslate_eq_walkMode_hi hinv _ _ haddr_hi haddr_lt, haddr_bv, hwalk]; dsimp only; rw [hoff]
     simp [EntryModel.from_raw_eq, ptF, ptI]
+
+/-- **Theorem 2 (`live_paging.swap_entry` Generic over `E`)**:
+    For ANY `[EntryModel E]`, `live_paging.swap_entry` at user leaf `index < 786432`
+    atomically swaps ONLY `(leafPtFrame hw index, leafPtIdx E index)` via `walkMode E`! -/
+theorem swap_leaf_entry_generic {E : Type} [EntryModel E]
+    (hw : GenericHw E) (index : Std.Usize) (newE : E)
+    (hinv : GenericInv hw) (hidx : index.val < 786432)
+    (hpde_p : EntryModel.isPresent (userPde hw index.val) = true)
+    (hpde_w : (userPde hw index.val &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true →
+      present64 (hw.ram hw.rootFrame (index.val / 262144)) = true ∧
+      (hw.ram hw.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64) :
+    let ptF := leafPtFrame hw index.val
+    let ptI := leafPtIdx E index.val
+    arch_x86_core.live_paging.swap_entry (GenericHw.hardwareInst E) hw index newE =
+    ok (EntryModel.ofRaw (hw.ram ptF ptI),
+        { hw with ram := fun f i => if f = ptF ∧ i = ptI then EntryModel.toRaw newE else hw.ram f i }) :=
+  swap_leaf_entry_generic_hi hw index newE hinv.toMaskUserTlb hidx hpde_p hpde_w hpdpt_pw
 
 -- ============================================================================
 -- 6. Mode-Generic End-to-End ABI Theorems (ONE Proof for ALL 3 Paging Modes!)
@@ -1490,18 +1604,17 @@ theorem cow_leaf_shared_refines_generic {E : Type} [EntryModel E]
         (by intro heq; subst heq; rw [hnew_not_shared] at hf; exact Bool.false_ne_true hf)
     · exact hzero_eq
 
-/-- **Theorem 5 (Mode-Generic `mapping.replace_low_page` Refinement — ALL 4 Ownership Cases, ALL 3 MODES!)**:
-    For ANY `[EntryModel E]` (`Entry32` Legacy, `Entry64` PAE, `Entry64` Compat/Long),
-    executing the actual Aeneas-extracted `arch_x86_core.mapping.replace_low_page`
-    across ALL 4 ownership combinations (`owned_backing = none / some frame` × outgoing
-    `owns_frame = false / true`) updates `absGenericHw` ONLY at `index * 4096` to
-    `decodeLeafPte newEntry`! -/
-theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
+/-- **Theorem 5a (Mode-Generic `mapping.replace_low_page` Refinement under `maskUserTlb` —
+    for multi-page loops before the final TLB flush)**:
+    Same as `replace_low_page_refines_generic`, but only requires `GenericInv ctx1.hw.maskUserTlb`
+    (since `replace_low_page` only touches kernel/recursive addresses `≥ 0xC000_0000`) and also
+    exposes `state`, `cr0`, `kernelFrames`, and `refs` bounds `±1` for multi-page induction. -/
+theorem replace_low_page_refines_generic_hi {E : Type} [EntryModel E]
     (ctx ctx1 : arch_x86_core.core_state.Core (GenericHw E))
     (page : arch_x86_core.arch_abi.mapping.UserPage)
     (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
     (newE : E) (index : Std.Usize) (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
-    (hinv : GenericInv ctx1.hw) (hidx : index.val < 786432)
+    (hinv : GenericInv ctx1.hw.maskUserTlb) (hidx : index.val < 786432)
     (hpde_p : EntryModel.isPresent (userPde ctx1.hw index.val) = true)
     (hpde_w : (userPde ctx1.hw index.val &&& 0x2#64) ≠ 0#64)
     (hpdpt_pw : EntryModel.isPae (E := E) = true →
@@ -1514,7 +1627,6 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
     (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
     (hprep : arch_x86_core.paging.prepare_tables EntryModel.inst (GenericHw.hardwareInst E) ctx index znum =
       ok (true, ctx1))
-    -- Outgoing frame has `refs > 1` when owned (so `release_page` decrements without retiring)
     (hout_refs : ((EntryModel.isPresent (ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val)) ||
                    ((ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val) &&& 0x400#64) != 0#64)) &&
                   !((ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val) &&& 0x800#64) != 0#64)) = true →
@@ -1533,7 +1645,11 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
        ctx_final.hw.sharedResources = ctx1.hw.sharedResources ∧
        ctx_final.hw.machine = ctx1.hw.machine ∧
        ctx_final.hw.cr4 = ctx1.hw.cr4 ∧
-       ctx_final.hw.tlb = ctx1.hw.tlb) ∧
+       ctx_final.hw.tlb = ctx1.hw.tlb ∧
+       ctx_final.hw.cr0 = ctx1.hw.cr0 ∧
+       ctx_final.hw.kernelFrames = ctx1.hw.kernelFrames ∧
+       ctx_final.state = ctx1.state ∧
+       (∀ f, ctx1.hw.refs f - 1 ≤ ctx_final.hw.refs f ∧ ctx_final.hw.refs f ≤ ctx1.hw.refs f + 1)) ∧
       (absGenericHw ctx_final.hw).spaces () (BitVec.ofNat 64 (index.val * 4096)) =
         decodeLeafPte ctx1.hw (EntryModel.toRaw newE) ∧
       ∀ va : BitVec 64, va ≠ BitVec.ofNat 64 (index.val * 4096) →
@@ -1617,9 +1733,10 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
           have hptF_eq : leafPtFrame hw' (va.toNat / 4096) = leafPtFrame ctx1.hw (va.toNat / 4096) := by
             unfold leafPtFrame; rw [hpde_eq (va.toNat / 4096) hv.2]
           have hneq := hinv.pt_unique index.val (va.toNat / 4096) hidx hv.2 hne_idx hpde_p hpj
+          dsimp only [GenericHw.maskUserTlb, leafPtFrame, userPde] at hneq
           have hpte_eq : hw'.ram (leafPtFrame ctx1.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)) =
               ctx1.hw.ram (leafPtFrame ctx1.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)) := by
-            rw [hram']; dsimp only [ptF, ptI]; simp only [hneq, ↓reduceIte]
+            rw [hram']; dsimp only [ptF, ptI, leafPtFrame, userPde]; simp only [hneq, ↓reduceIte]
           have hdata_eq : hw'.ram (EntryModel.frameOf E (ctx1.hw.ram (leafPtFrame ctx1.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)))) =
               ctx1.hw.ram (EntryModel.frameOf E (ctx1.hw.ram (leafPtFrame ctx1.hw (va.toNat / 4096)) (leafPtIdx E (va.toNat / 4096)))) :=
             hram_other _ (hinv.pt_not_data index.val (va.toNat / 4096) hidx hv.2 hpde_p hpj)
@@ -1661,7 +1778,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
       ok (core.ops.control_flow.ControlFlow.Continue newE) := rfl
   rcases howned_cases with hno | ⟨incPf, incF, hinc, hinc_num⟩
   · -- Case A: incoming unowned (`owned_backing = none`)
-    have hsw := swap_leaf_entry_generic ctx1.hw index newE hinv hidx hpde_p hpde_w hpdpt_pw
+    have hsw := swap_leaf_entry_generic_hi ctx1.hw index newE hinv hidx hpde_p hpde_w hpdpt_pw
     let hw_sw : GenericHw E :=
       { ctx1.hw with ram := fun f i => if f = ptF ∧ i = ptI then newRaw else ctx1.hw.ram f i }
     by_cases hout : ((EntryModel.isPresent oldRaw || ((oldRaw &&& 0x400#64) != 0#64)) &&
@@ -1669,7 +1786,10 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
     · -- A1: outgoing owned (`refs > 1`)
       have hgt : hw_sw.refs oldF > 1 := hout_refs hout
       let hw_fin : GenericHw E := { hw_sw with refs := fun f => if f = oldF then ctx1.hw.refs f - 1 else ctx1.hw.refs f }
-      refine ⟨{ ctx1 with hw := hw_fin }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_fin rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_fin }, ?_,
+              ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+               fun f => by dsimp only [hw_fin]; split_ifs <;> omega⟩,
+              habs_update hw_fin rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1682,7 +1802,9 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
       simp [hown_out, hout, hpage_out, arch_x86_core.paging.release_page,
             GenericHw.hardwareInst, GenericHw.frameRefsInst, hgt, hw_fin, hw_sw, ptF, ptI, oldF, oldRaw, newRaw]
     · -- A2: outgoing unowned
-      refine ⟨{ ctx1 with hw := hw_sw }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_sw rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_sw }, ?_,
+              ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun f => by dsimp only [hw_sw]; omega⟩,
+              habs_update hw_sw rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1696,7 +1818,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
   · -- Case B: incoming owned (`owned_backing = some incPf`)
     let hw_ret : GenericHw E :=
       { ctx1.hw with refs := fun f => if f = incF.bv then ctx1.hw.refs f + 1 else ctx1.hw.refs f }
-    have hinv_ret : GenericInv hw_ret :=
+    have hinv_ret : GenericInv hw_ret.maskUserTlb :=
       { walk_leaf_slot := hinv.walk_leaf_slot
         ram_hi_zero    := hinv.ram_hi_zero
         pt_not_root    := hinv.pt_not_root
@@ -1706,7 +1828,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
         pt_not_data    := hinv.pt_not_data
         pt_unique      := hinv.pt_unique
         refs_lt_max    := fun f => by
-          dsimp only [hw_ret]; split_ifs
+          dsimp only [GenericHw.maskUserTlb, hw_ret]; split_ifs
           · exact hrefs_room f
           · exact hinv.refs_lt_max f
         root_not_zero   := hinv.root_not_zero
@@ -1726,7 +1848,7 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
         kernel_not_data := hinv.kernel_not_data
         pae_pml4_mapped := hinv.pae_pml4_mapped
         pae_pml4_disjoint := hinv.pae_pml4_disjoint }
-    have hsw := swap_leaf_entry_generic hw_ret index newE hinv_ret hidx hpde_p hpde_w hpdpt_pw
+    have hsw := swap_leaf_entry_generic_hi hw_ret index newE hinv_ret hidx hpde_p hpde_w hpdpt_pw
     let hw_sw : GenericHw E :=
       { hw_ret with ram := fun f i => if f = ptF ∧ i = ptI then newRaw else ctx1.hw.ram f i }
     by_cases hout : ((EntryModel.isPresent oldRaw || ((oldRaw &&& 0x400#64) != 0#64)) &&
@@ -1736,7 +1858,10 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
         have h0 := hout_refs hout
         dsimp only [hw_sw, hw_ret, oldF, oldRaw, ptF, ptI]; split_ifs <;> omega
       let hw_fin : GenericHw E := { hw_sw with refs := fun f => if f = oldF then hw_sw.refs f - 1 else hw_sw.refs f }
-      refine ⟨{ ctx1 with hw := hw_fin }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_fin rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_fin }, ?_,
+              ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+               fun f => by dsimp only [hw_fin, hw_sw, hw_ret]; split_ifs <;> omega⟩,
+              habs_update hw_fin rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1754,7 +1879,10 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
       simp [hown_out, hout, hpage_out, arch_x86_core.paging.release_page,
             GenericHw.hardwareInst, GenericHw.frameRefsInst, hgt, hw_fin, hw_sw, hptF_ret, ptF, ptI, oldF, oldRaw, newRaw]; rfl
     · -- B2: incoming owned, outgoing unowned
-      refine ⟨{ ctx1 with hw := hw_sw }, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, habs_update hw_sw rfl rfl rfl⟩
+      refine ⟨{ ctx1 with hw := hw_sw }, ?_,
+              ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+               fun f => by dsimp only [hw_sw, hw_ret]; split_ifs <;> omega⟩,
+              habs_update hw_sw rfl rfl rfl⟩
       unfold arch_x86_core.mapping.replace_low_page
       rw [henc, bind_ok, hbr, bind_ok]; dsimp only
       rw [haddr, bind_ok, hdiv, bind_ok]; dsimp only [lift]; rw [hcast_idx, bind_ok]
@@ -1770,6 +1898,58 @@ theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
           EntryModel.ofRaw (E := E) oldRaw := rfl
       rw [hsw_out]
       simp [hown_out, hout, hw_sw, hptF_ret, ptF, ptI, newRaw]; rfl
+
+/-- **Theorem 5 (Mode-Generic `mapping.replace_low_page` Refinement — ALL 4 Ownership Cases, ALL 3 MODES!)**:
+    For ANY `[EntryModel E]` (`Entry32` Legacy, `Entry64` PAE, `Entry64` Compat/Long),
+    executing the actual Aeneas-extracted `arch_x86_core.mapping.replace_low_page`
+    across ALL 4 ownership combinations (`owned_backing = none / some frame` × outgoing
+    `owns_frame = false / true`) updates `absGenericHw` ONLY at `index * 4096` to
+    `decodeLeafPte newEntry`! -/
+theorem replace_low_page_refines_generic {E : Type} [EntryModel E]
+    (ctx ctx1 : arch_x86_core.core_state.Core (GenericHw E))
+    (page : arch_x86_core.arch_abi.mapping.UserPage)
+    (entry : arch_x86_core.arch_ring0.page_entry.PageEntry)
+    (newE : E) (index : Std.Usize) (zf : arch_x86_core.arch_abi.mapping.PhysicalFrame) (znum : Std.U64)
+    (hinv : GenericInv ctx1.hw) (hidx : index.val < 786432)
+    (hpde_p : EntryModel.isPresent (userPde ctx1.hw index.val) = true)
+    (hpde_w : (userPde ctx1.hw index.val &&& 0x2#64) ≠ 0#64)
+    (hpdpt_pw : EntryModel.isPae (E := E) = true →
+      present64 (ctx1.hw.ram ctx1.hw.rootFrame (index.val / 262144)) = true ∧
+      (ctx1.hw.ram ctx1.hw.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64)
+    (henc : arch_x86_core.mapping.encode (GenericHw.hardwareInst E) EntryModel.inst ctx page entry =
+      ok (core.result.Result.Ok newE))
+    (haddr : arch_x86_core.arch_abi.mapping.UserPage.address page = ok ⟨BitVec.ofNat 64 (index.val * 4096)⟩)
+    (hzf : arch_x86_core.mapping.zero_frame (GenericHw.hardwareInst E) ctx.hw = ok zf)
+    (hznum : arch_x86_core.arch_abi.mapping.PhysicalFrame.number zf = ok znum)
+    (hprep : arch_x86_core.paging.prepare_tables EntryModel.inst (GenericHw.hardwareInst E) ctx index znum =
+      ok (true, ctx1))
+    (hout_refs : ((EntryModel.isPresent (ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val)) ||
+                   ((ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val) &&& 0x400#64) != 0#64)) &&
+                  !((ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val) &&& 0x800#64) != 0#64)) = true →
+      1 < ctx1.hw.refs (EntryModel.frameOf E (ctx1.hw.ram (leafPtFrame ctx1.hw index.val) (leafPtIdx E index.val))))
+    (hnew_not_pt : EntryModel.frameOf E (EntryModel.toRaw newE) ≠ leafPtFrame ctx1.hw index.val)
+    (hrefs_room : ∀ f, ctx1.hw.refs f + 1 < 2 ^ 32) :
+    ∃ ctx_final,
+      arch_x86_core.mapping.replace_low_page EntryModel.inst (GenericHw.hardwareInst E) ctx page entry =
+        ok (core.result.Result.Ok (), ctx_final) ∧
+      (ctx_final.hw.ram =
+        (fun f i => if f = leafPtFrame ctx1.hw index.val ∧ i = leafPtIdx E index.val
+                    then EntryModel.toRaw newE else ctx1.hw.ram f i) ∧
+       ctx_final.hw.rootFrame = ctx1.hw.rootFrame ∧
+       ctx_final.hw.zeroFrame = ctx1.hw.zeroFrame ∧
+       ctx_final.hw.isShared = ctx1.hw.isShared ∧
+       ctx_final.hw.sharedResources = ctx1.hw.sharedResources ∧
+       ctx_final.hw.machine = ctx1.hw.machine ∧
+       ctx_final.hw.cr4 = ctx1.hw.cr4 ∧
+       ctx_final.hw.tlb = ctx1.hw.tlb) ∧
+      (absGenericHw ctx_final.hw).spaces () (BitVec.ofNat 64 (index.val * 4096)) =
+        decodeLeafPte ctx1.hw (EntryModel.toRaw newE) ∧
+      ∀ va : BitVec 64, va ≠ BitVec.ofNat 64 (index.val * 4096) →
+        (absGenericHw ctx_final.hw).spaces () va = (absGenericHw ctx1.hw).spaces () va := by
+  rcases replace_low_page_refines_generic_hi ctx ctx1 page entry newE index zf znum
+      hinv.toMaskUserTlb hidx hpde_p hpde_w hpdpt_pw henc haddr hzf hznum hprep hout_refs hnew_not_pt hrefs_room
+    with ⟨cf, hrep, ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, _, _, _⟩, hs, ho⟩
+  exact ⟨cf, hrep, ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩, hs, ho⟩
 
 -- ============================================================================
 -- 7. Long-Mode 64-Bit `high_paging` (`paging.high_clean_core` on `walkLong4`)
