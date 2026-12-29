@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# tools/audit_lean.sh — Zero-trust audit of RetroOS Lean proofs.
-# Usage: bash tools/audit_lean.sh [arch_x86_lean_dir]
-# Run this yourself (or via `bazel test //arch-x86:lean`) to verify:
-#   1. Full `lake build` succeeds across all Lean targets.
-#   2. Zero `sorry`, `admit`, `unsafe`, `@[implemented_by`, or `@[extern` in proof files.
-#   3. Exact Lean-kernel `#print axioms` output for `TopLevel.arch_x86_refines_arch_abi`
-#      and for `Witness.*` (confirming non-vacuity with 0 `todo_*` axioms).
+# Bazel test driver for //arch-x86:lean_test:
+#   1. Stages arch-abi/lean and arch-x86/lean (including Bazel-extracted ArchX86Core/{Types,Funs}.lean).
+#   2. Runs `lake build` across all Lean targets.
+#   3. Scans all hand-written .lean files for sorry/admit/unsafe/extern.
+#   4. Checks non-vacuity witnesses and audits Lean's kernel `#print axioms` for TopLevel.
 set -euo pipefail
 
+export HOME="${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}"
 export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.elan/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LEAN_DIR="${1:-$ROOT/arch-x86/lean}"
-SPEC_DIR="${2:-$ROOT/arch-abi/lean}"
+WORK="${TEST_TMPDIR:-$(mktemp -d)}/lean_verify"
+rm -rf "$WORK"
+mkdir -p "$WORK/arch-abi/lean" "$WORK/arch-x86/lean"
+
+# Copy hand-written specs, proofs, and Bazel-extracted ArchX86Core/{Types,Funs}.lean.
+cp -rL arch-abi/lean/. "$WORK/arch-abi/lean/"
+cp -rL arch-x86/lean/. "$WORK/arch-x86/lean/"
+chmod -R u+w "$WORK"
+
+LEAN_DIR="$WORK/arch-x86/lean"
+SPEC_DIR="$WORK/arch-abi/lean"
 cd "$LEAN_DIR"
 
 echo "=== 1. Building all Lean targets ==="
