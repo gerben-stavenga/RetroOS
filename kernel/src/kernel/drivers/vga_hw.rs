@@ -235,8 +235,9 @@ pub fn save(
         }
         state.latches_valid.set(1);
     } else {
-        // Provisional only; the checkpoint oracle corrects it after this save.
-        state.ac_pending_data.set(0);
+        // Fallback to the software-tracked flip-flop phase; a VBE 4F04
+        // checkpoint oracle overrides this after `save` when available.
+        state.ac_pending_data.set(u8::from(AC.lock().pending_data));
     }
 
     save_dac(cap, state);
