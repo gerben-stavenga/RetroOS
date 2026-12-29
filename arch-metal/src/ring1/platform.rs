@@ -131,9 +131,63 @@ pub fn pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
     c.inl(0xCFC)
 }
 
-/// Write a 32-bit dword to PCI configuration space (mechanism #1, `0xCF8`/`0xCFC`).
-pub fn pci_write32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
+#[inline]
+fn pci_raw_write32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
     let mut c = cpu();
     c.outl(0xCF8, pci_cfg_addr(bus, dev, func, off));
     c.outl(0xCFC, val);
+}
+
+/// Set/clear bits in the PCI Command register (`0x04`). Rejects setting bit 2 (Bus Master).
+pub fn pci_update_command(bus: u8, dev: u8, func: u8, set: u16, clear: u16) {
+    assert!(set & 4 == 0, "use pci_enable_bus_master to set PCI Bus Master bit");
+    let cmd = (pci_read32(bus, dev, func, 0x04) & 0xFFFF) as u16;
+    pci_raw_write32(bus, dev, func, 0x04, u32::from((cmd & !clear) | set));
+}
+
+/// Enable PCI Bus Mastering (Command register `0x04`, bit 2).
+pub fn pci_enable_bus_master(bus: u8, dev: u8, func: u8) {
+    let cmd = pci_read32(bus, dev, func, 0x04) & 0xFFFF;
+    pci_raw_write32(bus, dev, func, 0x04, cmd | 4);
+}
+
+/// Write a 32-bit dword to extended/capability PCI config space (`off >= 0x40`).
+pub fn pci_write_ext32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
+    assert!(off >= 0x40, "PCI standard header {off:#x} cannot be written directly");
+    pci_raw_write32(bus, dev, func, off, val);
+}
+
+/// Cycle a PCI function through D3hot → D0 via its PM capability, restoring BAR0/BAR1/Command.
+pub fn pci_power_cycle_d3(bus: u8, dev: u8, func: u8) -> bool {
+    if pci_read32(bus, dev, func, 0x04) & (1 << 20) == 0 {
+        return false;
+    }
+    let mut ptr = (pci_read32(bus, dev, func, 0x34) & 0xFC) as u8;
+    let mut pm = 0u8;
+    for _ in 0..16 {
+        if !(0x40..=0xF8).contains(&ptr) {
+            break;
+        }
+        let hdr = pci_read32(bus, dev, func, ptr);
+        if hdr & 0xFF == 0x01 {
+            pm = ptr;
+            break;
+        }
+        ptr = ((hdr >> 8) & 0xFC) as u8;
+    }
+    if pm == 0 {
+        return false;
+    }
+    let cmd = pci_read32(bus, dev, func, 0x04);
+    let bar0 = pci_read32(bus, dev, func, 0x10);
+    let bar1 = pci_read32(bus, dev, func, 0x14);
+    let pmcsr = pci_read32(bus, dev, func, pm + 4);
+    pci_raw_write32(bus, dev, func, pm + 4, (pmcsr & !0x3) | 0x3);
+    for _ in 0..20_000_000 { core::hint::spin_loop(); }
+    pci_raw_write32(bus, dev, func, pm + 4, pmcsr & !0x3);
+    for _ in 0..20_000_000 { core::hint::spin_loop(); }
+    pci_raw_write32(bus, dev, func, 0x10, bar0);
+    pci_raw_write32(bus, dev, func, 0x14, bar1);
+    pci_raw_write32(bus, dev, func, 0x04, cmd);
+    true
 }

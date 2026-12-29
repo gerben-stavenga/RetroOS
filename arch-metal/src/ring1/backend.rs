@@ -59,8 +59,20 @@ impl X86 for Metal {
         super::platform::pci_read32(bus, dev, func, off)
     }
 
-    fn pci_write32(&mut self, bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-        super::platform::pci_write32(bus, dev, func, off, val)
+    fn pci_update_command(&mut self, bus: u8, dev: u8, func: u8, set: u16, clear: u16) {
+        super::platform::pci_update_command(bus, dev, func, set, clear)
+    }
+
+    fn pci_enable_bus_master(&mut self, bus: u8, dev: u8, func: u8) {
+        super::platform::pci_enable_bus_master(bus, dev, func)
+    }
+
+    fn pci_write_ext32(&mut self, bus: u8, dev: u8, func: u8, off: u8, val: u32) {
+        super::platform::pci_write_ext32(bus, dev, func, off, val)
+    }
+
+    fn pci_power_cycle_d3(&mut self, bus: u8, dev: u8, func: u8) -> bool {
+        super::platform::pci_power_cycle_d3(bus, dev, func)
     }
 
     fn user_64_supported(&self) -> bool {

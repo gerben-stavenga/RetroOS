@@ -2,7 +2,7 @@
 //! No offloads, merged RX buffers, packed rings, MSI, or legacy-only transport.
 //! Reference: https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(not(test), deny(unsafe_code))]
 
 use super::dma::{Mmio, Region};
 use crate::kernel::{net::EthernetDevice, pci, portio};
@@ -208,9 +208,13 @@ impl VirtioNet {
     fn bring_up<A: crate::Core>(machine: &mut A, address: (u8, u8, u8)) -> Option<Self> {
         let (b, d, f) = address;
         let (common, notify, config) = capabilities(machine, address)?;
-        let command = pci::read32(machine, b, d, f, 4) & 0xFFFF;
+        let device = pci::Device::new(b, d, f);
         // Memory + DMA, no wired INTx: the event loop polls the RX/TX rings.
-        pci::write32(machine, b, d, f, 4, command | 6 | (1 << 10));
+        device.set_memory(machine, true);
+        device.set_intx(machine, false);
+        // SAFETY: virtio-net only programs virtqueue/packet addresses from its owned `dma::Region`s.
+        #[allow(unsafe_code)]
+        unsafe { device.enable_bus_master(machine); }
         common.write8(20, 0);
         let deadline = portio::now_ns().saturating_add(100_000_000);
         while common.read8(20) != 0 {

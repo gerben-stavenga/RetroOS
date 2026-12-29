@@ -9,7 +9,7 @@
 //! move sectors to and from it" — which disk is the boot disk, and what lives
 //! on it, is decided by `startup`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use super::storage::{Buffer, Command, Error, Hardware, Operation, Storage, poll, poll_with_clock};
 #[cfg(test)]
@@ -100,8 +100,7 @@ fn channels<A: crate::Core>(machine: &mut A) -> alloc::vec::Vec<Arc<Channel>> {
             if channels.iter().any(|channel| channel.base == base) { continue; }
             // Only enable I/O decoding. Preserve firmware's channel mode and
             // timings, and do not write back PCI status (write-one-to-clear).
-            let command = pci::read32(machine, bus, dev, func, 4) & 0xffff;
-            pci::write32(machine, bus, dev, func, 4, command | 1);
+            pci::Device::new(bus, dev, func).set_io(machine, true);
             lib::compact_println!("ATA: PCI {}:{}:{} {} ports={:#x}/{:#x}",
                 bus, dev, func, if secondary { "secondary" } else { "primary" }, base, ctrl);
             channels.push(Arc::new(Channel { base, ctrl, pci: Some((bus, dev, func)),
@@ -470,22 +469,25 @@ impl BusMaster {
         let bar = pci::read32(machine, bus, dev, func, 0x20);
         if bar & 1 == 0 || bar & 0xfffffff0 == 0 || bar > 0xffff { return None; }
         let base = (bar as u16 & !0xf) + if secondary { 8 } else { 0 };
+        let device = pci::Device::new(bus, dev, func);
         let dma = crate::kernel::platform::dma_buffer(33, 1, 32)?;
-        let command = pci::read32(machine, bus, dev, func, 4);
-        pci::write32(machine, bus, dev, func, 4, (command & 0xffff) | 5);
+        device.set_io(machine, true);
+        // SAFETY: IDE BM-DMA only programs PRDT and buffer addresses from its owned `dma::Region`.
+        #[allow(unsafe_code)]
+        unsafe { device.enable_bus_master(machine); }
         // Program MWDMA2 timings (ISP=2, RTC=3), retaining PIO0 for
         // IDENTIFY and other data-port commands via DMA-only timing (DTE).
         // IDETIM: primary word 40h, secondary word 42h; slave nibble in 44h.
         // Register layout: https://github.com/torvalds/linux/blob/master/drivers/ata/ata_piix.c
-        let timings = pci::read32(machine, bus, dev, func, 0x40);
-        let slaves = pci::read32(machine, bus, dev, func, 0x44);
+        let timings = device.read32(machine, 0x40);
+        let slaves = device.read32(machine, 0x44);
         let (timings, slaves) = piix_mwdma2(timings, slaves, secondary, ata.drive);
-        pci::write32(machine, bus, dev, func, 0x44, slaves);
-        pci::write32(machine, bus, dev, func, 0x40, timings);
+        device.write_ext32(machine, 0x44, slaves);
+        device.write_ext32(machine, 0x40, timings);
         if id == 0x7111_8086 {
-            let udma = pci::read32(machine, bus, dev, func, 0x48);
-            let device = u32::from(secondary) * 2 + u32::from(ata.drive);
-            pci::write32(machine, bus, dev, func, 0x48, udma & !(1 << device));
+            let udma = device.read32(machine, 0x48);
+            let dev_bit = u32::from(secondary) * 2 + u32::from(ata.drive);
+            device.write_ext32(machine, 0x48, udma & !(1 << dev_bit));
         }
         outb(base, 0); // stop bus mastering before SET FEATURES
         outb(base + 2, inb(base + 2) | 6);

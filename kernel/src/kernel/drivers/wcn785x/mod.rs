@@ -94,37 +94,34 @@ impl Registers for Soc {
 }
 
 fn prepare_pci<A: crate::Core>(machine: &mut A, address: (u8, u8, u8)) -> Option<(u64, u32)> {
-    let (bus, dev, func) = address;
-    let read = |machine: &mut A, off| pci::read32(machine, bus, dev, func, off);
-    let bar = read(machine, 0x10);
-    if bar & 1 != 0 || bar & !15 == 0 {
+    let device = pci::Device::from_address(address);
+    let Some(pci::Bar::Mmio(base)) = device.bar(machine, 0) else {
         return None;
-    }
-    let upper = if bar & 6 == 4 { read(machine, 0x14) } else { 0 };
-    let base = u64::from(bar & !15) | (u64::from(upper) << 32);
-    let command = read(machine, 4) & 0xffff;
-    pci::write32(machine, bus, dev, func, 4, (command | 2) & !4);
+    };
+    let command = device.read32(machine, 4) & 0xffff;
+    device.set_memory(machine, true);
+    device.disable_bus_master(machine);
     // Bound the capability walk; malformed firmware/device data must not loop.
-    let mut offset = (read(machine, 0x34) & 0xfc) as u8;
+    let mut offset = (device.read32(machine, 0x34) & 0xfc) as u8;
     for _ in 0..48 {
         if !(0x40..=0xf0).contains(&offset) {
             break;
         }
-        let header = read(machine, offset);
+        let header = device.read32(machine, offset);
         match header & 255 {
             1 => {
                 // Bring the function to D0 before MMIO/reset.
-                let value = read(machine, offset + 4) & !0x8003;
-                pci::write32(machine, bus, dev, func, offset + 4, value);
+                let value = device.read32(machine, offset + 4) & !0x8003;
+                device.write_ext32(machine, offset + 4, value);
             }
             5 => {
                 // Disarm stale MSI until the new message is installed.
-                pci::write32(machine, bus, dev, func, offset, header & !(1 << 16));
+                device.write_ext32(machine, offset, header & !(1 << 16));
             }
             0x10 if offset <= 0xec => {
                 // Keep the link awake throughout firmware loading.
-                let value = read(machine, offset + 0x10) & 0xfffc;
-                pci::write32(machine, bus, dev, func, offset + 0x10, value);
+                let value = device.read32(machine, offset + 0x10) & 0xfffc;
+                device.write_ext32(machine, offset + 0x10, value);
             }
             _ => {}
         }
@@ -223,10 +220,15 @@ fn init_device<A: crate::Core>(
         soc.window = None;
         stage = "MSI setup";
         let (msi_address, msi_data) = pci::msi_target(MSI_SOURCE).ok_or(mhi::Error::Registers)?;
-        if !pci::msi_enable(machine, bus, dev, func, msi_address, msi_data) {
+        let pci_dev = pci::Device::new(bus, dev, func);
+        if !pci_dev.enable_msi(machine, msi_address, msi_data) {
             return Err(mhi::Error::Registers.into());
         }
-        pci::write32(machine, bus, dev, func, 4, command | 6 | (1 << 10));
+        let _ = command;
+        pci_dev.set_memory(machine, true);
+        pci_dev.set_intx(machine, false);
+        // SAFETY: WCN785x only programs MHI/IPCR/firmware DMA addresses from owned `Dma` regions.
+        unsafe { pci_dev.enable_bus_master(machine); }
         let layout = mhi::Layout::read(&mut soc, chip.bar_bytes as u32)?;
         crate::compact_println!(
             "WiFi: BHI={:x} BHIE={:x} CHDB={:x} ERDB={:x}",

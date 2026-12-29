@@ -26,7 +26,7 @@
 
 // ── PCI config space (0xCF8 address / 0xCFC data) ───────────────────────────
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use super::dma::Region;
 
@@ -91,23 +91,17 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Option<&'static mut Ac97> {
 
 /// Bring up the codec at `bus:dev.func`.
 fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Option<Ac97> {
+    let device = crate::kernel::pci::Device::new(bus, dev, func);
     // Enable I/O space + bus-master and suppress INTx: playback progress is
     // polled from CIV/PICB, so this sink deliberately generates no interrupts.
-    let cmd = crate::kernel::pci::read32(machine, bus, dev, func, 0x04);
-    crate::kernel::pci::write32(
-        machine,
-        bus,
-        dev,
-        func,
-        0x04,
-        (cmd & 0xFFFF) | 0x05 | (1 << 10),
-    );
+    device.set_io(machine, true);
+    device.set_intx(machine, false);
+    // SAFETY: AC'97 only programs BDL/PCM addresses from its owned `dma::Region`.
+    #[allow(unsafe_code)]
+    unsafe { device.enable_bus_master(machine); }
 
-    let nam = (crate::kernel::pci::read32(machine, bus, dev, func, 0x10) & 0xFFFC) as u16; // BAR0
-    let nabm = (crate::kernel::pci::read32(machine, bus, dev, func, 0x14) & 0xFFFC) as u16; // BAR1
-    if nam == 0 || nabm == 0 {
-        return None;
-    }
+    let Some(crate::kernel::pci::Bar::Io(nam)) = device.bar(machine, 0) else { return None };
+    let Some(crate::kernel::pci::Bar::Io(nabm)) = device.bar(machine, 1) else { return None };
 
     // Bring the AC-link out of cold reset, then wait for the primary codec.
     machine.outl(nabm + GLOB_CNT, 0x02);

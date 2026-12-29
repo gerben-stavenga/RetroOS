@@ -73,7 +73,8 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
         isa_dma_mask: arch::isa_dma_mask,
         isa_dma_count: arch::isa_dma_count,
         pci_read32: arch::pci_read32,
-        pci_write32: arch::pci_write32,
+        pci_update_command: arch::pci_update_command,
+        pci_enable_bus_master: arch::pci_enable_bus_master,
     });
 
     let mut config = read_boot_config(handoff.cmdline_bytes());
@@ -140,7 +141,8 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     use crate::kernel::drivers::xhci;
     xhci::init(xhci::Platform {
         pci_read32: crate::kernel::portio::pci_read32,
-        pci_write32: crate::kernel::portio::pci_write32,
+        pci_enable_memory: |b, d, f| crate::kernel::portio::pci_update_command(b, d, f, 0x02, 0),
+        pci_enable_bus_master: crate::kernel::portio::pci_enable_bus_master,
         map_uncached: |vpage, page| arch::map_kernel_physical(
             vpage,
             1,

@@ -4,7 +4,7 @@
 //! input queue as i8042 input. Boot supplies the platform operations; controller
 //! protocols and HID handling live entirely in this kernel driver.
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(not(test), deny(unsafe_code))]
 
 use lib::keyboard::KeyRepeat;
 use super::dma::{Mmio as DmaMmio, Region as DmaRegion};
@@ -13,7 +13,8 @@ use super::dma::{Mmio as DmaMmio, Region as DmaRegion};
 /// Callbacks run on the boot CPU with interrupts masked, including during polling.
 pub struct Platform {
     pub pci_read32: fn(u8, u8, u8, u8) -> u32,
-    pub pci_write32: fn(u8, u8, u8, u8, u32),
+    pub pci_enable_memory: fn(u8, u8, u8),
+    pub pci_enable_bus_master: fn(u8, u8, u8),
     pub map_uncached: fn(usize, u64),
     /// Allocate contiguous physical pages below 4 GiB; return a page number.
     pub allocate_dma: fn(usize) -> Option<u64>,
@@ -39,8 +40,9 @@ fn cfg_read(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
     (platform().pci_read32)(bus, dev, func, off)
 }
 
-fn cfg_write(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-    (platform().pci_write32)(bus, dev, func, off, val)
+#[allow(unsafe_code)]
+unsafe fn pci_enable_bus_master(bus: u8, dev: u8, func: u8) {
+    (platform().pci_enable_bus_master)(bus, dev, func)
 }
 
 /// Scan PCI config space for every xHCI controller — class 0x0C (serial bus),
@@ -1146,8 +1148,10 @@ impl Controller {
     fn init(&mut self) {
         let (bus, dev, func) = self.pci;
         lib::compact_println!("xHCI: probing {:02x}:{:02x}.{}", bus, dev, func);
-        let cmd = cfg_read(bus, dev, func, 0x04);
-        cfg_write(bus, dev, func, 0x04, (cmd & 0xFFFF) | 0x06);
+        (platform().pci_enable_memory)(bus, dev, func);
+        // SAFETY: xHCI only programs DCBAA/ring/scratchpad addresses from its owned `dma::Region`s.
+        #[allow(unsafe_code)]
+        unsafe { pci_enable_bus_master(bus, dev, func); }
 
         let bar0 = cfg_read(bus, dev, func, 0x10);
         if bar0 & 1 != 0 {

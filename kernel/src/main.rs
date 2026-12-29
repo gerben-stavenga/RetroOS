@@ -252,7 +252,8 @@ fn install_hosted_backend() {
         isa_dma_mask: |_| {},
         isa_dma_count: |_| 0,
         pci_read32: |_, _, _, _| 0xFFFF_FFFF,
-        pci_write32: |_, _, _, _, _| {},
+        pci_update_command: |_, _, _, _, _| {},
+        pci_enable_bus_master: |_, _, _| {},
     });
     kernel::set_host_env(kernel::HostEnv {
         framebuffer: || None, // hosted still presents through the window sink

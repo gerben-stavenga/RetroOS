@@ -492,8 +492,17 @@ pub trait X86 {
     /// Read a 32-bit dword from PCI configuration space (mechanism #1, `0xCF8`/`0xCFC`).
     fn pci_read32(&mut self, _bus: u8, _dev: u8, _func: u8, _off: u8) -> u32 { 0xFFFF_FFFF }
 
-    /// Write a 32-bit dword to PCI configuration space (mechanism #1, `0xCF8`/`0xCFC`).
-    fn pci_write32(&mut self, _bus: u8, _dev: u8, _func: u8, _off: u8, _val: u32) {}
+    /// Set/clear bits in the PCI Command register (`0x04`). Cannot set bit 2 (Bus Master).
+    fn pci_update_command(&mut self, _bus: u8, _dev: u8, _func: u8, _set: u16, _clear: u16) {}
+
+    /// Enable PCI Bus Mastering (Command register `0x04`, bit 2).
+    fn pci_enable_bus_master(&mut self, _bus: u8, _dev: u8, _func: u8) {}
+
+    /// Write a 32-bit dword to extended/capability PCI config space (`off >= 0x40`).
+    fn pci_write_ext32(&mut self, _bus: u8, _dev: u8, _func: u8, _off: u8, _val: u32) {}
+
+    /// Cycle a PCI function through D3hot → D0 via its PM capability, restoring BAR0/BAR1/Command.
+    fn pci_power_cycle_d3(&mut self, _bus: u8, _dev: u8, _func: u8) -> bool { false }
 
     /// Load the LDT (write base+limit into the GDT slot and `LLDT`).
     fn load_ldt(&mut self, ldt: &[u64]);

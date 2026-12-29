@@ -4,7 +4,7 @@
 //! https://github.com/qemu/qemu/blob/master/hw/net/e1000x_regs.h
 //! https://www.intel.com/content/dam/doc/datasheet/82574l-gbe-controller-datasheet.pdf
 
-#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(not(test), deny(unsafe_code))]
 
 use super::dma::{Mmio, Region};
 use crate::kernel::{net::EthernetDevice, pci, portio};
@@ -118,10 +118,11 @@ impl IntelEthernet {
         if base == 0 || base.checked_add(BAR_BYTES as u64).is_none() {
             return None;
         }
-        let command = pci::read32(machine, b, d, f, 4) & 0xffff;
+        let device = pci::Device::new(b, d, f);
         // Enable MMIO, suppress INTx and stop firmware DMA before resetting.
-        let disabled = (command | 2 | (1 << 10)) & !4;
-        pci::write32(machine, b, d, f, 4, disabled);
+        device.set_memory(machine, true);
+        device.set_intx(machine, false);
+        device.disable_bus_master(machine);
         let registers = Mmio::map(base, BAR_BYTES)?;
         let hardware = Hardware {
             registers,
@@ -160,7 +161,9 @@ impl IntelEthernet {
             registers.write(TDT, 0);
             registers.write(TIPG, 10 | (8 << 10) | (6 << 20));
             fence(Ordering::SeqCst);
-            pci::write32(machine, b, d, f, 4, disabled | 4);
+            // SAFETY: e1000 only programs RX/TX descriptor rings from its owned `dma::Region`s.
+            #[allow(unsafe_code)]
+            unsafe { device.enable_bus_master(machine); }
             // EN | BAM | SECRC; default buffer size is 2048 bytes.
             registers.write(RCTL, (1 << 1) | (1 << 15) | (1 << 26));
             // EN | PSP | collision threshold 15 | collision distance 64.
@@ -183,7 +186,7 @@ impl IntelEthernet {
             registers.write(RCTL, 0);
             registers.write(TCTL, 0);
             let _ = registers.read(STATUS);
-            pci::write32(machine, b, d, f, 4, disabled);
+            device.disable_bus_master(machine);
         }
         result
     }

@@ -38,7 +38,7 @@
 //! DMA-window pool. HDA and AC'97 are mutually exclusive (one `Audio` verdict),
 //! so reusing the same virtual window is safe.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use super::dma::{Mmio, Region};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -529,76 +529,27 @@ fn sort_hda_controllers(devices: &mut [HdaPciDevice; MAX_HDA_CONTROLLERS], n: us
 /// hardware that resets anyway, with the NSR bit logged so the bring-up
 /// trace is honest. Returns false if the function has no PM capability.
 fn pci_pm_power_cycle<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> bool {
-    // Status register bit 4 (dword 0x04, bit 20): capability list present.
-    if crate::kernel::pci::read32(machine, bus, dev, func, 0x04) & (1 << 20) == 0 {
-        return false;
-    }
-    let mut ptr = (crate::kernel::pci::read32(machine, bus, dev, func, 0x34) & 0xFC) as u8;
-    let mut pm = 0u8;
-    for _ in 0..16 {
-        if ptr == 0 {
-            break;
-        }
-        let hdr = crate::kernel::pci::read32(machine, bus, dev, func, ptr);
-        if hdr & 0xFF == 0x01 {
-            pm = ptr;
-            break;
-        }
-        ptr = ((hdr >> 8) & 0xFC) as u8;
-    }
-    if pm == 0 {
-        return false;
-    }
-    // The function may internally reset on the D3hot → D0 edge (that is the
-    // point), losing config context: save and restore what bring-up relies on.
-    let cmd = crate::kernel::pci::read32(machine, bus, dev, func, 0x04);
-    let bar0 = crate::kernel::pci::read32(machine, bus, dev, func, 0x10);
-    let bar1 = crate::kernel::pci::read32(machine, bus, dev, func, 0x14);
-    let pmcsr = crate::kernel::pci::read32(machine, bus, dev, func, pm + 4);
-    if pmcsr & (1 << 3) != 0 {
-        let _ = compact_fmt::writeln!(&mut lib::log::DebugCon,
-            "hda: {:02x}:{:02x}.{} PMCSR.NSR=1: D3hot cycle will not reset this function",
-            bus, dev, func
-        );
-    }
-    crate::kernel::pci::write32(machine, bus, dev, func, pm + 4, (pmcsr & !0x3) | 0x3);
-    spin(20_000_000); // ≥ 10 ms settle in each state (PCI PM spec)
-    crate::kernel::pci::write32(machine, bus, dev, func, pm + 4, pmcsr & !0x3);
-    spin(20_000_000);
-    crate::kernel::pci::write32(machine, bus, dev, func, 0x10, bar0);
-    crate::kernel::pci::write32(machine, bus, dev, func, 0x14, bar1);
-    crate::kernel::pci::write32(machine, bus, dev, func, 0x04, cmd);
-    true
+    crate::kernel::pci::Device::new(bus, dev, func).power_cycle_d3(machine)
 }
 
 /// Bring up the controller + codec output path at `bus:dev.func`. Returns true
 /// on success.
 fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Option<Hda> {
+    let device = crate::kernel::pci::Device::new(bus, dev, func);
     // Enable memory space + bus master and suppress INTx: playback progress is
     // polled from SDLPIB, so this sink deliberately generates no interrupts.
-    let cmd = crate::kernel::pci::read32(machine, bus, dev, func, 0x04);
-    crate::kernel::pci::write32(
-        machine,
-        bus,
-        dev,
-        func,
-        0x04,
-        (cmd & 0xFFFF) | 0x06 | (1 << 10),
-    );
+    device.set_memory(machine, true);
+    device.set_intx(machine, false);
+    // SAFETY: HDA only programs CORB/RIRB/BDL/PCM addresses from its owned `dma::Region`.
+    #[allow(unsafe_code)]
+    unsafe { device.enable_bus_master(machine); }
 
     // BAR0 is a memory BAR. Read the high dword only if it is actually 64-bit
     // (type bits [2:1] == 0b10); a 32-bit BAR would make 0x14 a different reg.
-    let bar0 = crate::kernel::pci::read32(machine, bus, dev, func, 0x10);
-    let hi = if bar0 & 0x6 == 0x4 {
-        crate::kernel::pci::read32(machine, bus, dev, func, 0x14) as u64
-    } else {
-        0
-    };
-    let bar_phys = (hi << 32) | (bar0 & 0xFFFF_FFF0) as u64;
-    if bar_phys == 0 {
+    let Some(crate::kernel::pci::Bar::Mmio(bar_phys)) = device.bar(machine, 0) else {
         crate::compact_println!("hda: {:02x}:{:02x}.{} skipped: no BAR", bus, dev, func);
         return None;
-    }
+    };
     let mmio = Mmio::map_fixed_uncached(BAR_WIN_VA, bar_phys, BAR_PAGES);
     BAR_MMIO.call_once(|| mmio);
     BAR_MAPPED.store(true, core::sync::atomic::Ordering::Relaxed);

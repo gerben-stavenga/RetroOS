@@ -17,8 +17,8 @@ trait Io {
 }
 struct Hardware<'a, A>(&'a mut A);
 impl<A: crate::Core> Io for Hardware<'_, A> {
-    fn pci_read(&mut self, offset: u8) -> u32 { pci::read32(self.0, 0, 31, 0, offset) }
-    fn pci_write(&mut self, offset: u8, value: u32) { pci::write32(self.0, 0, 31, 0, offset, value); }
+    fn pci_read(&mut self, offset: u8) -> u32 { pci::Device::new(0, 31, 0).read32(self.0, offset) }
+    fn pci_write(&mut self, offset: u8, value: u32) { pci::Device::new(0, 31, 0).write_ext32(self.0, offset, value); }
     fn input(&mut self, port: u16) -> u8 { self.0.inb(port) }
     fn out(&mut self, port: u16, value: u8) { self.0.outb(port, value); }
     fn input32(&mut self, port: u16) -> u32 { self.0.inl(port) }

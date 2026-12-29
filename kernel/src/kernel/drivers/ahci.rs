@@ -4,7 +4,7 @@
 //! Register and command layouts: Intel AHCI 1.3.1, sections 3.3 and 4.2.
 //! https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/serial-ata-ahci-spec-rev1-3-1.pdf
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering};
@@ -128,12 +128,14 @@ pub fn probe<A: crate::Core>(machine: &mut A) -> Vec<AhciDisk> {
 
 fn probe_controller<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8,
                                     number: usize, disks: &mut Vec<AhciDisk>) {
-    if (pci::read32(machine, bus, dev, func, 8) >> 8) as u8 != 1 { return; }
-    let bar = pci::read32(machine, bus, dev, func, 0x24);
-    if bar & 1 != 0 || bar & 0xfffffff0 == 0 { return; }
-    let command = pci::read32(machine, bus, dev, func, 4);
-    pci::write32(machine, bus, dev, func, 4, (command & 0xffff) | 6);
-    let Some(regs) = Mmio::map((bar & 0xfffffff0) as u64, 0x1100) else { return };
+    let device = pci::Device::new(bus, dev, func);
+    if (device.read32(machine, 8) >> 8) as u8 != 1 { return; }
+    let Some(pci::Bar::Mmio(bar_phys)) = device.bar(machine, 5) else { return };
+    device.set_memory(machine, true);
+    // SAFETY: AHCI only programs DMA addresses from its owned `dma::Region`.
+    #[allow(unsafe_code)]
+    unsafe { device.enable_bus_master(machine); }
+    let Some(regs) = Mmio::map(bar_phys, 0x1100) else { return };
     // BIOS/OS handoff before changing any port's DMA addresses.
     if regs.read(0x24) & 1 != 0 {
         regs.write(0x28, regs.read(0x28) | 2);

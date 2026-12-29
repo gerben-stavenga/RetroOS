@@ -79,9 +79,13 @@ mod tests {
 
 #[derive(Clone, Copy)]
 pub struct Mmio {
-    base: usize,
+    base: *mut u8,
     len: usize,
 }
+
+// SAFETY: `Mmio` addresses a permanent kernel MMIO mapping (or test buffer).
+unsafe impl Send for Mmio {}
+unsafe impl Sync for Mmio {}
 
 impl Mmio {
     /// # Safety
@@ -89,25 +93,25 @@ impl Mmio {
     #[cfg(test)]
     pub(crate) unsafe fn test_mapping(base: *mut u32, len: usize) -> Self {
         Self {
-            base: base as usize,
+            base: base.cast(),
             len,
         }
     }
     pub fn read8(&self, offset: usize) -> u8 {
         assert!(offset < self.len);
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u8) }
+        unsafe { core::ptr::read_volatile(self.base.add(offset)) }
     }
     pub fn read16(&self, offset: usize) -> u16 {
         assert!(offset.is_multiple_of(2) && offset + 2 <= self.len);
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u16) }
+        unsafe { core::ptr::read_volatile(self.base.add(offset).cast::<u16>()) }
     }
     pub fn write8(&self, offset: usize, value: u8) {
         assert!(offset < self.len);
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u8, value) }
+        unsafe { core::ptr::write_volatile(self.base.add(offset), value) }
     }
     pub fn write16(&self, offset: usize, value: u16) {
         assert!(offset.is_multiple_of(2) && offset + 2 <= self.len);
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u16, value) }
+        unsafe { core::ptr::write_volatile(self.base.add(offset).cast::<u16>(), value) }
     }
     pub fn map(phys: u64, bytes: usize) -> Option<Self> {
         let offset = (phys as usize) & (crate::PAGE_SIZE - 1);
@@ -120,7 +124,7 @@ impl Mmio {
             arch_abi::KernelMapMode::Uncached,
         );
         Some(Self {
-            base: base + offset,
+            base: (base + offset) as *mut u8,
             len: bytes,
         })
     }
@@ -132,7 +136,7 @@ impl Mmio {
             arch_abi::KernelMapMode::Uncached,
         );
         Self {
-            base: va,
+            base: va as *mut u8,
             len: pages * crate::PAGE_SIZE,
         }
     }
@@ -141,17 +145,17 @@ impl Mmio {
             map(va / crate::PAGE_SIZE + i, phys / crate::PAGE_SIZE as u64 + i as u64);
         }
         Self {
-            base: va,
+            base: va as *mut u8,
             len: pages * crate::PAGE_SIZE,
         }
     }
     pub fn read(&self, offset: usize) -> u32 {
         assert!(offset.is_multiple_of(4) && offset + 4 <= self.len);
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
+        unsafe { core::ptr::read_volatile(self.base.add(offset).cast::<u32>()) }
     }
     pub fn write(&self, offset: usize, value: u32) {
         assert!(offset.is_multiple_of(4) && offset + 4 <= self.len);
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u32, value) }
+        unsafe { core::ptr::write_volatile(self.base.add(offset).cast::<u32>(), value) }
     }
     pub fn write64(&self, offset: usize, value: u64) {
         self.write(offset, value as u32);
@@ -160,10 +164,14 @@ impl Mmio {
 }
 
 pub struct Region {
-    va: usize,
+    va: *mut u8,
     pub phys: u64,
     bytes: usize,
 }
+
+// SAFETY: `Region` owns a boot-lifetime kernel DMA mapping (or test buffer).
+unsafe impl Send for Region {}
+unsafe impl Sync for Region {}
 
 // Return an aligned subrange and the unused prefix/suffix of an allocation.
 // All quantities are pages. The caller owns the whole raw allocation.
@@ -185,7 +193,7 @@ impl Region {
     /// `[va, va + bytes)` must be a valid, exclusively owned, boot-lifetime
     /// resident kernel mapping backed by contiguous physical memory at `phys`.
     pub(crate) unsafe fn from_mapped(va: usize, phys: u64, bytes: usize) -> Self {
-        Self { va, phys, bytes }
+        Self { va: va as *mut u8, phys, bytes }
     }
 
     /// Map a fixed kernel virtual window (e.g. a reserved `LOW_MEM_BASE` slot)
@@ -198,7 +206,7 @@ impl Region {
             arch_abi::KernelMapMode::Uncached,
         );
         Self {
-            va,
+            va: va as *mut u8,
             phys: phys_page * crate::PAGE_SIZE as u64,
             bytes: pages * crate::PAGE_SIZE,
         }
@@ -209,7 +217,7 @@ impl Region {
             map(va / crate::PAGE_SIZE + i, phys_page + i as u64);
         }
         Self {
-            va,
+            va: va as *mut u8,
             phys: phys_page * crate::PAGE_SIZE as u64,
             bytes: pages * crate::PAGE_SIZE,
         }
@@ -217,28 +225,28 @@ impl Region {
 
     /// Copy `len` bytes from a non-overlapping source span to a destination span within this region.
     pub fn copy_within(&self, src_off: usize, dst_off: usize, len: usize) {
-        let src = self.checked_addr(src_off, len);
-        let dst = self.checked_addr(dst_off, len);
+        let src = self.checked_ptr(src_off, len);
+        let dst = self.checked_ptr(dst_off, len);
         assert!(
             src_off + len <= dst_off || dst_off + len <= src_off,
             "DMA copy_within spans overlap"
         );
-        unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
     }
 
     /// Expose a permanently mapped PCM ring slice inside this DMA region.
     pub(crate) fn frames_mut(&mut self, offset: usize, frames: usize) -> &'static mut [crate::kernel::sound::Frame] {
         let len = frames * core::mem::size_of::<crate::kernel::sound::Frame>();
         assert!(offset.is_multiple_of(core::mem::align_of::<crate::kernel::sound::Frame>()));
-        let addr = self.checked_addr(offset, len);
-        unsafe { core::slice::from_raw_parts_mut(addr as *mut crate::kernel::sound::Frame, frames) }
+        let ptr = self.checked_ptr(offset, len);
+        unsafe { core::slice::from_raw_parts_mut(ptr.cast::<crate::kernel::sound::Frame>(), frames) }
     }
 
     /// # Safety
     /// Test storage must remain alive for every access.
     #[cfg(test)]
     pub(crate) unsafe fn test_mapping(base: *mut u8, phys: u64, bytes: usize) -> Self {
-        Self { va: base as usize, phys, bytes }
+        Self { va: base, phys, bytes }
     }
 
     #[allow(dead_code)]
@@ -247,65 +255,65 @@ impl Region {
     }
 
     #[inline]
-    fn checked_addr(&self, offset: usize, len: usize) -> usize {
+    fn checked_ptr(&self, offset: usize, len: usize) -> *mut u8 {
         assert!(
             offset.checked_add(len).is_some_and(|end| end <= self.bytes),
             "DMA region access out of bounds: {offset:#x}+{len:#x} > {:#x}",
             self.bytes
         );
-        self.va + offset
+        unsafe { self.va.add(offset) }
     }
 
     pub fn read8(&self, offset: usize) -> u8 {
-        let addr = self.checked_addr(offset, 1);
-        unsafe { core::ptr::read_volatile(addr as *const u8) }
+        let ptr = self.checked_ptr(offset, 1);
+        unsafe { core::ptr::read_volatile(ptr) }
     }
 
     pub fn read16(&self, offset: usize) -> u16 {
         assert!(offset.is_multiple_of(2));
-        let addr = self.checked_addr(offset, 2);
-        unsafe { core::ptr::read_volatile(addr as *const u16) }
+        let ptr = self.checked_ptr(offset, 2);
+        unsafe { core::ptr::read_volatile(ptr.cast::<u16>()) }
     }
 
     pub fn read32(&self, offset: usize) -> u32 {
         assert!(offset.is_multiple_of(4));
-        let addr = self.checked_addr(offset, 4);
-        unsafe { core::ptr::read_volatile(addr as *const u32) }
+        let ptr = self.checked_ptr(offset, 4);
+        unsafe { core::ptr::read_volatile(ptr.cast::<u32>()) }
     }
 
     pub fn read64(&self, offset: usize) -> u64 {
         assert!(offset.is_multiple_of(8));
-        let addr = self.checked_addr(offset, 8);
-        unsafe { core::ptr::read_volatile(addr as *const u64) }
+        let ptr = self.checked_ptr(offset, 8);
+        unsafe { core::ptr::read_volatile(ptr.cast::<u64>()) }
     }
 
     pub fn write8(&self, offset: usize, value: u8) {
-        let addr = self.checked_addr(offset, 1);
-        unsafe { core::ptr::write_volatile(addr as *mut u8, value) }
+        let ptr = self.checked_ptr(offset, 1);
+        unsafe { core::ptr::write_volatile(ptr, value) }
     }
 
     pub fn write16(&self, offset: usize, value: u16) {
         assert!(offset.is_multiple_of(2));
-        let addr = self.checked_addr(offset, 2);
-        unsafe { core::ptr::write_volatile(addr as *mut u16, value) }
+        let ptr = self.checked_ptr(offset, 2);
+        unsafe { core::ptr::write_volatile(ptr.cast::<u16>(), value) }
     }
 
     pub fn write32(&self, offset: usize, value: u32) {
         assert!(offset.is_multiple_of(4));
-        let addr = self.checked_addr(offset, 4);
-        unsafe { core::ptr::write_volatile(addr as *mut u32, value) }
+        let ptr = self.checked_ptr(offset, 4);
+        unsafe { core::ptr::write_volatile(ptr.cast::<u32>(), value) }
     }
 
     pub fn write64(&self, offset: usize, value: u64) {
         assert!(offset.is_multiple_of(8));
-        let addr = self.checked_addr(offset, 8);
-        unsafe { core::ptr::write_volatile(addr as *mut u64, value) }
+        let ptr = self.checked_ptr(offset, 8);
+        unsafe { core::ptr::write_volatile(ptr.cast::<u64>(), value) }
     }
 
     pub fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
-        let addr = self.checked_addr(offset, dst.len());
+        let ptr = self.checked_ptr(offset, dst.len());
         for (i, byte) in dst.iter_mut().enumerate() {
-            *byte = unsafe { core::ptr::read_volatile((addr + i) as *const u8) };
+            *byte = unsafe { core::ptr::read_volatile(ptr.add(i)) };
         }
     }
 
@@ -316,13 +324,13 @@ impl Region {
     }
 
     pub fn write_bytes(&self, offset: usize, src: &[u8]) {
-        let addr = self.checked_addr(offset, src.len());
-        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), addr as *mut u8, src.len()) };
+        let ptr = self.checked_ptr(offset, src.len());
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), ptr, src.len()) };
     }
 
     pub fn fill_bytes(&self, offset: usize, len: usize, value: u8) {
-        let addr = self.checked_addr(offset, len);
-        unsafe { core::ptr::write_bytes(addr as *mut u8, value, len) };
+        let ptr = self.checked_ptr(offset, len);
+        unsafe { core::ptr::write_bytes(ptr, value, len) };
     }
 
     pub fn zero(&self, offset: usize, len: usize) {
@@ -339,7 +347,7 @@ impl Region {
                 .is_some_and(|end| end <= self.bytes)
         );
         let head = Self { va: self.va, phys: self.phys, bytes: offset };
-        let buffer = unsafe { Buffer::dma(self.va + offset, self.phys + offset as u64, bytes) };
+        let buffer = unsafe { Buffer::dma(self.va.add(offset) as usize, self.phys + offset as u64, bytes) };
         (head, buffer)
     }
 }

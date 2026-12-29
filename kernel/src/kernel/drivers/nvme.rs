@@ -8,7 +8,7 @@
 //!
 //! Queues and bounce memory use the shared boot-lifetime DMA allocator.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -133,22 +133,20 @@ fn set_data_prps(c: &mut [u32; 16], dma: &Region, buffer_phys: u64, sectors: u32
 
 /// Bring up one enumerated NVMe PCI function.
 fn bring_up<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8) -> Option<(Nvme, Buffer, u64)> {
-
+    let device = pci::Device::new(bus, dev, func);
     // Enable memory space + bus mastering.
-    let pcmd = pci::read32(machine, bus, dev, func, 0x04);
-    pci::write32(machine, bus, dev, func, 0x04, (pcmd & 0xFFFF) | 0x06);
+    device.set_memory(machine, true);
+    // SAFETY: NVMe only programs DMA addresses from its owned `dma::Region`.
+    #[allow(unsafe_code)]
+    unsafe { device.enable_bus_master(machine); }
 
     // BAR0: a (usually 64-bit) memory BAR. OVMF places it above 4 GB — fine:
     // the kernel VA space is 32-bit but PAE/compat PTEs carry 52-bit physical
     // addresses, so `map_phys_range` reaches it. (A legacy-paging 386 would
     // truncate, but no NVMe machine is a 386.)
-    let bar0 = pci::read32(machine, bus, dev, func, 0x10);
-    if bar0 & 1 != 0 {
-        return None; // I/O BAR — not an NVMe register set
-    }
-    let is_64 = (bar0 >> 1) & 3 == 2;
-    let bar_hi = if is_64 { pci::read32(machine, bus, dev, func, 0x14) } else { 0 };
-    let bar_phys = ((bar_hi as u64) << 32) | (bar0 & 0xFFFF_FFF0) as u64;
+    let Some(pci::Bar::Mmio(bar_phys)) = device.bar(machine, 0) else {
+        return None;
+    };
 
     let registers = Mmio::map(bar_phys, DOORBELL_BASE)?;
     let stride = 4usize << (registers.read(R_CAP_HI) & 0xF);

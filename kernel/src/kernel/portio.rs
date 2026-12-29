@@ -36,7 +36,8 @@ pub struct PortIo {
     pub isa_dma_count: fn(u8) -> u16,
     /// Arch-owned PCI configuration space (mechanism #1, ports `0xCF8..=0xCFF`).
     pub pci_read32: fn(u8, u8, u8, u8) -> u32,
-    pub pci_write32: fn(u8, u8, u8, u8, u32),
+    pub pci_update_command: fn(u8, u8, u8, u16, u16),
+    pub pci_enable_bus_master: fn(u8, u8, u8),
 }
 
 const NONE: PortIo = PortIo {
@@ -54,7 +55,8 @@ const NONE: PortIo = PortIo {
     isa_dma_mask: |_| {},
     isa_dma_count: |_| 0,
     pci_read32: |_, _, _, _| 0xFFFF_FFFF,
-    pci_write32: |_, _, _, _, _| {},
+    pci_update_command: |_, _, _, _, _| {},
+    pci_enable_bus_master: |_, _, _| {},
 };
 
 static HOOKS: spin::Once<PortIo> = spin::Once::new();
@@ -126,13 +128,20 @@ pub fn isa_dma_count(chan: u8) -> u16 {
     (hooks().isa_dma_count)(chan)
 }
 
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 #[inline]
 pub fn pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
     (hooks().pci_read32)(bus, dev, func, off)
 }
 #[inline]
-pub fn pci_write32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-    (hooks().pci_write32)(bus, dev, func, off, val)
+pub fn pci_update_command(bus: u8, dev: u8, func: u8, set: u16, clear: u16) {
+    assert!(set & 4 == 0, "use pci_enable_bus_master to set PCI Bus Master bit");
+    (hooks().pci_update_command)(bus, dev, func, set, clear)
+}
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+#[inline]
+pub fn pci_enable_bus_master(bus: u8, dev: u8, func: u8) {
+    (hooks().pci_enable_bus_master)(bus, dev, func)
 }
 
 /// Elapsed-time clock for hardware command deadlines (not guest CPU time).
