@@ -6,7 +6,6 @@
 //! CPU execution state lives in arch-owned Rust TLS. The handle addresses the
 //! current CPU; it does not own or synchronize the remaining shared devices.
 
-use crate::x86::X86 as _;
 use crate::calls::{self, invoke};
 use crate::mapping::{Edit, Replace};
 use arch_abi::{MappingError, UserPage};
@@ -32,17 +31,37 @@ impl Metal {
 }
 
 impl X86 for Metal {
-    fn inb(&mut self, port: u16) -> u8 { crate::x86::cpu().inb(port) }
+    fn inb(&mut self, port: u16) -> u8 { super::platform::inb(port) }
 
-    fn inw(&mut self, port: u16) -> u16 { crate::x86::cpu().inw(port) }
+    fn inw(&mut self, port: u16) -> u16 { super::platform::inw(port) }
 
-    fn inl(&mut self, port: u16) -> u32 { crate::x86::cpu().inl(port) }
+    fn inl(&mut self, port: u16) -> u32 { super::platform::inl(port) }
 
-    fn outb(&mut self, port: u16, val: u8) { crate::x86::cpu().outb(port, val) }
+    fn outb(&mut self, port: u16, val: u8) { super::platform::outb(port, val) }
 
-    fn outw(&mut self, port: u16, val: u16) { crate::x86::cpu().outw(port, val) }
+    fn outw(&mut self, port: u16, val: u16) { super::platform::outw(port, val) }
 
-    fn outl(&mut self, port: u16, val: u32) { crate::x86::cpu().outl(port, val) }
+    fn outl(&mut self, port: u16, val: u32) { super::platform::outl(port, val) }
+
+    fn isa_dma_program(&mut self, chan: u8, phys: u32, len: u32, mode: u8, is16: bool) {
+        super::platform::isa_dma_program(chan, phys, len, mode, is16)
+    }
+
+    fn isa_dma_mask(&mut self, chan: u8) {
+        super::platform::isa_dma_mask(chan)
+    }
+
+    fn isa_dma_count(&mut self, chan: u8) -> u16 {
+        super::platform::isa_dma_count(chan)
+    }
+
+    fn pci_read32(&mut self, bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+        super::platform::pci_read32(bus, dev, func, off)
+    }
+
+    fn pci_write32(&mut self, bus: u8, dev: u8, func: u8, off: u8, val: u32) {
+        super::platform::pci_write32(bus, dev, func, off, val)
+    }
 
     fn user_64_supported(&self) -> bool {
         // Long mode is toggled per-thread on demand (traps::toggle_mode_if_needed),

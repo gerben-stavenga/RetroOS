@@ -69,6 +69,11 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
         cycles: || if arch::cpu_capabilities().tsc() { arch::rdtsc() } else { 0 },
         inb: arch::inb, inw: arch::inw, inl: arch::inl, insw: arch::insw,
         outb: arch::outb, outw: arch::outw, outl: arch::outl, outsw: arch::outsw,
+        isa_dma_program: arch::isa_dma_program,
+        isa_dma_mask: arch::isa_dma_mask,
+        isa_dma_count: arch::isa_dma_count,
+        pci_read32: arch::pci_read32,
+        pci_write32: arch::pci_write32,
     });
 
     let mut config = read_boot_config(handoff.cmdline_bytes());
@@ -134,8 +139,8 @@ fn prepare_ring1(handoff: &'static BootHandoff) -> &'static crate::BootConfig {
     lib::compact_screenln!(screen, "Boot: USB controller initialization");
     use crate::kernel::drivers::xhci;
     xhci::init(xhci::Platform {
-        inl: crate::kernel::portio::inl,
-        outl: crate::kernel::portio::outl,
+        pci_read32: crate::kernel::portio::pci_read32,
+        pci_write32: crate::kernel::portio::pci_write32,
         map_uncached: |vpage, page| arch::map_kernel_physical(
             vpage,
             1,

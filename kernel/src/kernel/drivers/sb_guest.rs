@@ -629,59 +629,15 @@ impl NativeSb {
 /// Mask host DMA channel `chan` on the real 8237 — stops the card pulling
 /// the channel buffer while the owning task is backgrounded.
 fn mask_real_8237<A: crate::Core>(machine: &mut A, chan: u8) {
-    if (4..8).contains(&chan) { machine.outb(0xD4, 0x04 | (chan - 4)); }
-    else if chan < 4 { machine.outb(0x0A, 0x04 | chan); }
+    machine.isa_dma_mask(chan);
 }
 
-/// Read the real (QEMU) 8237's live current-count for host channel
-/// `host`. Standard sequence: clear the byte-pointer flip-flop, read
-/// low then high. QEMU's 8257 decrements this as QEMU-sb16 actually
-/// consumes the buffer, so it's exact for both progress and (terminal-
-/// count) completion. Channel-native units (bytes for 0-3, words 5-7),
-/// matching what the guest programmed.
+/// Read the real (QEMU) 8237's live current-count for host channel `host`.
 pub fn real_8237_count<A: crate::Core>(machine: &mut A, host: u8) -> u16 {
-    let (clr_ff, cnt) = if host < 4 {
-        (0x0Cu16, (host as u16) * 2 + 1)
-    } else {
-        (0xD8u16, 0xC0 + ((host - 4) as u16) * 4 + 2)
-    };
-    machine.outb(clr_ff, 0);
-    let lo = machine.inb(cnt) as u16;
-    let hi = machine.inb(cnt) as u16;
-    (hi << 8) | lo
+    machine.isa_dma_count(host)
 }
 
-/// Program the physical 8237 for `chan` with the translated `phys`
-/// address / `len` bytes / `mode`. 8-bit channels (0-3) are byte-
-/// addressed; 16-bit channels (5-7) are word-addressed (addr/count in
-/// words, page bit16 implied). Standard sequence: mask, clear flip-flop,
-/// mode, addr lo/hi, page, count lo/hi, unmask.
+/// Program the physical 8237 for `chan` via the arch-owned ISA DMA interface.
 fn program_real_8237<A: crate::Core>(machine: &mut A, chan: u8, phys: u32, len: u32, mode: u8, is16: bool) {
-    // Standard PC/AT page-register ports indexed by absolute channel.
-    const PAGE: [u8; 8] = [0x87, 0x83, 0x81, 0x82, 0x8F, 0x8B, 0x89, 0x8A];
-    if is16 {
-        let m = (chan - 4) as u16;            // local 0..3 on controller #2
-        let addr = (phys >> 1) & 0xFFFF;       // word address
-        let cnt = (len / 2) - 1;               // word count − 1
-        machine.outb(0xD4, 0x04 | (chan - 4));         // mask channel
-        machine.outb(0xD8, 0);                         // clear byte-pointer flip-flop
-        machine.outb(0xD6, mode);
-        machine.outb(0xC0 + (m * 4), addr as u8);
-        machine.outb(0xC0 + (m * 4), (addr >> 8) as u8);
-        machine.outb(PAGE[chan as usize] as u16, (phys >> 16) as u8);
-        machine.outb(0xC0 + (m * 4 + 2), cnt as u8);
-        machine.outb(0xC0 + (m * 4 + 2), (cnt >> 8) as u8);
-        machine.outb(0xD4, chan - 4);                  // unmask channel
-    } else {
-        let cnt = len - 1;                     // byte count − 1
-        machine.outb(0x0A, 0x04 | chan);               // mask channel
-        machine.outb(0x0C, 0);                         // clear byte-pointer flip-flop
-        machine.outb(0x0B, mode);
-        machine.outb((chan as u16) * 2, phys as u8);
-        machine.outb((chan as u16) * 2, (phys >> 8) as u8);
-        machine.outb(PAGE[chan as usize] as u16, (phys >> 16) as u8);
-        machine.outb((chan as u16) * 2 + 1, cnt as u8);
-        machine.outb((chan as u16) * 2 + 1, (cnt >> 8) as u8);
-        machine.outb(0x0A, chan);                      // unmask channel
-    }
+    machine.isa_dma_program(chan, phys, len, mode, is16);
 }

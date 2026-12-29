@@ -29,14 +29,8 @@ const CMD_16BIT_AUTO_OUT: u8 = 0xB6; // 16-bit, auto-init, FIFO, D/A
 const CMD_HALT_AUTO_16: u8 = 0xD5; // halt 16-bit DMA immediately
 const MODE_SIGNED_STEREO: u8 = 0x30; // bit5 stereo, bit4 signed
 
-// ── 8237 channel-5 (16-bit) registers ───────────────────────────────────────
+// ── 8237 channel-5 (16-bit) mode ────────────────────────────────────────────
 const DMA_CHANNEL: usize = 5;
-const DMA5_MASK: u16 = 0xD4; // write 0x05 to mask, 0x01 to unmask
-const DMA5_MODE: u16 = 0xD6;
-const DMA5_CLRFF: u16 = 0xD8;
-const DMA5_ADDR: u16 = 0xC4; // word address (low then high)
-const DMA5_COUNT: u16 = 0xC6; // word count − 1 (low then high)
-const DMA5_PAGE: u16 = 0x8B;
 // single(0x40) | auto-init(0x10) | read/mem→dev(0x08) | channel-local 1 (5−4).
 const DMA5_MODE_AUTO_READ: u8 = 0x59;
 
@@ -464,17 +458,7 @@ impl Sb16Output {
     }
 
     pub fn start(&mut self, base: u16) {
-        let word_addr = (self.phys >> 1) & 0xFFFF;
-        let words = (RING_BYTES / 2) as u32;
-        outb(DMA5_MASK, 0x05);
-        outb(DMA5_CLRFF, 0);
-        outb(DMA5_MODE, DMA5_MODE_AUTO_READ);
-        outb(DMA5_ADDR, word_addr as u8);
-        outb(DMA5_ADDR, (word_addr >> 8) as u8);
-        outb(DMA5_PAGE, (self.phys >> 16) as u8);
-        outb(DMA5_COUNT, (words - 1) as u8);
-        outb(DMA5_COUNT, ((words - 1) >> 8) as u8);
-        outb(DMA5_MASK, 0x01);
+        crate::kernel::portio::isa_dma_program(5, self.phys, RING_BYTES as u32, DMA5_MODE_AUTO_READ, true);
         self.last_pos = 0;
         self.consumed = 0;
         self.reported = 0;
@@ -497,7 +481,7 @@ impl Sb16Output {
 
     pub fn halt(&mut self, base: u16) {
         dsp_write(base, CMD_HALT_AUTO_16);
-        outb(DMA5_MASK, 0x05);
+        crate::kernel::portio::isa_dma_mask(5);
         let _ = dsp_reset(base);
         dsp_write(base, CMD_SPEAKER_ON);
     }
@@ -541,10 +525,7 @@ fn dsp_reset(base: u16) -> bool {
 }
 
 fn dma_count() -> u16 {
-    outb(DMA5_CLRFF, 0);
-    let lo = inb(DMA5_COUNT) as u16;
-    let hi = inb(DMA5_COUNT) as u16;
-    (hi << 8) | lo
+    crate::kernel::portio::isa_dma_count(5)
 }
 
 /// Where the DAC is in the ring, in bytes.

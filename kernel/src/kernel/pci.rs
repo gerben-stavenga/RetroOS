@@ -23,36 +23,21 @@ pub fn msi_target(source: u8) -> Option<(u64, u32)> {
     MSI_TARGETS.get()?.get(usize::from(source)).copied().flatten()
 }
 
-const PCI_CFG_ADDR: u16 = 0xCF8;
-const PCI_CFG_DATA: u16 = 0xCFC;
-
-fn cfg_addr(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    0x8000_0000
-        | ((bus as u32) << 16)
-        | ((dev as u32) << 11)
-        | ((func as u32) << 8)
-        | ((off as u32) & 0xFC)
-}
-
 pub fn read32<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    machine.outl(PCI_CFG_ADDR, cfg_addr(bus, dev, func, off));
-    machine.inl(PCI_CFG_DATA)
+    machine.pci_read32(bus, dev, func, off)
 }
 
 pub fn write32<A: crate::Core>(machine: &mut A, bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-    machine.outl(PCI_CFG_ADDR, cfg_addr(bus, dev, func, off));
-    machine.outl(PCI_CFG_DATA, val);
+    machine.pci_write32(bus, dev, func, off, val);
 }
 
 /// Stop a failed controller from issuing DMA. The injected port-I/O table
-/// also permits this operation from polling paths without an Core borrow.
+/// also permits this operation from polling paths without a Core borrow.
 pub fn disable_bus_master(address: (u8, u8, u8)) {
     let (bus, dev, func) = address;
     use super::portio;
-    portio::outl(PCI_CFG_ADDR, cfg_addr(bus, dev, func, 4));
-    let command = portio::inl(PCI_CFG_DATA) & 0xffff;
-    portio::outl(PCI_CFG_ADDR, cfg_addr(bus, dev, func, 4));
-    portio::outl(PCI_CFG_DATA, command & !4);
+    let command = portio::pci_read32(bus, dev, func, 4) & 0xffff;
+    portio::pci_write32(bus, dev, func, 4, command & !4);
 }
 
 /// PCI capability IDs we care about.

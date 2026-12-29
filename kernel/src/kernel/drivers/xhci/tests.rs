@@ -9,8 +9,8 @@ mod input {
 
 pub(super) fn platform() -> super::Platform {
     super::Platform {
-        inl: |_| panic!("PCI read in host test"),
-        outl: |_, _| panic!("PCI write in host test"),
+        pci_read32: |_, _, _, _| panic!("PCI read in host test"),
+        pci_write32: |_, _, _, _, _| panic!("PCI write in host test"),
         map_uncached: |_, _| panic!("mapping in host test"),
         allocate_dma: |_| panic!("physical allocation in host test"),
         allocate_permanent: |_| panic!("boot allocation in host test"),

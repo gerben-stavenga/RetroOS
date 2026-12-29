@@ -30,6 +30,13 @@ pub struct PortIo {
     /// `insw`: the block driver writes the ATA data register 256 times per
     /// sector, so a WRITE needs the batched form for the same reason a READ does.
     pub outsw: fn(u16, &[u16]),
+    /// Arch-owned 8237A ISA DMA operations (ports `0x00..=0x0F`, `0x80..=0x8F`, `0xC0..=0xDF`).
+    pub isa_dma_program: fn(u8, u32, u32, u8, bool),
+    pub isa_dma_mask: fn(u8),
+    pub isa_dma_count: fn(u8) -> u16,
+    /// Arch-owned PCI configuration space (mechanism #1, ports `0xCF8..=0xCFF`).
+    pub pci_read32: fn(u8, u8, u8, u8) -> u32,
+    pub pci_write32: fn(u8, u8, u8, u8, u32),
 }
 
 const NONE: PortIo = PortIo {
@@ -43,6 +50,11 @@ const NONE: PortIo = PortIo {
     outw: |_, _| {},
     outl: |_, _| {},
     outsw: |_, _| {},
+    isa_dma_program: |_, _, _, _, _| {},
+    isa_dma_mask: |_| {},
+    isa_dma_count: |_| 0,
+    pci_read32: |_, _, _, _| 0xFFFF_FFFF,
+    pci_write32: |_, _, _, _, _| {},
 };
 
 static HOOKS: spin::Once<PortIo> = spin::Once::new();
@@ -59,37 +71,68 @@ fn hooks() -> PortIo {
 
 #[inline]
 pub fn inb(port: u16) -> u8 {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().inb)(port)
 }
 #[inline]
 pub fn inw(port: u16) -> u16 {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().inw)(port)
 }
+#[allow(dead_code)]
 #[inline]
 pub fn inl(port: u16) -> u32 {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().inl)(port)
 }
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 #[inline]
 pub fn insw(port: u16, buf: &mut [u16]) {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().insw)(port, buf)
 }
 #[inline]
 pub fn outb(port: u16, val: u8) {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().outb)(port, val)
 }
 #[inline]
 pub fn outw(port: u16, val: u16) {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().outw)(port, val)
 }
 #[inline]
 pub fn outl(port: u16, val: u32) {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().outl)(port, val)
 }
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 #[inline]
 pub fn outsw(port: u16, buf: &[u16]) {
+    assert!(!arch_abi::is_arch_reserved_port(port), "kernel portio blocked arch-reserved port {port:#x}");
     (hooks().outsw)(port, buf)
+}
+
+#[inline]
+pub fn isa_dma_program(chan: u8, phys: u32, len: u32, mode: u8, is16: bool) {
+    (hooks().isa_dma_program)(chan, phys, len, mode, is16)
+}
+#[inline]
+pub fn isa_dma_mask(chan: u8) {
+    (hooks().isa_dma_mask)(chan)
+}
+#[inline]
+pub fn isa_dma_count(chan: u8) -> u16 {
+    (hooks().isa_dma_count)(chan)
+}
+
+#[inline]
+pub fn pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    (hooks().pci_read32)(bus, dev, func, off)
+}
+#[inline]
+pub fn pci_write32(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
+    (hooks().pci_write32)(bus, dev, func, off, val)
 }
 
 /// Elapsed-time clock for hardware command deadlines (not guest CPU time).

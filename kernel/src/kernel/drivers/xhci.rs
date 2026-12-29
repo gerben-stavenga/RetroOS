@@ -9,8 +9,8 @@ use lib::keyboard::KeyRepeat;
 /// Boot-supplied mechanisms. Allocations and mappings remain resident until reboot.
 /// Callbacks run on the boot CPU with interrupts masked, including during polling.
 pub struct Platform {
-    pub inl: fn(u16) -> u32,
-    pub outl: fn(u16, u32),
+    pub pci_read32: fn(u8, u8, u8, u8) -> u32,
+    pub pci_write32: fn(u8, u8, u8, u8, u32),
     pub map_uncached: fn(usize, u64),
     /// Allocate contiguous physical pages below 4 GiB; return a page number.
     pub allocate_dma: fn(usize) -> Option<u64>,
@@ -27,31 +27,19 @@ fn platform() -> &'static Platform {
     PLATFORM.get().expect("xHCI platform not initialized")
 }
 
-fn inl(port: u16) -> u32 { (platform().inl)(port) }
-fn outl(port: u16, value: u32) { (platform().outl)(port, value) }
 fn map_uncached(vpage: usize, page: u64) { (platform().map_uncached)(vpage, page); }
 const PAGE_SIZE: usize = 4096;
 
-// ── PCI config space, legacy 0xCF8/0xCFC mechanism ─────────────────────────
+// ── PCI config space (arch-owned 0xCF8/0xCFC mechanism) ────────────────────
 // q35 (and real chipsets) route this for every bus, so it reaches a controller
 // on a high bus too (the Razer's xHCI is at bus 0x65).
 
-fn cfg_addr(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    0x8000_0000
-        | ((bus as u32) << 16)
-        | ((dev as u32) << 11)
-        | ((func as u32) << 8)
-        | ((off as u32) & 0xFC)
-}
-
 fn cfg_read(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
-    outl(0xCF8, cfg_addr(bus, dev, func, off));
-    inl(0xCFC)
+    (platform().pci_read32)(bus, dev, func, off)
 }
 
 fn cfg_write(bus: u8, dev: u8, func: u8, off: u8, val: u32) {
-    outl(0xCF8, cfg_addr(bus, dev, func, off));
-    outl(0xCFC, val);
+    (platform().pci_write32)(bus, dev, func, off, val)
 }
 
 /// Scan PCI config space for every xHCI controller — class 0x0C (serial bus),

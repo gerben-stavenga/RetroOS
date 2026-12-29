@@ -459,6 +459,18 @@ pub trait Core: Sized + X86 + Memory + Diagnostics + 'static {
     fn halt_forever(&mut self) -> !;
 }
 
+/// System-critical motherboard I/O ports owned exclusively by the arch layer:
+/// - 8259A PIC:     `0x20..=0x21`, `0xA0..=0xA1`
+/// - 8254 PIT:      `0x40..=0x43`
+/// - 8237A ISA DMA: `0x00..=0x0F`, `0x80..=0x8F`, `0xC0..=0xDF`
+/// - PCI config:    `0xCF8..=0xCFF`
+pub const fn is_arch_reserved_port(port: u16) -> bool {
+    matches!(
+        port,
+        0x00..=0x0F | 0x20..=0x21 | 0x40..=0x43 | 0x80..=0x8F | 0xA0..=0xA1 | 0xC0..=0xDF | 0xCF8..=0xCFF
+    )
+}
+
 /// x86 registers, port I/O, descriptor tables and ISA interrupt control.
 pub trait X86 {
     fn inb(&mut self, port: u16) -> u8;
@@ -467,6 +479,21 @@ pub trait X86 {
     fn outb(&mut self, port: u16, val: u8);
     fn outw(&mut self, port: u16, val: u16);
     fn outl(&mut self, port: u16, val: u32);
+
+    /// Program a legacy 8237A ISA DMA channel (owned by `arch-metal`).
+    fn isa_dma_program(&mut self, _chan: u8, _phys: u32, _len: u32, _mode: u8, _is16: bool) {}
+
+    /// Mask (stop) a legacy 8237A ISA DMA channel.
+    fn isa_dma_mask(&mut self, _chan: u8) {}
+
+    /// Read the remaining transfer count of a legacy 8237A ISA DMA channel.
+    fn isa_dma_count(&mut self, _chan: u8) -> u16 { 0 }
+
+    /// Read a 32-bit dword from PCI configuration space (mechanism #1, `0xCF8`/`0xCFC`).
+    fn pci_read32(&mut self, _bus: u8, _dev: u8, _func: u8, _off: u8) -> u32 { 0xFFFF_FFFF }
+
+    /// Write a 32-bit dword to PCI configuration space (mechanism #1, `0xCF8`/`0xCFC`).
+    fn pci_write32(&mut self, _bus: u8, _dev: u8, _func: u8, _off: u8, _val: u32) {}
 
     /// Load the LDT (write base+limit into the GDT slot and `LLDT`).
     fn load_ldt(&mut self, ldt: &[u64]);
