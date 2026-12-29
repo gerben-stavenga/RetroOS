@@ -73,7 +73,9 @@ private lemma genericInv_of_fields_eq {E : Type} [EntryModel E]
     (hcr0 : hw'.cr0 = hw.cr0) (hcr4 : hw'.cr4 = hw.cr4)
     (hkf : hw'.kernelFrames = hw.kernelFrames)
     (htlb : hw'.tlb = hw.tlb ∨ hw'.tlb = fun _ => none)
-    (hrefs : ∀ f, hw'.refs f < 2 ^ 32) :
+    (hrefs : ∀ f, hw'.refs f < 2 ^ 32)
+    (hcr3 : hw'.cr3 = hw.cr3 := by rfl)
+    (hefer : hw'.eferLma = hw.eferLma := by rfl) :
     GenericInv hw' := by
   have hupde : ∀ idx, userPde hw' idx = userPde hw idx := fun idx => by
     unfold userPde; rw [hram, hrf]
@@ -124,11 +126,21 @@ private lemma genericInv_of_fields_eq {E : Type} [EntryModel E]
         intro idx hi hp
         have hp' : EntryModel.isPresent (userPde hw idx) = true := by rwa [hupde] at hp
         have h1 := hd.2.2.2.2.2 idx hi hp'
-        rw [hlf]; exact h1 }
+        rw [hlf]; exact h1
+      pae_cr3_valid := fun hpe => by
+        have hv := hinv.pae_cr3_valid hpe
+        have hcr3f : hw'.cr3Frame = hw.cr3Frame := by unfold GenericHw.cr3Frame; rw [hcr3]
+        rw [hcr3f, hram, hrf, hefer, hkf]; exact hv }
 
 /-- Helper to clear the TLB without ambiguous `{ ... with ... }` metavariables. -/
 abbrev flushTlb {E : Type} [EntryModel E] (hw : GenericHw E) : GenericHw E :=
   { hw with tlb := fun _ => none }
+
+@[simp] private lemma rootFrame_flushTlb {E : Type} [EntryModel E] (hw : GenericHw E) :
+    (flushTlb hw).rootFrame = hw.rootFrame := rfl
+
+@[simp] private lemma cr3Frame_flushTlb {E : Type} [EntryModel E] (hw : GenericHw E) :
+    (flushTlb hw).cr3Frame = hw.cr3Frame := rfl
 
 @[simp] private lemma userPde_flushTlb {E : Type} [EntryModel E] (hw : GenericHw E) (idx : Nat) :
     userPde (flushTlb hw) idx = userPde hw idx := rfl
@@ -219,6 +231,7 @@ lemma tlbCoherentOnRoot_of_root_self_eq {E : Type} [EntryModel E]
       have h511 : (511 : Nat) % 2 ^ 32 = 2 ^ 9 - 1 := by decide
       rw [h511, Nat.and_two_pow_sub_one_eq_mod]; omega
     obtain ⟨_, _, hf3⟩ := hinv.pae_root_self hp
+    simp only [rootFrame_flushTlb] at hf3
     have h3 : hw'.ram hw.rootFrame 3 = hw.ram hw.rootFrame 3 := hge 3 (by omega)
     unfold walkNormalRootMem GenericHw.physMem; dsimp only
     rw [hpdpt, hpd, hpt, h3, hf3, h3, hf3, h3]
@@ -540,6 +553,7 @@ lemma mmuTranslate_pml4_generic {E : Type} [EntryModel E]
   have hcr4 : hw.paeEnabled = true := hinv.cr4_pae_matches.trans hp
   obtain ⟨hp3, hw3, hf3⟩ := hinv.pae_root_self hp
   obtain ⟨hp5, hw5⟩ := hinv.pae_pml4_mapped hp
+  simp only [rootFrame_flushTlb] at hp3 hw3 hf3 hp5 hw5
   have hchk3 : checkPerm64 (hw.ram hw.rootFrame 3) acc = true := by
     unfold present64 at hp3
     rcases hacc with rfl | rfl
@@ -694,7 +708,7 @@ lemma set_pml4_entry_generic {E : Type} [EntryModel E]
 lemma genericInv_update_pml4 {E : Type} [EntryModel E]
     (hw : GenericHw E) (hinv : GenericInv (flushTlb hw))
     (htlb : TlbCoherentOnPml4 hw) (hp : EntryModel.isPae (E := E) = true)
-    (idx : Nat) (val : BitVec 64) :
+    (idx : Nat) (hidx_ne0 : idx ≠ 0) (val : BitVec 64) :
     let pml4 := frame64 (hw.ram hw.rootFrame 5)
     let hw' : GenericHw E := { hw with ram := fun f i => if f = pml4 ∧ i = idx then val else hw.ram f i }
     GenericInv (flushTlb hw') ∧
@@ -702,12 +716,25 @@ lemma genericInv_update_pml4 {E : Type} [EntryModel E]
     absGenericHw hw' = absGenericHw hw := by
   intro pml4 hw'
   obtain ⟨hpr, hpz, hps, hpk, hppd, hppt⟩ := hinv.pae_pml4_disjoint hp
+  simp only [rootFrame_flushTlb, userPde_flushTlb, leafPtFrame_flushTlb] at hpr hpz hps hpk hppd hppt
+  have hrf' : hw'.rootFrame = hw.rootFrame := by
+    apply GenericHw.rootFrame_update_ram hw _
+    intro _
+    by_cases hl : hw.eferLma = true
+    · simp only [hl, ↓reduceIte]
+      exact if_neg (fun h => hidx_ne0 h.2.symm)
+    · simp only [hl, ↓reduceIte]
+      have hcr3k : hw.kernelFrames hw.cr3Frame = true := by
+        have h := (hinv.pae_cr3_valid hp).2; simp [hl, cr3Frame_flushTlb] at h; exact h
+      have hne : hw.cr3Frame ≠ pml4 := by
+        intro heq; rw [heq] at hcr3k; change hw.kernelFrames pml4 = false at hpk; rw [hcr3k] at hpk; cases hpk
+      exact if_neg (fun h => hne h.1)
   have hram_ne : ∀ f, f ≠ pml4 → ∀ i, hw'.ram f i = hw.ram f i := fun f hf i => by
     dsimp only [hw']; simp [hf]
-  have hram_root : ∀ k, hw'.ram hw'.rootFrame k = hw.ram hw.rootFrame k :=
+  have hram_r : ∀ k, hw'.ram hw.rootFrame k = hw.ram hw.rootFrame k :=
     fun k => hram_ne hw.rootFrame hpr.symm k
   have hupde : ∀ j, j < 786432 → userPde hw' j = userPde hw j := fun j hj => by
-    unfold userPde; simp only [hp, ↓reduceIte, hram_root]
+    unfold userPde; simp only [hp, ↓reduceIte, hrf', hram_r]
     split_ifs with hpj
     · exact hram_ne _ (hppd (j / 262144) (by omega) hpj).symm _
     · rfl
@@ -721,14 +748,14 @@ lemma genericInv_update_pml4 {E : Type} [EntryModel E]
         have hpw0 : (userPde (flushTlb hw) j &&& 0x2#64) ≠ 0#64 := by
           simp only [userPde_flushTlb]; rwa [hupde j hj] at hpw
         have hpdpt0 : EntryModel.isPae (E := E) = true →
-            present64 (hw.ram hw.rootFrame (j / 262144)) = true ∧
-            (hw.ram hw.rootFrame (j / 262144) &&& 0x2#64) ≠ 0#64 := fun h => by
-          simpa [hram_root] using hpdpt h
+            present64 ((flushTlb hw).ram (flushTlb hw).rootFrame (j / 262144)) = true ∧
+            ((flushTlb hw).ram (flushTlb hw).rootFrame (j / 262144) &&& 0x2#64) ≠ 0#64 := fun h => by
+          have h0 := hpdpt h; simp only [rootFrame_flushTlb] at h0 ⊢; rw [hrf', hram_r] at h0; exact h0
         have hw0 := hinv.walk_leaf_slot j acc hj hpp0 hpw0 hpdpt0 hacc
-        simp only [leafPtFrame_flushTlb, physMem_flushTlb] at hw0
+        simp only [leafPtFrame_flushTlb, physMem_flushTlb, rootFrame_flushTlb] at hw0
         rw [hlf j hj, ← hw0]
         unfold walkMode walkNormalRootMem GenericHw.physMem
-        simp only [hp, ↓reduceIte]
+        simp only [hp, ↓reduceIte, rootFrame_flushTlb, hrf']
         have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
         rw [heb]
         have hpdpt3 : ((BitVec.ofNat 32 (3221225472 + j * 8)) >>> 30).toNat = 3 := by
@@ -740,72 +767,120 @@ lemma genericInv_update_pml4 {E : Type} [EntryModel E]
           have h511 : (511 : Nat) % 2 ^ 32 = 2 ^ 9 - 1 := by decide
           rw [h511, Nat.and_two_pow_sub_one_eq_mod]; omega
         obtain ⟨_, _, hf3⟩ := hinv.pae_root_self hp
-        rw [hpdpt3, hpd_i, hram_root 3, hf3, hram_root (j / 262144)]
-        have hpd_ne := (hppd (j / 262144) (by omega) (hpdpt0 hp).1).symm
+        simp only [rootFrame_flushTlb] at hf3
+        have hram_r' : ∀ k, hw'.ram hw.rootFrame k = hw.ram hw.rootFrame k := fun k => hram_ne hw.rootFrame hpr.symm k
+        rw [hpdpt3, hpd_i, hram_r' 3, hf3, hram_r' (j / 262144)]
+        have hpd_p : present64 (hw.ram hw.rootFrame (j / 262144)) = true := by
+          have h := (hpdpt0 hp).1; simp only [rootFrame_flushTlb] at h; exact h
+        have hpd_ne := (hppd (j / 262144) (by omega) hpd_p).symm
         simp only [hram_ne _ hpd_ne]
       ram_hi_zero := fun h => absurd h (by rw [hp]; decide)
       pt_not_root := fun j hj hpp => by
-        simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj]; exact hinv.pt_not_root j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hpp ⊢
+        have h := hinv.pt_not_root j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [leafPtFrame_flushTlb, rootFrame_flushTlb] at h
+        rw [hlf j hj, hrf']; exact h
       pt_not_pd := fun j k hj hpp hpe hk => by
-        simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj, hram_root]; exact hinv.pt_not_pd j k hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp) hpe hk
+        simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hpp ⊢
+        have h := hinv.pt_not_pd j k hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp) hpe hk
+        simp only [leafPtFrame_flushTlb, rootFrame_flushTlb] at h
+        rw [hlf j hj, hrf', hram_r]; exact h
       pt_not_zero := fun j hj hpp => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj]; exact hinv.pt_not_zero j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        have h := hinv.pt_not_zero j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [leafPtFrame_flushTlb] at h; rw [hlf j hj]; exact h
       pt_not_shared := fun j hj hpp => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj]; exact hinv.pt_not_shared j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        have h := hinv.pt_not_shared j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [leafPtFrame_flushTlb] at h; rw [hlf j hj]; exact h
       pt_not_data := fun j1 j2 hj1 hj2 hp1 hp2 => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp1 hp2 ⊢
-        have hp1' : EntryModel.isPresent (userPde (flushTlb hw) j1) = true := by simp only [userPde_flushTlb]; rwa [hupde j1 hj1] at hp1
-        have hp2' : EntryModel.isPresent (userPde (flushTlb hw) j2) = true := by simp only [userPde_flushTlb]; rwa [hupde j2 hj2] at hp2
-        have hne_pt : leafPtFrame hw j2 ≠ pml4 := (hppt j2 hj2 hp2').1.symm
-        rw [hlf j1 hj1, hlf j2 hj2, hram_ne _ hne_pt]
-        exact hinv.pt_not_data j1 j2 hj1 hj2 hp1' hp2'
+        have hp1'' : EntryModel.isPresent (userPde hw j1) = true := by rwa [hupde j1 hj1] at hp1
+        have hp2'' : EntryModel.isPresent (userPde hw j2) = true := by rwa [hupde j2 hj2] at hp2
+        have hne_pt : leafPtFrame hw j2 ≠ pml4 := (hppt j2 hj2 hp2'').1.symm
+        have h := hinv.pt_not_data j1 j2 hj1 hj2 (by simp only [userPde_flushTlb]; exact hp1'') (by simp only [userPde_flushTlb]; exact hp2'')
+        simp only [leafPtFrame_flushTlb] at h
+        rw [hlf j1 hj1, hlf j2 hj2, hram_ne _ hne_pt]; exact h
       pt_unique := fun j1 j2 hj1 hj2 hne hp1 hp2 => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp1 hp2 ⊢
-        rw [hlf j1 hj1, hlf j2 hj2]
-        exact hinv.pt_unique j1 j2 hj1 hj2 hne
+        have h := hinv.pt_unique j1 j2 hj1 hj2 hne
           (by simp only [userPde_flushTlb]; rwa [hupde j1 hj1] at hp1)
           (by simp only [userPde_flushTlb]; rwa [hupde j2 hj2] at hp2)
+        simp only [leafPtFrame_flushTlb] at h
+        rw [hlf j1 hj1, hlf j2 hj2]; exact h
       refs_lt_max := hinv.refs_lt_max
-      root_not_zero := hinv.root_not_zero
-      root_ne_null := hinv.root_ne_null
+      root_not_zero := by
+        have h := hinv.root_not_zero; simp only [rootFrame_flushTlb] at h ⊢; rw [hrf']; exact h
+      root_ne_null := by
+        have h := hinv.root_ne_null; simp only [rootFrame_flushTlb] at h ⊢; rw [hrf']; exact h
       pt_ne_null := fun j hj hpp => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj]; exact hinv.pt_ne_null j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
-      root_not_shared := hinv.root_not_shared
+        have h := hinv.pt_ne_null j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [leafPtFrame_flushTlb] at h; rw [hlf j hj]; exact h
+      root_not_shared := by
+        have h := hinv.root_not_shared; simp only [rootFrame_flushTlb] at h ⊢; rw [hrf']; exact h
       root_not_data := fun j hj hpp => by
-        simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        have hpp' : EntryModel.isPresent (userPde (flushTlb hw) j) = true := by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp
-        have hne_pt : leafPtFrame hw j ≠ pml4 := (hppt j hj hpp').1.symm
-        rw [hlf j hj, hram_ne _ hne_pt]; exact hinv.root_not_data j hj hpp'
+        simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hpp ⊢
+        have hpp'' : EntryModel.isPresent (userPde hw j) = true := by rwa [hupde j hj] at hpp
+        have hne_pt : leafPtFrame hw j ≠ pml4 := (hppt j hj hpp'').1.symm
+        have h := hinv.root_not_data j hj (by simp only [userPde_flushTlb]; exact hpp'')
+        simp only [leafPtFrame_flushTlb, rootFrame_flushTlb] at h
+        rw [hlf j hj, hram_ne _ hne_pt, hrf']; exact h
       legacy_root_self := fun h => absurd h (by rw [hp]; decide)
-      pae_root_self := fun hpe => by simp only [hram_root]; exact hinv.pae_root_self hpe
-      pae_pd_not_root := fun hpe k hk => by simp only [hram_root]; exact hinv.pae_pd_not_root hpe k hk
-      pae_phys_bits := fun hpe => by simp only [hram_root]; exact hinv.pae_phys_bits hpe
+      pae_root_self := fun hpe => by
+        have h := hinv.pae_root_self hpe; simp only [rootFrame_flushTlb] at h ⊢
+        rw [hrf', hram_ne hw.rootFrame hpr.symm 3]; exact h
+      pae_pd_not_root := fun hpe k hk => by
+        have h := hinv.pae_pd_not_root hpe k hk; simp only [rootFrame_flushTlb] at h ⊢
+        rw [hrf', hram_ne hw.rootFrame hpr.symm k]; exact h
+      pae_phys_bits := fun hpe => by
+        obtain ⟨h1, h2, h3⟩ := hinv.pae_phys_bits hpe
+        simp only [rootFrame_flushTlb] at h3 ⊢
+        exact ⟨h1, h2, fun k hk => by rw [hrf', hram_ne hw.rootFrame hpr.symm k]; exact h3 k hk⟩
       cr4_pae_matches := hinv.cr4_pae_matches
       cr0_pg_on := hinv.cr0_pg_on
       tlb_coherent := fun _ _ _ _ h => by cases h
-      kernel_not_root := hinv.kernel_not_root
+      kernel_not_root := by
+        have h := hinv.kernel_not_root; simp only [rootFrame_flushTlb] at h ⊢; rw [hrf']; exact h
       kernel_not_pt := fun j hj hpp => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        rw [hlf j hj]; exact hinv.kernel_not_pt j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        have h := hinv.kernel_not_pt j hj (by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp)
+        simp only [leafPtFrame_flushTlb] at h; rw [hlf j hj]; exact h
       kernel_not_data := fun j hj hpp => by
         simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        have hpp' : EntryModel.isPresent (userPde (flushTlb hw) j) = true := by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp
-        have hne_pt : leafPtFrame hw j ≠ pml4 := (hppt j hj hpp').1.symm
-        rw [hlf j hj, hram_ne _ hne_pt]; exact hinv.kernel_not_data j hj hpp'
-      pae_pml4_mapped := fun hpe => by simp only [hram_root]; exact hinv.pae_pml4_mapped hpe
+        have hpp'' : EntryModel.isPresent (userPde hw j) = true := by rwa [hupde j hj] at hpp
+        have hne_pt : leafPtFrame hw j ≠ pml4 := (hppt j hj hpp'').1.symm
+        have h := hinv.kernel_not_data j hj (by simp only [userPde_flushTlb]; exact hpp'')
+        simp only [leafPtFrame_flushTlb] at h; rw [hlf j hj, hram_ne _ hne_pt]; exact h
+      pae_pml4_mapped := fun hpe => by
+        have h := hinv.pae_pml4_mapped hpe; simp only [rootFrame_flushTlb] at h ⊢
+        rw [hrf', hram_ne hw.rootFrame hpr.symm 5]; exact h
       pae_pml4_disjoint := fun hpe => by
-        dsimp only; rw [hram_root 5]
-        refine ⟨hpr, hpz, hps, hpk, fun k hk hpk' => by rw [hram_root k] at hpk' ⊢; exact hppd k hk hpk', ?_⟩
+        have hd := hinv.pae_pml4_disjoint hpe
+        simp only [rootFrame_flushTlb, userPde_flushTlb, leafPtFrame_flushTlb] at hd ⊢
+        rw [hrf']
+        have hr5 : hw'.ram hw.rootFrame 5 = hw.ram hw.rootFrame 5 := hram_ne hw.rootFrame hpr.symm 5
+        rw [hr5]
+        refine ⟨hpr, hpz, hps, hpk, fun k hk hpk' => by
+          rw [hram_ne hw.rootFrame hpr.symm k] at hpk' ⊢; exact hppd k hk hpk', ?_⟩
         intro j hj hpp
-        simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
-        have hpp' : EntryModel.isPresent (userPde (flushTlb hw) j) = true := by simp only [userPde_flushTlb]; rwa [hupde j hj] at hpp
+        have hpp' : EntryModel.isPresent (userPde hw j) = true := by rwa [hupde j hj] at hpp
         have hne_pt : leafPtFrame hw j ≠ pml4 := (hppt j hj hpp').1.symm
-        rw [hlf j hj, hram_ne _ hne_pt]; exact hppt j hj hpp' }
+        rw [hlf j hj, hram_ne _ hne_pt]; exact hppt j hj hpp'
+      pae_cr3_valid := fun hpe => by
+        have hv := hinv.pae_cr3_valid hpe
+        have hcr3' : (flushTlb hw').cr3Frame = hw.cr3Frame := rfl
+        simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hv ⊢
+        rw [show hw'.cr3Frame = hw.cr3Frame from rfl]
+        refine ⟨?_, ?_⟩
+        · rw [hrf', hram_ne hw.rootFrame hpr.symm 6]; exact hv.1
+        · rw [show hw'.eferLma = hw.eferLma from rfl]
+          by_cases hl : hw.eferLma = true
+          · simp only [hl, ↓reduceIte] at hv ⊢
+            have hram0 : hw'.ram hw.cr3Frame 0 = hw.ram hw.cr3Frame 0 := by
+              dsimp only [hw']; exact if_neg (fun h => hidx_ne0 h.2.symm)
+            rw [hrf', hram_ne hw.rootFrame hpr.symm 5, hram0]; exact hv.2
+          · simp only [hl, ↓reduceIte] at hv ⊢; exact hv.2 }
   have htlb' : TlbCoherentOnPml4 hw' := by
     intro i acc fr pr hi htc
     have h1 := htlb i acc fr pr hi htc
@@ -828,9 +903,10 @@ lemma genericInv_update_pml4 {E : Type} [EntryModel E]
       have h511 : (511 : Nat) % 2 ^ 32 = 2 ^ 9 - 1 := by decide
       rw [h511, Nat.and_two_pow_sub_one_eq_mod]; omega
     obtain ⟨_, _, hf3⟩ := hinv.pae_root_self hp
+    simp only [rootFrame_flushTlb] at hf3
     have hr3 : hw'.ram hw.rootFrame 3 = hw.ram hw.rootFrame 3 := hram_ne hw.rootFrame hpr.symm 3
     have hr5 : hw'.ram hw.rootFrame 5 = hw.ram hw.rootFrame 5 := hram_ne hw.rootFrame hpr.symm 5
-    rw [hpdpt, hpd, hpt, hram_root 3, hf3, hr3, hf3, hr5]
+    rw [hrf', hpdpt, hpd, hpt, hr3, hf3, hr3, hf3, hr5]
   have habs' : absGenericHw hw' = absGenericHw hw := by
     have hz : hw'.ram hw'.zeroFrame = hw.ram hw.zeroFrame := funext (hram_ne hw.zeroFrame hpz.symm)
     unfold absGenericHw
@@ -856,7 +932,7 @@ lemma genericInv_update_pml4 {E : Type} [EntryModel E]
         · simp [hpp]
       · simp [hv]
     · funext f; split_ifs with hf
-      · exact funext (hram_ne f (by intro heq; subst heq; rw [hps] at hf; exact Bool.false_ne_true hf))
+      · exact funext (hram_ne f (by intro heq; subst heq; change hw.isShared pml4 = false at hps; rw [hps] at hf; exact Bool.false_ne_true hf))
       · exact hz
   exact ⟨hinv', htlb', habs'⟩
 
@@ -1036,11 +1112,30 @@ lemma high_paging_fork_generic {E : Type} [EntryModel E]
               have hset := set_pml4_entry_generic_nt hw2 idx ⟨rawE &&& ~~~2#64⟩ hinv_hw2 htlb_hw2 hp (by omega)
               let hw3 : GenericHw E :=
                 { hw2 with ram := fun f i => if f = frame64 (hw2.ram hw2.rootFrame 5) ∧ i = idx.val then rawE &&& ~~~2#64 else hw2.ram f i }
-              obtain ⟨hinv3, htlb3, habs3⟩ := genericInv_update_pml4 hw2 hinv_hw2 htlb_hw2 hp idx.val (rawE &&& ~~~2#64)
+              obtain ⟨hinv3, htlb3, habs3⟩ := genericInv_update_pml4 hw2 hinv_hw2 htlb_hw2 hp idx.val (by omega) (rawE &&& ~~~2#64)
               have hpml4_nr : frame64 (hw.ram hw.rootFrame 5) ≠ hw.rootFrame :=
                 (hinv_hw2.pae_pml4_disjoint hp).1
-              refine ⟨hw3, ⟨rawE &&& ~~~2#64⟩, ?_, fun k => by dsimp only [hw3, hw2]; simp [hpml4_nr.symm],
-                      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+              have hrf3 : hw3.rootFrame = hw.rootFrame := by
+                have hne0 : (0 : Nat) ≠ idx.val := by omega
+                have h32 : hw3.rootFrame = hw2.rootFrame :=
+                  GenericHw.rootFrame_update_ram hw2 _ (fun _ => by
+                    cases hl : hw2.eferLma
+                    · simp only [hl, Bool.false_eq_true, ↓reduceIte]
+                      have hcr3k : hw2.kernelFrames hw2.cr3Frame = true := by
+                        have h := (hinv_hw2.pae_cr3_valid hp).2; simp [hl, cr3Frame_flushTlb] at h; exact h
+                      have hne : hw2.cr3Frame ≠ frame64 (hw2.ram hw2.rootFrame 5) := by
+                        intro heq; rw [heq] at hcr3k
+                        have hk := (hinv_hw2.pae_pml4_disjoint hp).2.2.2.1
+                        simp only [rootFrame_flushTlb] at hk
+                        change hw2.kernelFrames (frame64 (hw2.ram hw2.rootFrame 5)) = false at hk
+                        rw [hcr3k] at hk; cases hk
+                      simp [hne]
+                    · simp only [↓reduceIte]
+                      exact if_neg (fun h => hne0 h.2))
+                exact h32
+              have hrf2 : hw2.rootFrame = hw.rootFrame := rfl
+              refine ⟨hw3, ⟨rawE &&& ~~~2#64⟩, ?_, fun k => by rw [hrf3]; dsimp only [hw3]; rw [hrf2]; dsimp only [hw2]; simp [hpml4_nr.symm],
+                      hrf3, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
                       fun f => by dsimp only [hw3, hw2]; split_ifs <;> omega,
                       hinv3, htlb3, habs3⟩
               rw [hcl, Std.bind_ok, hpn, Std.bind_ok, hret, Std.bind_ok]
@@ -1351,7 +1446,8 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
             hw_n.rootFrame = c.hw.rootFrame ∧ hw_n.zeroFrame = c.hw.zeroFrame ∧
             hw_n.isShared = c.hw.isShared ∧ hw_n.sharedResources = c.hw.sharedResources ∧
             hw_n.machine = c.hw.machine ∧
-            hw_n.cr0 = c.hw.cr0 ∧ hw_n.cr4 = c.hw.cr4 ∧
+            hw_n.cr0 = c.hw.cr0 ∧ hw_n.cr3 = c.hw.cr3 ∧ hw_n.cr4 = c.hw.cr4 ∧
+            hw_n.eferLma = c.hw.eferLma ∧
             hw_n.kernelFrames = c.hw.kernelFrames ∧ hw_n.tlb = c.hw.tlb ∧
             (∀ f, f ≠ c.hw.rootFrame → hw_n.ram f = c.hw.ram f) ∧
             (∀ k, k ≠ i.val → hw_n.ram c.hw.rootFrame k = c.hw.ram c.hw.rootFrame k) ∧
@@ -1384,7 +1480,13 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
             let hw_r : GenericHw E := { hw_w with refs := fun f => if f = fr2 then hw_w.refs f + 1 else hw_w.refs f }
             have hret : (GenericHw.hardwareInst E).arch_ring0FrameRefsInst.retain hw_w ⟨fr2⟩ = ok (true, hw_r) := rfl
             obtain ⟨hp_p, hf_p, hf64_p, hpb_p, hhi_p⟩ := and_not_rw_preserves (E := E) rawE
-            refine ⟨hw_r, e2, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+            have hrf_w : hw_w.rootFrame = c.hw.rootFrame :=
+              GenericHw.rootFrame_update_ram c.hw _ (fun hpe => by
+                have hne := hinv_c.cr3Frame_ne_root (hinv_c.cr4_pae_matches.symm.trans hpe)
+                simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hne
+                cases c.hw.eferLma <;> simp [hne])
+            have hrf_r : hw_r.rootFrame = c.hw.rootFrame := hrf_w
+            refine ⟨hw_r, e2, ?_, hrf_r, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
               fun f hf => by funext j; dsimp only [hw_r, hw_w]; simp [hf],
               fun k hk => by dsimp only [hw_r, hw_w]; simp [hk],
               by simp only [hw_r, hw_w, and_self, ↓reduceIte, hp_p],
@@ -1397,11 +1499,11 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
             rw [hcl, Std.bind_ok, hwe, htr2, Std.bind_ok]
             simp [hpg2, GenericHw.hardwareInst, GenericHw.frameRefsInst, hw_r, hw_w, fr2]
           · simp only [hbo, ↓reduceIte]
-            exact ⟨c.hw, e0, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, fun _ _ => rfl,
+            exact ⟨c.hw, e0, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, fun _ _ => rfl,
                    rfl, rfl, rfl, rfl, fun hp => hinv_c.ram_hi_zero hp c.hw.rootFrame i.val,
                    Or.inl rfl, fun _ => by omega⟩
         rcases hstep_body with ⟨hw_n, e1, hbody, hrf_n, hzf_n, his_n, hsr_n, hmach_n,
-          hcr0_n, hcr4_n, hkf_n, htlb_n,
+          hcr0_n, hcr3_n, hcr4_n, hefer_n, hkf_n, htlb_n,
           hram_on, hram_kn, hpres_in, hfr_in, hfr64_in, hpb_in, hhi_in, hraw_or, hrefs_n⟩
         have hupde_p : ∀ idx, idx < 786432 →
             EntryModel.isPresent (userPde hw_n idx) = EntryModel.isPresent (userPde c.hw idx) ∧
@@ -1427,6 +1529,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
             rw [hp_eq, hpd_eq]
             split_ifs
             · have hpd_nr := hinv_c.pae_pd_not_root hp (idx / 262144) (by omega)
+              simp only [rootFrame_flushTlb] at hpd_nr
               rw [congrFun (hram_on _ hpd_nr) ((idx / 512) % 512)]; exact ⟨rfl, rfl⟩
             · exact ⟨rfl, rfl⟩
         have hinv_n : GenericInv (flushTlb hw_n) := by
@@ -1442,7 +1545,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                     (c.hw.ram c.hw.rootFrame (idx / 262144) &&& 0x2#64) ≠ 0#64 := by
                   intro hp
                   obtain ⟨hp0, hw0⟩ := hpdpt_pw hp
-                  rw [hrf_n] at hp0 hw0
+                  simp only [rootFrame_flushTlb, hrf_n] at hp0 hw0
                   by_cases heq : idx / 262144 = i.val
                   · rw [heq] at hp0 hw0 ⊢
                     rcases hraw_or with heq_r | heq_r
@@ -1473,6 +1576,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                     rw [hp_eq, hpd_eq] at hpde_w
                     split_ifs at hpde_w ⊢
                     · have hpd_nr := hinv_c.pae_pd_not_root hp (idx / 262144) (by omega)
+                      simp only [rootFrame_flushTlb] at hpd_nr
                       rwa [congrFun (hram_on _ hpd_nr) ((idx / 512) % 512)] at hpde_w
                     · exact hpde_w
                 have hwalk_c := hinv_c.walk_leaf_slot idx acc hi hpde_pc hpde_wc hpdpt_c hacc
@@ -1480,7 +1584,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                 rw [hup.2]; rw [← hwalk_c]
                 unfold walkMode
                 cases hp : EntryModel.isPae (E := E)
-                · simp only [Bool.false_eq_true, ↓reduceIte, hrf_n]
+                · simp only [Bool.false_eq_true, ↓reduceIte, rootFrame_flushTlb, hrf_n]
                   have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
                   rw [heb]
                   have hpd768 : ((BitVec.ofNat 32 (3221225472 + idx * 4)) >>> 22).toNat = 768 := by
@@ -1503,10 +1607,11 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                     have huc : userRootCount E = 768 := by simp [userRootCount, hp]
                     exact hram_kn 768 (by omega)
                   obtain ⟨_, _, hf768⟩ := hinv_c.legacy_root_self hp
+                  simp only [rootFrame_flushTlb] at hf768
                   unfold walkLegacy translateLegacy GenericHw.physMem; dsimp only
                   have hrf' : frame32 (BitVec.setWidth 32 (c.hw.ram c.hw.rootFrame 768)) = c.hw.rootFrame := hf768
                   rw [hpd768, hpt_idx, h768_eq, hrf', hslot_eq]
-                · simp only [↓reduceIte, hrf_n]
+                · simp only [↓reduceIte, rootFrame_flushTlb, hrf_n]
                   have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
                   rw [heb]
                   have hpdpt3 : ((BitVec.ofNat 32 (3221225472 + idx * 8)) >>> 30).toNat = 3 := by
@@ -1530,10 +1635,11 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                     · rcases hraw_or with hr | hr
                       · rw [heq]; exact hr
                       · exfalso; obtain ⟨_, hw0⟩ := hpdpt_pw hp
-                        rw [hrf_n, heq, hr] at hw0; apply hw0; clear * -; bv_decide
+                        simp only [rootFrame_flushTlb, hrf_n] at hw0; rw [heq, hr] at hw0; apply hw0; clear * -; bv_decide
                     · exact hram_kn _ heq
                   obtain ⟨_, _, hf3⟩ := hinv_c.pae_root_self hp
                   have hpd_nr := hinv_c.pae_pd_not_root hp (idx / 262144) (by omega)
+                  simp only [rootFrame_flushTlb] at hf3 hpd_nr
                   unfold walkNormalRootMem GenericHw.physMem; dsimp only
                   rw [hpdpt3, hpd_idx, hpt_idx, h3_eq, hf3, hslot_eq, congrFun (hram_on _ hpd_nr) ((idx / 512) % 512)]
               ram_hi_zero := fun hp f j => by
@@ -1544,11 +1650,11 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                   · rw [hram_kn j hj]; exact hinv_c.ram_hi_zero hp _ j
                 · rw [congrFun (hram_on f hf) j]; exact hinv_c.ram_hi_zero hp f j
               pt_not_root := fun idx hi hp => by
-                simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+                simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
                 rw [(hupde_p idx hi).2, hrf_n]
                 exact hinv_c.pt_not_root idx hi (by rwa [(hupde_p idx hi).1] at hp)
               pt_not_pd := fun idx k hi hp hpae hk => by
-                simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+                simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
                 rw [(hupde_p idx hi).2, hrf_n]
                 have hfk : frame64 (hw_n.ram c.hw.rootFrame k) = frame64 (c.hw.ram c.hw.rootFrame k) := by
                   by_cases heq : k = i.val
@@ -1577,32 +1683,33 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                 exact hinv_c.pt_unique idx j hi hj hne
                   (by rwa [(hupde_p idx hi).1] at hpi) (by rwa [(hupde_p j hj).1] at hpj)
               refs_lt_max := fun f => by dsimp only [flushTlb]; have := hrefs_n f; have := hroom_c f; omega
-              root_not_zero := by rw [hrf_n, hzf_n]; exact hinv_c.root_not_zero
-              root_ne_null := by rw [hrf_n]; exact hinv_c.root_ne_null
+              root_not_zero := by simp only [rootFrame_flushTlb]; rw [hrf_n, hzf_n]; exact hinv_c.root_not_zero
+              root_ne_null := by simp only [rootFrame_flushTlb]; rw [hrf_n]; exact hinv_c.root_ne_null
               pt_ne_null := fun idx hi hp => by
                 simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
                 rw [(hupde_p idx hi).2]
                 exact hinv_c.pt_ne_null idx hi (by rwa [(hupde_p idx hi).1] at hp)
-              root_not_shared := by rw [his_n, hrf_n]; exact hinv_c.root_not_shared
+              root_not_shared := by simp only [rootFrame_flushTlb]; rw [his_n, hrf_n]; exact hinv_c.root_not_shared
               root_not_data := fun idx hi hp => by
-                simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+                simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
                 have hp' : EntryModel.isPresent (userPde c.hw idx) = true := by rwa [(hupde_p idx hi).1] at hp
                 have hnr : leafPtFrame c.hw idx ≠ c.hw.rootFrame := hinv_c.pt_not_root idx hi hp'
                 rw [(hupde_p idx hi).2, hrf_n, congrFun (hram_on _ hnr) _]
                 exact hinv_c.root_not_data idx hi hp'
               legacy_root_self := fun hp => by
                 have huc : userRootCount E = 768 := by simp [userRootCount, hp]
-                rw [hram_root_ge 768 (by omega), hrf_n]; exact hinv_c.legacy_root_self hp
+                simp only [rootFrame_flushTlb]; rw [hram_root_ge 768 (by omega), hrf_n]; exact hinv_c.legacy_root_self hp
               pae_root_self := fun hp => by
                 have huc : userRootCount E = 3 := by simp [userRootCount, hp]
-                rw [hram_root_ge 3 (by omega), hrf_n]; exact hinv_c.pae_root_self hp
+                simp only [rootFrame_flushTlb]; rw [hram_root_ge 3 (by omega), hrf_n]; exact hinv_c.pae_root_self hp
               pae_pd_not_root := fun hp k hk => by
-                rw [hrf_n]
+                simp only [rootFrame_flushTlb]; rw [hrf_n]
                 by_cases heq : k = i.val
                 · rw [heq, hfr64_in]; exact hinv_c.pae_pd_not_root hp i.val (by omega)
                 · rw [hram_kn k heq]; exact hinv_c.pae_pd_not_root hp k hk
               pae_phys_bits := fun hp => by
                 obtain ⟨h1, h2, h3⟩ := hinv_c.pae_phys_bits hp
+                simp only [rootFrame_flushTlb] at h3 ⊢
                 refine ⟨by rw [hmach_n]; exact h1, by rw [hmach_n]; exact h2, fun k hk => ?_⟩
                 rw [hmach_n, hrf_n]
                 by_cases heq : k = i.val
@@ -1611,7 +1718,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
               cr4_pae_matches := by unfold GenericHw.paeEnabled; rw [hcr4_n]; exact hinv_c.cr4_pae_matches
               cr0_pg_on := by rw [hcr0_n]; exact hinv_c.cr0_pg_on
               tlb_coherent := fun _ _ _ _ h => by cases h
-              kernel_not_root := by rw [hkf_n, hrf_n]; exact hinv_c.kernel_not_root
+              kernel_not_root := by simp only [rootFrame_flushTlb]; rw [hkf_n, hrf_n]; exact hinv_c.kernel_not_root
               kernel_not_pt := fun idx hi hp => by
                 simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
                 rw [hkf_n, (hupde_p idx hi).2]
@@ -1624,11 +1731,11 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                 exact hinv_c.kernel_not_data idx hi hp'
               pae_pml4_mapped := fun hp => by
                 have huc : userRootCount E = 3 := by simp [userRootCount, hp]
-                rw [hram_root_ge 5 (by omega)]; exact hinv_c.pae_pml4_mapped hp
+                simp only [rootFrame_flushTlb]; rw [hram_root_ge 5 (by omega)]; exact hinv_c.pae_pml4_mapped hp
               pae_pml4_disjoint := fun hp => by
                 have huc : userRootCount E = 3 := by simp [userRootCount, hp]
                 have hd := hinv_c.pae_pml4_disjoint hp
-                dsimp only at hd ⊢
+                simp only [rootFrame_flushTlb, userPde_flushTlb, leafPtFrame_flushTlb] at hd ⊢
                 rw [hram_root_ge 5 (by omega), hrf_n, hzf_n, his_n, hkf_n]
                 refine ⟨hd.1, hd.2.1, hd.2.2.1, hd.2.2.2.1, fun k hk hpk => ?_, ?_⟩
                 · by_cases heq : k = i.val
@@ -1639,11 +1746,26 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
                     rw [hfr64_in]; exact hd.2.2.2.2.1 i.val (by omega) hpk'
                   · rw [hram_kn k heq] at hpk ⊢; exact hd.2.2.2.2.1 k hk hpk
                 · intro idx hi hpp
-                  simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
                   have hpp' : EntryModel.isPresent (userPde c.hw idx) = true := by rwa [(hupde_p idx hi).1] at hpp
                   have hnr : leafPtFrame c.hw idx ≠ c.hw.rootFrame := hinv_c.pt_not_root idx hi hpp'
                   rw [(hupde_p idx hi).2, congrFun (hram_on _ hnr) _]
-                  exact hd.2.2.2.2.2 idx hi hpp' }
+                  exact hd.2.2.2.2.2 idx hi hpp'
+              pae_cr3_valid := fun hp => by
+                have huc : userRootCount E = 3 := by simp [userRootCount, hp]
+                have hv := hinv_c.pae_cr3_valid hp
+                simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hv ⊢
+                have hcr3f : hw_n.cr3Frame = c.hw.cr3Frame := by unfold GenericHw.cr3Frame; simp [hcr3_n]
+                rw [hcr3f]
+                refine ⟨by rw [hram_root_ge 6 (by omega)]; exact hv.1, ?_⟩
+                rw [hefer_n]
+                cases hl : c.hw.eferLma
+                · simp only [hl, Bool.false_eq_true, ↓reduceIte] at hv ⊢
+                  rw [hkf_n]; exact hv.2
+                · simp only [hl, ↓reduceIte] at hv ⊢
+                  have hne := hinv_c.cr3Frame_ne_root hp
+                  simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hne
+                  have hram_c := congrFun (hram_on _ hne) 0
+                  rw [hram_root_ge 5 (by omega), hram_c]; exact hv.2 }
         have htlb_next : TlbCoherentOnRoot hw_n :=
           tlbCoherentOnRoot_of_root_self_eq c.hw hw_n hinv_c htlb_c htlb_n hcr4_n hrf_n
             (fun k hk => hram_kn k (by omega))
@@ -2002,7 +2124,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
           have hmach_eq : (GenericHw.hardwareInst E).machine ctx2'.hw = ok ctx2'.hw.machine := rfl
           rw [hmach_eq, Std.bind_ok, hpb, Std.bind_ok, hsync_eq, Std.bind_ok]
           simp [GenericHw.hardwareInst, GenericHw.x86Inst, ctx3, ctx2']
-        refine ⟨ctx3, ?_, hinv2', rfl, by simpa [hp] using hclear2⟩
+        refine ⟨ctx3, ?_, hinv2', rfl, by simpa [hp, ctx3, ctx2'] using hclear2⟩
         simp only [↓reduceIte, Std.bind_ok, hepp,
                    HardwareModel.root_base_pae, HardwareModel.recursive_idx_pae,
                    hsub, hloop0_eq]
@@ -2209,7 +2331,7 @@ theorem fork_current_refines_generic {E : Type} [EntryModel E]
           have hmach_eq : (GenericHw.hardwareInst E).machine ctx2'.hw = ok ctx2'.hw.machine := rfl
           rw [hmach_eq, Std.bind_ok, hpb, Std.bind_ok, hsync_eq, Std.bind_ok]
           simp [GenericHw.hardwareInst, GenericHw.x86Inst, ctx3, ctx2']
-        refine ⟨ctx3, ?_, hinv2', rfl, by simpa [hp] using hclear2⟩
+        refine ⟨ctx3, ?_, hinv2', rfl, by simpa [hp, ctx3, ctx2'] using hclear2⟩
         simp only [↓reduceIte, Std.bind_ok, hepp,
                    HardwareModel.root_base_pae, HardwareModel.recursive_idx_pae,
                    hsub, hloop0_eq]
@@ -2284,7 +2406,8 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
         hw_n.rootFrame = c.hw.rootFrame ∧ hw_n.zeroFrame = c.hw.zeroFrame ∧
         hw_n.isShared = c.hw.isShared ∧ hw_n.sharedResources = c.hw.sharedResources ∧
         hw_n.machine = c.hw.machine ∧
-        hw_n.cr0 = c.hw.cr0 ∧ hw_n.cr4 = c.hw.cr4 ∧
+        hw_n.cr0 = c.hw.cr0 ∧ hw_n.cr3 = c.hw.cr3 ∧ hw_n.cr4 = c.hw.cr4 ∧
+        hw_n.eferLma = c.hw.eferLma ∧
         hw_n.kernelFrames = c.hw.kernelFrames ∧ hw_n.tlb = c.hw.tlb ∧
         EntryModel.isPresent (hw_n.ram c.hw.rootFrame k) = false ∧
         (hw_n.ram c.hw.rootFrame k = c.hw.ram c.hw.rootFrame k ∨ hw_n.ram c.hw.rootFrame k = 0#64) ∧
@@ -2329,6 +2452,11 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
         rw [htr_zero] at hwe
         let hw_z : GenericHw E :=
           { c.hw with ram := fun f i => if f = c.hw.rootFrame ∧ i = k then 0#64 else c.hw.ram f i }
+        have hrf_z : hw_z.rootFrame = c.hw.rootFrame :=
+          GenericHw.rootFrame_update_ram c.hw _ (fun hpe => by
+            have hne := hinv_c.cr3Frame_ne_root (hinv_c.cr4_pae_matches.symm.trans hpe)
+            simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hne
+            cases c.hw.eferLma <;> simp [hne])
         have hown := EntryModel.owns_frame_eq e0
         rw [htr0] at hown
         by_cases hown_b : ((EntryModel.isPresent rawE || ((rawE &&& 0x400#64) != 0#64)) &&
@@ -2336,7 +2464,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
         · let oldF := EntryModel.frameOf E rawE
           let hw_r : GenericHw E :=
             { hw_z with refs := fun f => if f = oldF then hw_z.refs f - 1 else hw_z.refs f }
-          refine ⟨hw_r, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+          refine ⟨hw_r, ?_, hrf_z, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
             by dsimp only [hw_r, hw_z]; simp [EntryModel.isPresent],
             Or.inr (by dsimp only [hw_r, hw_z]; simp),
             fun j hj => by dsimp only [hw_r, hw_z]; simp [hj],
@@ -2363,7 +2491,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
                                   arch_x86_core.paging.release_page (GenericHw.hardwareInst E) { c with hw := hw_z } i
                      else ok { c with hw := hw_z }) = _
           rw [hown]; simp [hown_b, hpg0, arch_x86_core.paging.release_page, GenericHw.hardwareInst, GenericHw.frameRefsInst, hw_z, hw_r, oldF, rawE, hgt1]
-        · refine ⟨hw_z, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+        · refine ⟨hw_z, ?_, hrf_z, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
             by dsimp only [hw_z]; simp [EntryModel.isPresent],
             Or.inr (by dsimp only [hw_z]; simp),
             fun j hj => by dsimp only [hw_z]; simp [hj],
@@ -2391,7 +2519,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
           rw [hown]; simp [hown_b]
     · have hnp : EntryModel.isPresent rawE = false := by
         cases h : EntryModel.isPresent rawE <;> simp_all
-      refine ⟨c.hw, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hnp, Or.inl rfl, fun _ _ => rfl, fun _ _ => rfl,
+      refine ⟨c.hw, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hnp, Or.inl rfl, fun _ _ => rfl, fun _ _ => rfl,
               fun _ _ => rfl, fun _ => Nat.le_refl _⟩
       have hft_np : ∀ (a : E),
           arch_x86_core.live_paging.load_entry (GenericHw.hardwareInst E) c.hw slot = ok a →
@@ -2456,7 +2584,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
           rw [hrootU_val]; cases hp : EntryModel.isPae (E := E) <;> simp [rootBaseIdx, userRootCount, hp] at hs_uc ⊢ <;> scalar_tac)
       rcases hfree_slot c slot s.val hinv_c htlb_c hs_uc hslot_val
           (by rw [hrf]; exact hroots_c s.val (Nat.le_refl _) hs_uc)
-        with ⟨hw_n, hft, hrf_n, hzf_n, his_n, hsr_n, hmach_n, hcr0_n, hcr4_n, hkf_n, htlb_n,
+        with ⟨hw_n, hft, hrf_n, hzf_n, his_n, hsr_n, hmach_n, hcr0_n, hcr3_n, hcr4_n, hefer_n, hkf_n, htlb_n,
               hnp_s, hor_s, hram_kn, hram_on, hrefs_other, hrefs_le⟩
       have hupde_n : ∀ idx, idx < 786432 →
           (EntryModel.isPresent (userPde hw_n idx) = true →
@@ -2503,7 +2631,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
                 (c.hw.ram c.hw.rootFrame (idx / 262144) &&& 0x2#64) ≠ 0#64 := by
               intro hp
               obtain ⟨hp0, hw0⟩ := hpdpt_pw hp
-              rw [hrf_n] at hp0 hw0
+              simp only [rootFrame_flushTlb, hrf_n] at hp0 hw0
               rcases hne_pae hp with hne | hsame
               · rw [hram_kn _ hne] at hp0 hw0; exact ⟨hp0, hw0⟩
               · by_cases heq : idx / 262144 = s.val
@@ -2514,7 +2642,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
             rw [hlf_eq, ← hwalk_c]
             unfold walkMode
             cases hp : EntryModel.isPae (E := E)
-            · simp only [Bool.false_eq_true, ↓reduceIte, hrf_n]
+            · simp only [Bool.false_eq_true, ↓reduceIte, rootFrame_flushTlb, hrf_n]
               have heb : EntryModel.entryBytes E = 4 := by simp [EntryModel.entryBytes, hp]
               rw [heb]
               have hpd768 : ((BitVec.ofNat 32 (3221225472 + idx * 4)) >>> 22).toNat = 768 := by
@@ -2529,10 +2657,11 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
                 have huc : userRootCount E = 768 := by simp [userRootCount, hp]
                 exact hram_kn 768 (by omega)
               obtain ⟨_, _, hf768⟩ := hinv_c.legacy_root_self hp
+              simp only [rootFrame_flushTlb] at hf768
               unfold walkLegacy translateLegacy GenericHw.physMem; dsimp only
               have hrf' : frame32 (BitVec.setWidth 32 (c.hw.ram c.hw.rootFrame 768)) = c.hw.rootFrame := hf768
               rw [hpd768, hpt_idx, h768_eq, hrf', hram_kn _ (hne_leg hp)]
-            · simp only [↓reduceIte, hrf_n]
+            · simp only [↓reduceIte, rootFrame_flushTlb, hrf_n]
               have heb : EntryModel.entryBytes E = 8 := by simp [EntryModel.entryBytes, hp]
               rw [heb]
               have hpdpt3 : ((BitVec.ofNat 32 (3221225472 + idx * 8)) >>> 30).toNat = 3 := by
@@ -2559,6 +2688,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
                   · exact hram_kn _ heq
               obtain ⟨_, _, hf3⟩ := hinv_c.pae_root_self hp
               have hpd_nr := hinv_c.pae_pd_not_root hp (idx / 262144) (by omega)
+              simp only [rootFrame_flushTlb] at hf3 hpd_nr
               unfold walkNormalRootMem GenericHw.physMem; dsimp only
               rw [hpdpt3, hpd_idx, hpt_idx, h3_eq, hf3, hslot_eq, congrFun (hram_on _ hpd_nr) ((idx / 512) % 512)]
           ram_hi_zero := fun hp f j => by
@@ -2571,11 +2701,11 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
               · rw [hram_kn j hj]; exact hinv_c.ram_hi_zero hp _ j
             · rw [congrFun (hram_on f hf) j]; exact hinv_c.ram_hi_zero hp f j
           pt_not_root := fun idx hi hp => by
-            simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+            simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
             obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hp
             rw [hlf_eq, hrf_n]; exact hinv_c.pt_not_root idx hi (by rwa [hup_eq] at hp)
           pt_not_pd := fun idx k hi hp hpae hk => by
-            simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+            simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
             obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hp
             have hpc : EntryModel.isPresent (userPde c.hw idx) = true := by rwa [hup_eq] at hp
             rw [hlf_eq, hrf_n]
@@ -2608,15 +2738,15 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
             rw [hlf_i, hlf_j]
             exact hinv_c.pt_unique idx j hi hj hne (by rwa [hup_i] at hpi) (by rwa [hup_j] at hpj)
           refs_lt_max := fun f => Nat.lt_of_le_of_lt (hrefs_le f) (hinv_c.refs_lt_max f)
-          root_not_zero := by rw [hrf_n, hzf_n]; exact hinv_c.root_not_zero
-          root_ne_null := by rw [hrf_n]; exact hinv_c.root_ne_null
+          root_not_zero := by simp only [rootFrame_flushTlb]; rw [hrf_n, hzf_n]; exact hinv_c.root_not_zero
+          root_ne_null := by simp only [rootFrame_flushTlb]; rw [hrf_n]; exact hinv_c.root_ne_null
           pt_ne_null := fun idx hi hp => by
             simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
             obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hp
             rw [hlf_eq]; exact hinv_c.pt_ne_null idx hi (by rwa [hup_eq] at hp)
-          root_not_shared := by rw [his_n, hrf_n]; exact hinv_c.root_not_shared
+          root_not_shared := by simp only [rootFrame_flushTlb]; rw [his_n, hrf_n]; exact hinv_c.root_not_shared
           root_not_data := fun idx hi hp => by
-            simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
+            simp only [userPde_flushTlb, leafPtFrame_flushTlb, rootFrame_flushTlb] at hp ⊢
             obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hp
             have hpc : EntryModel.isPresent (userPde c.hw idx) = true := by rwa [hup_eq] at hp
             have hnr : leafPtFrame c.hw idx ≠ c.hw.rootFrame := hinv_c.pt_not_root idx hi hpc
@@ -2624,12 +2754,12 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
             exact hinv_c.root_not_data idx hi hpc
           legacy_root_self := fun hp => by
             have huc : userRootCount E = 768 := by simp [userRootCount, hp]
-            rw [hram_root_ge 768 (by omega), hrf_n]; exact hinv_c.legacy_root_self hp
+            simp only [rootFrame_flushTlb]; rw [hram_root_ge 768 (by omega), hrf_n]; exact hinv_c.legacy_root_self hp
           pae_root_self := fun hp => by
             have huc : userRootCount E = 3 := by simp [userRootCount, hp]
-            rw [hram_root_ge 3 (by omega), hrf_n]; exact hinv_c.pae_root_self hp
+            simp only [rootFrame_flushTlb]; rw [hram_root_ge 3 (by omega), hrf_n]; exact hinv_c.pae_root_self hp
           pae_pd_not_root := fun hp k hk => by
-            rw [hrf_n]
+            simp only [rootFrame_flushTlb]; rw [hrf_n]
             by_cases heq : k = s.val
             · subst heq; rcases hor_s with hsame | hz
               · rw [hsame]; exact hinv_c.pae_pd_not_root hp s.val (by omega)
@@ -2637,6 +2767,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
             · rw [hram_kn k heq]; exact hinv_c.pae_pd_not_root hp k hk
           pae_phys_bits := fun hp => by
             obtain ⟨h1, h2, h3⟩ := hinv_c.pae_phys_bits hp
+            simp only [rootFrame_flushTlb] at h3 ⊢
             refine ⟨by rw [hmach_n]; exact h1, by rw [hmach_n]; exact h2, fun k hk => ?_⟩
             rw [hmach_n, hrf_n]
             by_cases heq : k = s.val
@@ -2654,7 +2785,7 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
           cr4_pae_matches := by unfold GenericHw.paeEnabled; rw [hcr4_n]; exact hinv_c.cr4_pae_matches
           cr0_pg_on := by rw [hcr0_n]; exact hinv_c.cr0_pg_on
           tlb_coherent := fun _ _ _ _ h => by cases h
-          kernel_not_root := by rw [hkf_n, hrf_n]; exact hinv_c.kernel_not_root
+          kernel_not_root := by simp only [rootFrame_flushTlb]; rw [hkf_n, hrf_n]; exact hinv_c.kernel_not_root
           kernel_not_pt := fun idx hi hp => by
             simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hp ⊢
             obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hp
@@ -2668,11 +2799,11 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
             exact hinv_c.kernel_not_data idx hi hpc
           pae_pml4_mapped := fun hp => by
             have huc : userRootCount E = 3 := by simp [userRootCount, hp]
-            rw [hram_root_ge 5 (by omega)]; exact hinv_c.pae_pml4_mapped hp
+            simp only [rootFrame_flushTlb]; rw [hram_root_ge 5 (by omega)]; exact hinv_c.pae_pml4_mapped hp
           pae_pml4_disjoint := fun hp => by
             have huc : userRootCount E = 3 := by simp [userRootCount, hp]
             have hd := hinv_c.pae_pml4_disjoint hp
-            dsimp only at hd ⊢
+            simp only [rootFrame_flushTlb, userPde_flushTlb, leafPtFrame_flushTlb] at hd ⊢
             rw [hram_root_ge 5 (by omega), hrf_n, hzf_n, his_n, hkf_n]
             refine ⟨hd.1, hd.2.1, hd.2.2.1, hd.2.2.2.1, fun k hk hpk => ?_, ?_⟩
             · by_cases heq : k = s.val
@@ -2681,12 +2812,27 @@ theorem free_user_pages_refines_generic {E : Type} [EntryModel E]
                 · rw [hz] at hpk; simp [present64] at hpk
               · rw [hram_kn k heq] at hpk ⊢; exact hd.2.2.2.2.1 k hk hpk
             · intro idx hi hpp
-              simp only [userPde_flushTlb, leafPtFrame_flushTlb] at hpp ⊢
               obtain ⟨hup_eq, hlf_eq, _, _⟩ := hupde_n idx hi hpp
               have hpc : EntryModel.isPresent (userPde c.hw idx) = true := by rwa [hup_eq] at hpp
               have hnr : leafPtFrame c.hw idx ≠ c.hw.rootFrame := hinv_c.pt_not_root idx hi hpc
               rw [hlf_eq, congrFun (hram_on _ hnr) _]
-              exact hd.2.2.2.2.2 idx hi hpc }
+              exact hd.2.2.2.2.2 idx hi hpc
+          pae_cr3_valid := fun hp => by
+            have huc : userRootCount E = 3 := by simp [userRootCount, hp]
+            have hv := hinv_c.pae_cr3_valid hp
+            simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hv ⊢
+            have hcr3f : hw_n.cr3Frame = c.hw.cr3Frame := by unfold GenericHw.cr3Frame; simp [hcr3_n]
+            rw [hcr3f]
+            refine ⟨by rw [hram_root_ge 6 (by omega)]; exact hv.1, ?_⟩
+            rw [hefer_n]
+            cases hl : c.hw.eferLma
+            · simp only [hl, Bool.false_eq_true, ↓reduceIte] at hv ⊢
+              rw [hkf_n]; exact hv.2
+            · simp only [hl, ↓reduceIte] at hv ⊢
+              have hne := hinv_c.cr3Frame_ne_root hp
+              simp only [cr3Frame_flushTlb, rootFrame_flushTlb] at hne
+              have hram_c := congrFun (hram_on _ hne) 0
+              rw [hram_root_ge 5 (by omega), hram_c]; exact hv.2 }
       have htlb_next : TlbCoherentOnRoot hw_n :=
         tlbCoherentOnRoot_of_root_self_eq c.hw hw_n hinv_c htlb_c htlb_n hcr4_n hrf_n
           (fun k hk => hram_kn k (by omega))

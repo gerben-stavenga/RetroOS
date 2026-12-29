@@ -8,7 +8,7 @@ use crate::live_paging::{
     self, current_root_phys, flush_tlb_for, physical_page_in, reload_cr3, set_pml4_entry, swap_entry,
     write_entry,
 };
-use crate::paging::{Entry, Entry32, Entry64, encode_pae_pdpte, flags};
+use crate::paging::{CpuPaging, Entry, Entry32, Entry64, encode_pae_pdpte, flags};
 use crate::x86_defs::{CpuMode, EFER_MSR, IA32_PAT_MSR, PAGE_SIZE, cr0, cr4, efer};
 
 /// Kernel image pages mapped at boot (5 MiB = 1 280 pages).
@@ -103,15 +103,54 @@ pub fn build_pae_tables(
     root[511] = Entry64::new(pages.pt_top, true, false);
 }
 
-/// Enable legacy paging in CR3/CR0.
-pub fn enable_legacy_hw<H: Hardware>(hw: &mut H, root_phys: u32) {
-    hw.write_cr3(root_phys);
+/// Build Legacy 32-bit boot page tables and enable paging in CR3/CR0.
+pub fn enable_legacy<H: Hardware>(
+    hw: &mut H,
+    pages: &LegacyBootPages,
+    kernel_page: u64,
+    kernel_pages: usize,
+    root: &mut [Entry32; 1024],
+    scratch: &mut [Entry32; 1024],
+    pt_kernel: &mut [Entry32; 1024],
+    pt_kernel2: &mut [Entry32; 1024],
+) {
+    build_legacy_tables(pages, kernel_page, kernel_pages, root, scratch, pt_kernel, pt_kernel2);
+    hw.write_cr3((pages.root << 12) as u32);
     let c = hw.read_cr0();
     hw.write_cr0(c | cr0::PG | cr0::WP);
 }
 
-/// Enable PAE paging in CR4/CR3/CR0.
-pub fn enable_pae_hw<H: Hardware>(hw: &mut H, hw_pdpt_phys: u32) {
+/// Build PAE boot page tables, encode `cpu_paging.hw_pdpt`, and enable paging in CR4/CR3/CR0.
+pub fn enable_pae<H: Hardware>(
+    hw: &mut H,
+    cpu_paging: &mut CpuPaging,
+    pages: &PaeBootPages,
+    kernel_page: u64,
+    kernel_pages: usize,
+    trampoline_page: usize,
+    phys_bits: u32,
+    hw_pdpt_phys: u32,
+    root: &mut [Entry64; 512],
+    scratch: &mut [Entry64; 512],
+    pt_pml4: &mut [Entry64; 512],
+    pt_kernel: &mut [Entry64; 512],
+    pt_kernel2: &mut [Entry64; 512],
+    pt_kernel3: &mut [Entry64; 512],
+    trampoline_pd: &mut [Entry64; 512],
+    trampoline_pt: &mut [Entry64; 512],
+) {
+    build_pae_tables(
+        pages, kernel_page, kernel_pages, trampoline_page,
+        root, scratch, pt_pml4, pt_kernel, pt_kernel2, pt_kernel3, trampoline_pd, trampoline_pt,
+    );
+    cpu_paging.mode = CpuMode::Pae;
+    let msg = "virtual root has a directory outside the CPU's physical address width";
+    cpu_paging.hw_pdpt.0 = [
+        encode_pae_pdpte(root[0].0, phys_bits).expect(msg),
+        encode_pae_pdpte(root[1].0, phys_bits).expect(msg),
+        encode_pae_pdpte(root[2].0, phys_bits).expect(msg),
+        encode_pae_pdpte(root[3].0, phys_bits).expect(msg),
+    ];
     let c4 = crate::cpu::cr4(hw);
     hw.write_cr4(c4 | cr4::PAE);
     hw.write_cr3(hw_pdpt_phys);

@@ -162,6 +162,7 @@ private lemma genericInv_preserves_sync {E : Type} [EntryModel E]
   sync_pae_hw_pdpt_core_generic ctx hinv.pae_root_self hinv.pae_pd_not_root hinv.pae_phys_bits
     hinv.root_not_zero hinv.root_not_shared hinv.pt_not_root hinv.root_not_data
     (fun hpe => hinv.cr4_pae_matches.trans hpe)
+    hinv.cr3Frame_ne_root
     (fun _ k acc fr pr _ _ htc => by
       have h1 := hinv.tlb_coherent _ acc fr pr htc
       rwa [ctx.hw.hwWalk_eq_walkMode hinv] at h1)
@@ -868,7 +869,9 @@ private lemma leaf_write_preserves_inv_hi {E : Type} [EntryModel E]
     (his : hw'.isShared = hw.isShared)
     (hmach : hw'.machine = hw.machine)
     (hcr0 : hw'.cr0 = hw.cr0)
+    (hcr3 : hw'.cr3 = hw.cr3)
     (hcr4 : hw'.cr4 = hw.cr4)
+    (hefer : hw'.eferLma = hw.eferLma)
     (htlb : hw'.tlb = hw.tlb)
     (hkf : hw'.kernelFrames = hw.kernelFrames)
     (hrefs : ∀ f, hw'.refs f < 2 ^ 32)
@@ -1120,6 +1123,41 @@ private lemma leaf_write_preserves_inv_hi {E : Type} [EntryModel E]
       split_ifs
       · exact hnew_not_pml4 hp
       · exact (hdisj.2.2.2.2.2 j hj hpj0).2
+  · -- pae_cr3_valid
+    intro hp
+    have hv := hinv.pae_cr3_valid hp
+    have hcr3f : hw'.maskUserTlb.cr3Frame = hw.cr3Frame := by unfold GenericHw.cr3Frame GenericHw.maskUserTlb; simp [hcr3]
+    have hrfm : hw'.maskUserTlb.rootFrame = hw.rootFrame := hroot
+    have hcr3_m : hw.maskUserTlb.cr3Frame = hw.cr3Frame := rfl
+    have hcr3_ne_pt : hw.cr3Frame ≠ ptF := by
+      have h0 := hv.2
+      change (if hw.eferLma = true then _ else _) at h0
+      cases hl : hw.eferLma
+      · rw [hl] at h0; simp only [Bool.false_eq_true, ↓reduceIte, hcr3_m] at h0
+        intro heq; rw [heq] at h0
+        have hk : hw.kernelFrames ptF = false := hinv.kernel_not_pt idx hidx hpde_p
+        change hw.kernelFrames ptF = true at h0
+        rw [h0] at hk; cases hk
+      · rw [hl] at h0; simp only [↓reduceIte, hcr3_m] at h0
+        have hp_pt := ((hinv.pae_pml4_disjoint hp).2.2.2.2.2 idx hidx hpde_p).1
+        rw [h0.1]; exact hp_pt
+    rw [hcr3f, hrfm]
+    refine ⟨by change hw.cr3Frame ≠ frame64 (hw'.ram hw.rootFrame 6); rw [congrFun hroot_ram 6]; exact hv.1, ?_⟩
+    change (if hw'.eferLma = true then
+        hw.cr3Frame = frame64 (hw'.ram hw.rootFrame 5) ∧
+        present64 (hw'.ram hw.cr3Frame 0) = true ∧
+        (hw'.ram hw.cr3Frame 0 &&& 0x2#64) ≠ 0#64 ∧
+        (hw'.ram hw.cr3Frame 0 &&& 0x4#64) ≠ 0#64 ∧
+        (hw'.ram hw.cr3Frame 0 &&& 0x8000_0000_0000_0000#64) = 0#64
+      else hw'.kernelFrames hw.cr3Frame = true)
+    rw [hefer]
+    have hv2 := hv.2
+    change (if hw.eferLma = true then _ else _) at hv2
+    cases hl : hw.eferLma
+    · rw [hl] at hv2; simp only [Bool.false_eq_true, ↓reduceIte] at hv2 ⊢
+      rw [hkf]; exact hv2
+    · rw [hl] at hv2; simp only [↓reduceIte] at hv2 ⊢
+      rw [congrFun hroot_ram 5, congrFun (hram_other _ hcr3_ne_pt) 0]; exact hv2
 
 /-- `mapping.zero_frame` reads recursive slot 0 (`0xC000_0000`), which is untouched by
     `LeafUpdated` whenever `4096 ≤ base.val` (i.e. `baseIdx ≥ 1`). -/
@@ -1342,7 +1380,7 @@ private lemma replace_user_page_leaf_step {E : Type} [EntryModel E]
     have h1 := hlu.refs_hi f; have h2 := hrefs_room f; omega
   rcases replace_low_page_refines_generic_hi c c ⟨BitVec.ofNat 64 (base.val + k * 4096)⟩ pe newE idxU zf znum
       hlu.inv_hi hidx_lt hpde_p_c hpde_w_c hpdpt_c henc haddr hzf_c hznum hprep_c hout_c hnew_pt_c hrefs_c
-    with ⟨c', hrep_low, ⟨hram', hroot', hzero', his', hsr', hmach', hcr4', htlb', hcr0', hkf', hst', hrefs'⟩,
+    with ⟨c', hrep_low, ⟨hram', hroot', hzero', his', hsr', hmach', hcr4', htlb', hcr0', hcr3', hefer', hkf', hst', hrefs'⟩,
           hself', hother'⟩
   have hstart : arch_x86_core.high_paging.START = ok 549755813888#u64 := by
     unfold arch_x86_core.high_paging.START
@@ -1358,7 +1396,7 @@ private lemma replace_user_page_leaf_step {E : Type} [EntryModel E]
     rw [ha, Std.bind_ok, hstart, Std.bind_ok]; simp only [hlt_hi, ↓reduceIte]; exact hrep_low
   have hinv_c' : GenericInv c'.hw.maskUserTlb :=
     leaf_write_preserves_inv_hi c.hw c'.hw idxU.val newE hlu.inv_hi hidx_lt hpde_p_c
-      hram' hroot' hzero' his' hmach' hcr0' hcr4' htlb' hkf'
+      hram' hroot' hzero' his' hmach' hcr0' hcr3' hcr4' hefer' htlb' hkf'
       (fun f => by have := (hrefs' f).2; have := hrefs_c f; omega)
       (fun j hj hpj => by
         rw [hlpf_c j hj]; exact hnew_not_pt j hj (by rwa [hupde_c j hj] at hpj))
@@ -3292,12 +3330,24 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
     { ctx.hw with ram := fun f i => if f = dstNum.bv then ctx.hw.ram srcNum.bv i else ctx.hw.ram f i }
   let ctx_copy : arch_x86_core.core_state.Core (GenericHw E) :=
     { hw := hw_copy, state := { ctx.state with supply := ps', input := pi' } }
+  have hdst_ne_cr3 : EntryModel.isPae (E := E) = true → dstNum.bv ≠ ctx.hw.cr3Frame := by
+    intro hp
+    have h0 := (hinv.pae_cr3_valid hp).2
+    cases hl : ctx.hw.eferLma
+    · simp only [hl, Bool.false_eq_true, ↓reduceIte] at h0
+      intro heq; rw [heq, h0] at hdst_nk; cases hdst_nk
+    · simp only [hl, ↓reduceIte] at h0
+      rw [h0.1]; exact (hdst_npml4 hp).symm
   -- Step 1: `live_paging.copy_frame` produces `hw_copy`
   have hcf := GenericPaging.copy_frame_sound_generic ctx.hw srcNum dstNum hinv
-    htemp_pw htemp_ne_root htemp_ne_src htemp_ne_dst hdst_ne_root hsrc_lt hdst_lt htlb_kern hout_words
+    htemp_pw htemp_ne_root htemp_ne_src htemp_ne_dst hdst_ne_root hdst_ne_cr3 hsrc_lt hdst_lt htlb_kern hout_words
   -- Step 2: `GenericInv hw_copy` and `absGenericHw hw_copy = absGenericHw ctx.hw`
+  have hcopy_rf : hw_copy.rootFrame = ctx.hw.rootFrame :=
+    GenericHw.rootFrame_update_ram ctx.hw _ (fun hpe => by
+      have hne := (hdst_ne_cr3 (hinv.cr4_pae_matches.symm.trans hpe)).symm
+      cases ctx.hw.eferLma <;> simp [hne])
   have hcopy_root : ∀ k, hw_copy.ram hw_copy.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := by
-    intro k; dsimp only [hw_copy]; simp [hdst_ne_root.symm]
+    intro k; rw [hcopy_rf]; dsimp only [hw_copy]; simp [hdst_ne_root.symm]
   have hcopy_upde : ∀ j, j < 786432 → userPde hw_copy j = userPde ctx.hw j := by
     intro j hj; unfold userPde
     cases hp : EntryModel.isPae (E := E)
@@ -3446,7 +3496,7 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
           · exact hinv.ram_hi_zero hp srcNum.bv i
           · exact hinv.ram_hi_zero hp f i
         pt_not_root := fun j hj hpj => by
-          rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_root j hj hpj
+          rw [hcopy_lpf j hj, hcopy_rf]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_root j hj hpj
         pt_not_pd := fun j k hj hpj hp hk => by
           rw [hcopy_lpf j hj, hcopy_root]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_not_pd j k hj hpj hp hk
         pt_not_zero := fun j hj hpj => by
@@ -3460,16 +3510,16 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
           rw [hcopy_upde j1 hj1] at hp1; rw [hcopy_upde j2 hj2] at hp2
           rw [hcopy_lpf j1 hj1, hcopy_lpf j2 hj2]; exact hinv.pt_unique j1 j2 hj1 hj2 hne hp1 hp2
         refs_lt_max := hinv.refs_lt_max
-        root_not_zero := hinv.root_not_zero
-        root_ne_null := hinv.root_ne_null
+        root_not_zero := by rw [hcopy_rf]; exact hinv.root_not_zero
+        root_ne_null := by rw [hcopy_rf]; exact hinv.root_ne_null
         pt_ne_null := fun j hj hpj => by
           rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.pt_ne_null j hj hpj
-        root_not_shared := hinv.root_not_shared
+        root_not_shared := by rw [hcopy_rf]; exact hinv.root_not_shared
         root_not_data := fun j hj hpj => by
-          rw [hcopy_upde j hj] at hpj; rw [hcopy_pte j hj hpj]; exact hinv.root_not_data j hj hpj
-        legacy_root_self := fun hp => by simpa [hcopy_root] using hinv.legacy_root_self hp
-        pae_root_self := fun hp => by simpa [hcopy_root] using hinv.pae_root_self hp
-        pae_pd_not_root := fun hp k hk => by simpa [hcopy_root] using hinv.pae_pd_not_root hp k hk
+          rw [hcopy_upde j hj] at hpj; rw [hcopy_pte j hj hpj, hcopy_rf]; exact hinv.root_not_data j hj hpj
+        legacy_root_self := fun hp => by rw [hcopy_root 768, hcopy_rf]; exact hinv.legacy_root_self hp
+        pae_root_self := fun hp => by rw [hcopy_root 3, hcopy_rf]; exact hinv.pae_root_self hp
+        pae_pd_not_root := fun hp k hk => by rw [hcopy_root k, hcopy_rf]; exact hinv.pae_pd_not_root hp k hk
         pae_phys_bits := fun hp => by
           obtain ⟨h1, h2, h3⟩ := hinv.pae_phys_bits hp
           exact ⟨h1, h2, fun k hk => by simpa [hcopy_root] using h3 k hk⟩
@@ -3496,7 +3546,7 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
                  have := Nat.div_add_mod va.toNat 4096; omega)
             rw [htlb_kern _ hge64] at htlb; cases htlb
           rw [h0, hwalk_eq va acc (by by_cases h3g : va.toNat < 3221225472; exact Or.inl h3g; exact Or.inr ⟨by omega, hlt_k⟩)]
-        kernel_not_root := hinv.kernel_not_root
+        kernel_not_root := by rw [hcopy_rf]; exact hinv.kernel_not_root
         kernel_not_pt := fun j hj hpj => by
           rw [hcopy_lpf j hj]; rw [hcopy_upde j hj] at hpj; exact hinv.kernel_not_pt j hj hpj
         kernel_not_data := fun j hj hpj => by
@@ -3504,11 +3554,27 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
         pae_pml4_mapped := fun hp => by simpa [hcopy_root] using hinv.pae_pml4_mapped hp
         pae_pml4_disjoint := fun hp => by
           obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hinv.pae_pml4_disjoint hp
-          dsimp only; rw [hcopy_root]
-          refine ⟨h1, h2, h3, h4, fun k hk hpk => by simpa [hcopy_root] using h5 k hk (by simpa [hcopy_root] using hpk),
+          have hcr' : ∀ k, hw_copy.ram ctx.hw.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := fun k => by
+            dsimp only [hw_copy]; simp [hdst_ne_root.symm]
+          dsimp only; rw [hcopy_root 5, hcopy_rf]
+          refine ⟨h1, h2, h3, h4, fun k hk hpk => by rw [hcr' k] at hpk ⊢; exact h5 k hk hpk,
                   fun j hj hpj => ?_⟩
           rw [hcopy_upde j hj] at hpj
-          rw [hcopy_pte j hj hpj, hcopy_lpf j hj]; exact h6 j hj hpj }
+          rw [hcopy_pte j hj hpj, hcopy_lpf j hj]; exact h6 j hj hpj
+        pae_cr3_valid := fun hp => by
+          have hv := hinv.pae_cr3_valid hp
+          have hcr3f : hw_copy.cr3Frame = ctx.hw.cr3Frame := rfl
+          rw [hcr3f]
+          refine ⟨by rw [hcopy_root 6]; exact hv.1, ?_⟩
+          have hr5 : hw_copy.ram hw_copy.rootFrame 5 = ctx.hw.ram ctx.hw.rootFrame 5 := hcopy_root 5
+          cases hl : ctx.hw.eferLma
+          · have h2 := hv.2; rw [hl] at h2; simp only [Bool.false_eq_true, ↓reduceIte] at h2
+            simp only [Bool.false_eq_true, ↓reduceIte]; exact h2
+          · have h2 := hv.2; rw [hl] at h2; simp only [↓reduceIte] at h2
+            have hne : ctx.hw.cr3Frame ≠ dstNum.bv := (hdst_ne_cr3 hp).symm
+            have hram0 : hw_copy.ram ctx.hw.cr3Frame 0 = ctx.hw.ram ctx.hw.cr3Frame 0 := by
+              dsimp only [hw_copy]; simp [hne]
+            simp only [↓reduceIte, hr5, hram0]; exact h2 }
   have habs_copy : absGenericHw hw_copy = absGenericHw ctx.hw := by
     have hzero_eq : hw_copy.ram hw_copy.zeroFrame = ctx.hw.ram ctx.hw.zeroFrame := by
       funext i; dsimp only [hw_copy]; simp [hdst_ne_zero.symm]
@@ -3576,18 +3642,18 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
     (by rw [hidxU_val, hcopy_pte idx hidx_lt hpde_p]; exact hout_refs)
     (by rw [hnewE_fr, hidxU_val, hcopy_lpf idx hidx_lt]; exact (hdst_not_pt_data idx hidx_lt hpde_p).1)
     hrefs_room
-  rcases hrep_out with ⟨ctx_fill, hrep_eq, ⟨hram_fill, hrf_fill, hzf_fill, hsh_fill, hsr_fill, hmach_fill, hcr4_fill, htlb_fill, hcr0_fill, hkf_fill, hst_fill, hrefs_fill⟩, hsp_at, hsp_other⟩
+  rcases hrep_out with ⟨ctx_fill, hrep_eq, ⟨hram_fill, hrf_fill, hzf_fill, hsh_fill, hsr_fill, hmach_fill, hcr4_fill, htlb_fill, hcr0_fill, hcr3_fill, hefer_fill, hkf_fill, hst_fill, hrefs_fill⟩, hsp_at, hsp_other⟩
   have hinv_fill_hi : GenericInv ctx_fill.hw.maskUserTlb :=
     leaf_write_preserves_inv_hi hw_copy ctx_fill.hw idxU.val newE
       hinv_copy.toMaskUserTlb (by omega)
       (by rw [hidxU_val, hcopy_upde idx hidx_lt]; exact hpde_p)
-      hram_fill hrf_fill hzf_fill hsh_fill hmach_fill hcr0_fill hcr4_fill htlb_fill hkf_fill
+      hram_fill hrf_fill hzf_fill hsh_fill hmach_fill hcr0_fill hcr3_fill hcr4_fill hefer_fill htlb_fill hkf_fill
       (fun f => by
         have h1 := (hrefs_fill f).2
         change ctx_fill.hw.refs f ≤ ctx.hw.refs f + 1 at h1
         have h2 := hrefs_room f; omega)
       (fun j hj hpj => by rw [hnewE_fr, hcopy_lpf j hj]; exact (hdst_not_pt_data j hj (by rwa [← hcopy_upde j hj])).1)
-      (by rw [hnewE_fr]; exact hdst_ne_root)
+      (by rw [hnewE_fr, hcopy_rf]; exact hdst_ne_root)
       (by rw [hnewE_fr]; exact hdst_nk)
       (fun hp => by rw [hnewE_fr, hcopy_root]; exact hdst_npml4 hp)
   have hdst_refs_fill : ctx_fill.hw.refs dstNum.bv > 1 := by
@@ -3659,7 +3725,8 @@ theorem edit_mappings_copy_on_edit_refines {E : Type} [EntryModel E]
       kernel_not_pt := hinv_fill_hi.kernel_not_pt
       kernel_not_data := hinv_fill_hi.kernel_not_data
       pae_pml4_mapped := hinv_fill_hi.pae_pml4_mapped
-      pae_pml4_disjoint := hinv_fill_hi.pae_pml4_disjoint }
+      pae_pml4_disjoint := hinv_fill_hi.pae_pml4_disjoint
+      pae_cr3_valid := hinv_fill_hi.pae_cr3_valid }
   have habs_rel : absGenericHw ctx_rel.hw =
       ArchAbiSpec.setPage (absGenericHw ctx.hw) args.page.bv
         (.privatePage (Ring0Refinement.abstractProt prot) exec (ctx.hw.ram (frameVal srcFrame))) := by

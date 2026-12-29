@@ -15,7 +15,7 @@ pub use boot::*;
 use core::ops::{Index, IndexMut};
 use core::sync::atomic::{AtomicU32, Ordering};
 
-pub(crate) use crate::x86_defs::{BOOT_IDENTITY_END, CpuMode, Entry, Entry32};
+pub(crate) use crate::x86_defs::{BOOT_IDENTITY_END, Entry, Entry32};
 pub use crate::x86_defs::{
     CpuPaging, FB_WINDOW_BASE, FB_WINDOW_END, HEAP_END, KERNEL_BASE, LOW_MEM_BASE, PAGE_SIZE, RawPage,
 };

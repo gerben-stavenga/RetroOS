@@ -169,6 +169,9 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
       EntryModel.frameOf E (hw.ram hw.rootFrame rIdx) ≠ new_phys.bv)
     (hsrc_ne_dst : old_phys.bv ≠ new_phys.bv)
     (hdst_ne_root : new_phys.bv ≠ hw.rootFrame)
+    (htemp_ne_cr3 : EntryModel.isPae (E := E) = true →
+      EntryModel.frameOf E (hw.ram hw.rootFrame 6) ≠ hw.cr3Frame)
+    (hdst_ne_cr3 : EntryModel.isPae (E := E) = true → new_phys.bv ≠ hw.cr3Frame)
     (hsrc_lt : old_phys.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
     (hdst_lt : new_phys.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
     (htlb_none : ∀ a, hw.tlb a = none) :
@@ -501,8 +504,23 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
   let hw2 : GenericHw E := { hw1 with ram := fun f i =>
     if f = tempPt ∧ i = 0 then EntryModel.toRaw (EntryModel.ofRaw (E := E) ((old_phys.bv <<< 12) ||| 3#64)) else hw1.ram f i }
   have hram_r2 : hw2.ram hw.rootFrame = hw.ram hw.rootFrame := by funext i; dsimp only [hw2]; simp [htnr.symm, hram_r1]
+  have hrf1 : hw1.rootFrame = hw.rootFrame :=
+    GenericHw.rootFrame_update_ram hw _ (fun hpe => by
+      have hp : EntryModel.isPae (E := E) = true := hcr4_pae.symm.trans hpe
+      have hne : hw.cr3Frame ≠ tempPt := by
+        dsimp only [tempPt, rIdx]; simp only [hp, ↓reduceIte]; exact (htemp_ne_cr3 hp).symm
+      cases hw.eferLma <;> simp [hne])
+  have hrf2 : hw2.rootFrame = hw.rootFrame := by
+    have h21 : hw2.rootFrame = hw1.rootFrame :=
+      GenericHw.rootFrame_update_ram hw1 _ (fun hpe => by
+        have hp : EntryModel.isPae (E := E) = true := hcr4_pae.symm.trans hpe
+        have hne : hw1.cr3Frame ≠ tempPt := by
+          change hw.cr3Frame ≠ tempPt
+          dsimp only [tempPt, rIdx]; simp only [hp, ↓reduceIte]; exact (htemp_ne_cr3 hp).symm
+        cases hw1.eferLma <;> simp [hne])
+    exact h21.trans hrf1
   have htsi1 : arch_x86_core.live_paging.temp_swap_in (GenericHw.hardwareInst E) hw1 old_phys = ok (⟨saved0⟩, hw2) := by
-    have h := htemp_swap_in hw1 old_phys rfl rfl htlb_none hram_r1
+    have h := htemp_swap_in hw1 old_phys hrf1 rfl htlb_none hram_r1
       (fun hp => by dsimp only [hw1]; simp; exact hram_hi hp tempPt 0) hsrc_lt
     have h0eq : hw1.ram tempPt 0 = hw.ram tempPt 0 := by dsimp only [hw1]; simp
     simpa [h0eq, saved0, hw2] using h
@@ -660,7 +678,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
   -- Step 3: `share_and_copy_from_phys_low_loop0` zeroes `new_phys.bv[i .. epp-1]`
   have hloop0 : ∀ (rem : Nat) (i : Std.Usize) (h : GenericHw E),
       i.val + rem = EntryModel.epp E →
-      h.rootFrame = hw.rootFrame → h.cr4 = hw.cr4 → (∀ a, h.tlb a = none) →
+      h.rootFrame = hw.rootFrame → h.cr3 = hw.cr3 → h.cr4 = hw.cr4 → (∀ a, h.tlb a = none) →
       h.ram hw.rootFrame = hw.ram hw.rootFrame →
       h.ram tempPt 0 = EntryModel.toRaw (EntryModel.ofRaw (E := E) ((old_phys.bv <<< 12) ||| 3#64)) →
       h.ram tempPt 1 = EntryModel.toRaw (EntryModel.ofRaw (E := E) ((new_phys.bv <<< 12) ||| 3#64)) →
@@ -670,7 +688,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
     intro rem
     induction rem with
     | zero =>
-      intro i h hsum _ _ _ _ _ _ _
+      intro i h hsum _ _ _ _ _ _ _ _
       rw [arch_x86_core.paging.share_and_copy_from_phys_low_loop0]
       have hge : ¬ (i < eppU) := by
         change ¬ (i.val < eppU.val); rw [hepp_val]; omega
@@ -678,7 +696,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
       split_ifs with hc; · omega
       · rfl
     | succ rem ih =>
-      intro i h hsum hrf hcr4 htlb hram_r hpt0 hpt1 hsrc0
+      intro i h hsum hrf hcr3 hcr4 htlb hram_r hpt0 hpt1 hsrc0
       rw [arch_x86_core.paging.share_and_copy_from_phys_low_loop0]
       have hi_lt : i.val < EntryModel.epp E := by omega
       have hlt_u : i < eppU := by change i.val < eppU.val; rw [hepp_val]; exact hi_lt
@@ -734,7 +752,15 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
         exact Nat.mod_eq_of_lt (by rcases System.Platform.numBits_eq with hnb | hnb <;> (simp only [UScalarTy.numBits, hnb]; omega))
       have hadd_i : (i + 1#usize : Result Std.Usize) = ok i1 := by
         apply uscalar_add_ok; have h1 : (1#usize).val = 1 := rfl; rw [h1, hi1_v]
-      have hih := ih i1 h' (by rw [hi1_v]; omega) hrf hcr4 htlb
+      have hrf_h' : h'.rootFrame = hw.rootFrame := by
+        have hh' : h'.rootFrame = h.rootFrame :=
+          GenericHw.rootFrame_update_ram h _ (fun hpe => by
+            have hp : EntryModel.isPae (E := E) = true := hcr4_pae.symm.trans (by unfold GenericHw.paeEnabled at hpe ⊢; rwa [hcr4] at hpe)
+            have hne : h.cr3Frame ≠ new_phys.bv := by
+              unfold GenericHw.cr3Frame; rw [hcr3]; exact (hdst_ne_cr3 hp).symm
+            cases h.eferLma <;> simp [hne])
+        exact hh'.trans hrf
+      have hih := ih i1 h' (by rw [hi1_v]; omega) hrf_h' hcr3 hcr4 htlb
         (by funext k; dsimp only [h']; simp [hdst_ne_root.symm, hram_r])
         (by dsimp only [h']; simp [htnd, hpt0])
         (by dsimp only [h']; simp [htnd, hpt1])
@@ -753,8 +779,15 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
           · simp only [hc, ↓reduceIte, show ¬ (i.val ≤ k ∧ k < EntryModel.epp E) by omega]
       · simp [hf]
   let hw3 : GenericHw E := { hw2 with ram := fun f k => if f = new_phys.bv ∧ k < EntryModel.epp E then 0#64 else hw2.ram f k }
+  have hrf3 : hw3.rootFrame = hw.rootFrame := by
+    have h32 : hw3.rootFrame = hw2.rootFrame :=
+      GenericHw.rootFrame_update_ram hw2 _ (fun hpe => by
+        have hp : EntryModel.isPae (E := E) = true := hcr4_pae.symm.trans hpe
+        have hne : hw2.cr3Frame ≠ new_phys.bv := by change hw.cr3Frame ≠ new_phys.bv; exact (hdst_ne_cr3 hp).symm
+        cases hw2.eferLma <;> simp [hne])
+    exact h32.trans hrf2
   have hloop0_0 : arch_x86_core.paging.share_and_copy_from_phys_low_loop0 EntryModel.inst (GenericHw.hardwareInst E) hw2 eppU 0#usize = ok hw3 := by
-    have h := hloop0 (EntryModel.epp E) 0#usize hw2 (by change 0 + EntryModel.epp E = _; omega) rfl rfl htlb_none hram_r2
+    have h := hloop0 (EntryModel.epp E) 0#usize hw2 (by change 0 + EntryModel.epp E = _; omega) hrf2 rfl rfl htlb_none hram_r2
       (by dsimp only [hw2]; simp)
       (by dsimp only [hw2, hw1, eNew]; simp)
       (fun k hk => by dsimp only [hw2, hw1]; simp [htns.symm, hzero_src k hk])
@@ -763,6 +796,15 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
   -- Step 4: `temp_swap_in hw3 saved0` restores `tempPt[0]`
   let hw4 : GenericHw E := { hw3 with ram := fun f i =>
     if f = tempPt ∧ i = 0 then EntryModel.toRaw (EntryModel.ofRaw (E := E) ((saved0 <<< 12) ||| 3#64)) else hw3.ram f i }
+  have hrf4 : hw4.rootFrame = hw.rootFrame := by
+    have h43 : hw4.rootFrame = hw3.rootFrame :=
+      GenericHw.rootFrame_update_ram hw3 _ (fun hpe => by
+        have hp : EntryModel.isPae (E := E) = true := hcr4_pae.symm.trans hpe
+        have hne : hw3.cr3Frame ≠ tempPt := by
+          change hw.cr3Frame ≠ tempPt
+          dsimp only [tempPt, rIdx]; simp only [hp, ↓reduceIte]; exact (htemp_ne_cr3 hp).symm
+        cases hw3.eferLma <;> simp [hne])
+    exact h43.trans hrf3
   have hram_r3 : hw3.ram hw.rootFrame = hw.ram hw.rootFrame := by
     funext k; dsimp only [hw3]; simp [hdst_ne_root.symm, hram_r2]
   have hram_r4 : hw4.ram hw.rootFrame = hw.ram hw.rootFrame := by
@@ -774,7 +816,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
       exact bv_alloc_helpers.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 _ (hram_hi hp tempPt 0)
     · simp only [↓reduceIte]; exact bv_alloc_helpers2.1 _
   have htsi2 : ∃ s', arch_x86_core.live_paging.temp_swap_in (GenericHw.hardwareInst E) hw3 ⟨saved0⟩ = ok (s', hw4) := by
-    refine ⟨_, htemp_swap_in hw3 ⟨saved0⟩ rfl rfl htlb_none hram_r3 ?_ hsaved0_lt⟩
+    refine ⟨_, htemp_swap_in hw3 ⟨saved0⟩ hrf3 rfl htlb_none hram_r3 ?_ hsaved0_lt⟩
     intro hp; dsimp only [hw3, hw2]; simp only [htnd, false_and, ↓reduceIte, and_self, EntryModel.toRaw_ofRaw, hp, Bool.false_eq_true]
     exact bv_alloc_helpers.2.1 old_phys.bv (by simpa [hp] using hsrc_lt)
   rcases htsi2 with ⟨s', htsi2⟩
@@ -795,7 +837,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
       have hi_lt : i.val < EntryModel.epp E := by omega
       have hlt_u : i < eppU := by change i.val < eppU.val; rw [hepp_val]; exact hi_lt
       simp only [hlt_u, ↓reduceIte]
-      rcases htr_entry hw4 1 base1 new_phys.bv i ring0Read (Or.inr ⟨rfl, rfl⟩) hi_lt (Or.inl rfl) rfl rfl htlb_none hram_r4
+      rcases htr_entry hw4 1 base1 new_phys.bv i ring0Read (Or.inr ⟨rfl, rfl⟩) hi_lt (Or.inl rfl) hrf4 rfl htlb_none hram_r4
         (by dsimp only [hw4, hw3, hw2, hw1, eNew]; simp [htnd]) hdst_lt with ⟨addr1, haddr1, htr1⟩
       have hread1 : arch_x86_core.live_paging.read_child (GenericHw.hardwareInst E) hw4 i = ok (EntryModel.ofRaw 0#64) := by
         unfold arch_x86_core.live_paging.read_child arch_x86_core.live_paging.read_entry_at
@@ -835,7 +877,7 @@ theorem share_and_copy_zero_sound_core {E : Type} [EntryModel E]
     unfold arch_x86_core.live_paging.swap_destination
     have htw : (GenericHw.hardwareInst E).temp_window = ok base := rfl
     rw [htw, Std.bind_ok, hbase_add, Std.bind_ok]
-    exact hswap_temp hw4 1 base1 baseIdx1 saved_dst (Or.inr ⟨rfl, rfl, rfl⟩) rfl rfl htlb_none hram_r4
+    exact hswap_temp hw4 1 base1 baseIdx1 saved_dst (Or.inr ⟨rfl, rfl, rfl⟩) hrf4 rfl htlb_none hram_r4
   rcases hsd2 with ⟨s2, hsd2⟩
   have hsaved1_raw : EntryModel.toRaw saved_dst = hw.ram tempPt 1 := by
     dsimp only [saved_dst]; rw [EntryModel.toRaw_ofRaw]
@@ -885,6 +927,7 @@ theorem share_and_copy_zero_sound_generic {E : Type} [EntryModel E]
       EntryModel.frameOf E (hw.ram hw.rootFrame rIdx) ≠ new_phys.bv)
     (hsrc_ne_dst : old_phys.bv ≠ new_phys.bv)
     (hdst_ne_root : new_phys.bv ≠ hw.rootFrame)
+    (hdst_ne_cr3 : EntryModel.isPae (E := E) = true → new_phys.bv ≠ hw.cr3Frame)
     (hsrc_lt : old_phys.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
     (hdst_lt : new_phys.bv < if EntryModel.isPae (E := E) then 0x100_0000_0000#64 else 0x10_0000#64)
     (htlb_none : ∀ a, hw.tlb a = none) :
@@ -902,6 +945,10 @@ theorem share_and_copy_zero_sound_generic {E : Type} [EntryModel E]
   share_and_copy_zero_sound_core hw old_phys new_phys
     hinv.cr4_pae_matches hinv.legacy_root_self hinv.pae_root_self hinv.ram_hi_zero
     hzero_src htemp_pw htemp_ne_root htemp_ne_src htemp_ne_dst hsrc_ne_dst hdst_ne_root
+    (fun hp => by
+      have h := (hinv.pae_cr3_valid hp).1
+      unfold EntryModel.frameOf EntryModel.addrMask; simp only [hp, ↓reduceIte]; exact h.symm)
+    hdst_ne_cr3
     hsrc_lt hdst_lt htlb_none
 
 private lemma bv_alloc_helpers3 :
@@ -977,6 +1024,8 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       frame64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144)) ≠ ctx.hw.zeroFrame)
     (hpd_not_shared : EntryModel.isPae (E := E) = true →
       ctx.hw.isShared (frame64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144))) = false)
+    (hpd_not_kernel : EntryModel.isPae (E := E) = true →
+      ctx.hw.kernelFrames (frame64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144))) = false)
     (hpd_not_data : EntryModel.isPae (E := E) = true → ∀ j < 786432,
       EntryModel.isPresent (userPde ctx.hw j) = true →
       EntryModel.frameOf E (ctx.hw.ram (leafPtFrame ctx.hw j) (leafPtIdx E j)) ≠
@@ -1362,14 +1411,33 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
   have hwrite1 := hwrite_pd ctx.hw (EntryModel.ofRaw zeroRaw) rfl rfl (htr_ctx ring0Write (Or.inr rfl))
     (fun _ => rfl) (fun hp => ⟨rfl, (hpdpt_pw hp).1, (hpdpt_pw hp).2, rfl⟩)
   -- Step 3: `flush_tlb_for { ctx with hw := hw1 }` via `sync_pae_hw_pdpt_core_sync_only`
+  have hpd_ne_cr3 : EntryModel.isPae (E := E) = true → pdFrame ≠ ctx.hw.cr3Frame := by
+    intro hp; dsimp only [pdFrame]; simp only [hp, ↓reduceIte]
+    have h0 := (hinv.pae_cr3_valid hp).2
+    by_cases hl : ctx.hw.eferLma = true
+    · simp only [hl, ↓reduceIte] at h0
+      rw [h0.1]; exact ((hinv.pae_pml4_disjoint hp).2.2.2.2.1 (index.val / 262144) (by omega) (hpdpt_pw hp).1).symm
+    · simp only [hl, ↓reduceIte] at h0
+      intro heq; rw [heq] at hpd_not_kernel; have hk := hpd_not_kernel hp; rw [h0] at hk; cases hk
+  have hnew_ne_cr3 : EntryModel.isPae (E := E) = true → new_p.bv ≠ ctx.hw.cr3Frame := by
+    intro hp; have h0 := (hinv.pae_cr3_valid hp).2
+    by_cases hl : ctx.hw.eferLma = true
+    · simp only [hl, ↓reduceIte] at h0; rw [h0.1]; exact hnew_not_pml4 hp
+    · simp only [hl, ↓reduceIte] at h0
+      intro heq; rw [heq, h0] at hnew_not_kernel; cases hnew_not_kernel
+  have hhw1_rf : hw1.rootFrame = ctx.hw.rootFrame :=
+    GenericHw.rootFrame_update_ram ctx.hw _ (fun hpe => by
+      have hp : EntryModel.isPae (E := E) = true := hinv.cr4_pae_matches.symm.trans hpe
+      have hne := (hpd_ne_cr3 hp).symm
+      cases ctx.hw.eferLma <;> simp [hne])
   have hhw1_root_pae : EntryModel.isPae (E := E) = true → ∀ k, hw1.ram hw1.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := by
-    intro hp k; dsimp only [hw1, pdFrame]; simp only [hp, ↓reduceIte]
+    intro hp k; rw [hhw1_rf]; dsimp only [hw1, pdFrame]; simp only [hp, ↓reduceIte]
     have hne : frame64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144)) ≠ ctx.hw.rootFrame :=
       hinv.pae_pd_not_root hp (index.val / 262144) (by omega)
     simp [hne.symm]
   have hhw1_root_leg : EntryModel.isPae (E := E) = false → ∀ k, 768 ≤ k →
       hw1.ram hw1.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := by
-    intro hp k hk; dsimp only [hw1, pdSlot]; simp only [hp, Bool.false_eq_true, ↓reduceIte]
+    intro hp k hk; rw [hhw1_rf]; dsimp only [hw1, pdSlot]; simp only [hp, Bool.false_eq_true, ↓reduceIte]
     have hne : k ≠ index.val / 1024 := by omega
     simp [hne]
   have hsync1 : ∃ c1,
@@ -1382,10 +1450,11 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       c1.state.gdt = ctx.state.gdt ∧
       SyncHwRel hw1 c1.hw := by
     apply sync_pae_hw_pdpt_core_sync_only { ctx with hw := hw1 }
-    · intro hp; simpa [hhw1_root_pae hp] using hinv.pae_root_self hp
+    · intro hp; rw [hhw1_root_pae hp 3, hhw1_rf]; exact hinv.pae_root_self hp
     · intro hp; obtain ⟨h1, h2, h3⟩ := hinv.pae_phys_bits hp
-      exact ⟨h1, h2, fun k hk => by simpa [hhw1_root_pae hp] using h3 k hk⟩
+      exact ⟨h1, h2, fun k hk => by rw [hhw1_root_pae hp k]; exact h3 k hk⟩
     · intro hp; exact (hinv.cr4_pae_matches.trans hp)
+    · intro hp; change hw1.cr3Frame ≠ hw1.rootFrame; rw [hhw1_rf]; exact hinv.cr3Frame_ne_root hp
     · intro hp k acc frame perms hk hacc htlb
       have h0 := hinv.tlb_coherent (BitVec.ofNat 32 (3221225472 + (787968 + k) * 8)) acc frame perms htlb
       rw [h0, ctx.hw.hwWalk_eq_walkMode hinv]
@@ -1409,9 +1478,11 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       have hcp3 : checkPerm64 (ctx.hw.ram ctx.hw.rootFrame 3) acc = true := by
         unfold checkPerm64; unfold present64 at hp3
         rcases hacc with rfl | rfl <;> simp [ring0Read, ring0Write, hp3, hw3]
-      rw [hv0, hv1, hv2, hhw1_root_pae hp 3, hcp3]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      rw [hf3, hhw1_root_pae hp 3, hcp3]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hf3]
-      rw [hhw1_root_pae hp 3]; simp [hcp3, hf3]
+      have hr3_1 : hw1.ram ctx.hw.rootFrame 3 = ctx.hw.ram ctx.hw.rootFrame 3 := by
+        simpa [hhw1_rf] using hhw1_root_pae hp 3
+      rw [hv0, hv1, hv2, hhw1_rf, hr3_1, hcp3]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      rw [hf3, hr3_1, hcp3]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hf3]
+      rw [hr3_1]; simp [hcp3, hf3]
   rcases hsync1 with ⟨c1, hsync1_eq, hc1_mode, hc1_gen, hc1_r1, hc1_sup, hc1_gdt, hrel1⟩
   let ctx1 : arch_x86_core.core_state.Core (GenericHw E) :=
     { c1 with hw := { c1.hw with tlb := fun _ => none } }
@@ -1423,8 +1494,10 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     rw [hmach, Std.bind_ok, Std.bind_ok, hsync1_eq, Std.bind_ok]
     simp [massert, GenericHw.hardwareInst, GenericHw.x86Inst, ctx1]
   have hctx1_tlb : ∀ a, ctx1.hw.tlb a = none := fun _ => rfl
-  have hctx1_rf : ctx1.hw.rootFrame = ctx.hw.rootFrame := hrel1.rootFrame
+  have hctx1_rf : ctx1.hw.rootFrame = ctx.hw.rootFrame := hrel1.rootFrame.trans hhw1_rf
+  have hctx1_cr3 : ctx1.hw.cr3 = ctx.hw.cr3 := hrel1.cr3
   have hctx1_cr4 : ctx1.hw.cr4 = ctx.hw.cr4 := hrel1.cr4
+  have hctx1_efer : ctx1.hw.eferLma = ctx.hw.eferLma := hrel1.eferLma
   have hctx1_refs : ctx1.hw.refs = ctx.hw.refs := hrel1.refs
   have hctx1_ram_leg : EntryModel.isPae (E := E) = false → ctx1.hw.ram = hw1.ram := by
     intro hp
@@ -1433,9 +1506,9 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     simp only [Bool.false_eq_true, ↓reduceIte, ok.injEq, Prod.mk.injEq] at hsync1_eq
     have hc1_hw : c1.hw = hw1 := congrArg arch_x86_core.core_state.Core.hw hsync1_eq.2.symm
     change c1.hw.ram = hw1.ram; rw [hc1_hw]
-  have hctx1_ram_ne : ∀ f, f ≠ ctx.hw.rootFrame → ctx1.hw.ram f = hw1.ram f := fun f hf => hrel1.ram_ne f hf
+  have hctx1_ram_ne : ∀ f, f ≠ ctx.hw.rootFrame → ctx1.hw.ram f = hw1.ram f := fun f hf => hrel1.ram_ne f (by rw [hhw1_rf]; exact hf)
   have hctx1_ram_root_ge : ∀ k, 3 ≤ k → ctx1.hw.ram ctx.hw.rootFrame k = hw1.ram ctx.hw.rootFrame k :=
-    fun k hk => hrel1.ram_root_ge k hk
+    fun k hk => by simpa [hhw1_rf] using hrel1.ram_root_ge k hk
   -- `c1.state.input = ctx.state.input` (from `sync_pae_hw_pdpt_core` only touching `paging.hw_pdpt`)
   have hc1_input : c1.state.input = ctx.state.input := by
     unfold arch_x86_core.paging.sync_pae_hw_pdpt_core at hsync1_eq
@@ -1470,7 +1543,7 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     rw [hpae1]; rfl
   have hctx1_ram_root_leg : EntryModel.isPae (E := E) = false →
       ctx1.hw.ram ctx1.hw.rootFrame 768 = ctx.hw.ram ctx.hw.rootFrame 768 := by
-    intro hp; rw [hctx1_ram_leg hp, hctx1_rf]; exact hhw1_root_leg hp 768 (by omega)
+    intro hp; rw [hctx1_ram_leg hp, hctx1_rf]; simpa [hhw1_rf] using hhw1_root_leg hp 768 (by omega)
   have hctx1_ram_root_pae : EntryModel.isPae (E := E) = true →
       ctx1.hw.ram ctx1.hw.rootFrame 3 = ctx.hw.ram ctx.hw.rootFrame 3 ∧
       present64 (ctx1.hw.ram ctx1.hw.rootFrame (index.val / 262144)) = true ∧
@@ -1482,13 +1555,16 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     obtain ⟨haddr_k, hfr_k, hpres_k, hwr_k, _⟩ := hrel1.ram_root_lt (index.val / 262144) hlt3
     rw [hctx1_rf]
     have hrk0 := hhw1_root_pae hp (index.val / 262144)
-    refine ⟨by rw [hctx1_ram_root_ge 3 (by omega)]; exact hhw1_root_pae hp 3, ?_, ?_, ?_⟩
-    · change present64 (c1.hw.ram hw1.rootFrame (index.val / 262144)) = true
-      rw [hpres_k, hrk0]; exact (hpdpt_pw hp).1
-    · change (c1.hw.ram hw1.rootFrame (index.val / 262144) &&& 2#64) ≠ 0#64
-      rw [hwr_k, hrk0]; exact (hpdpt_pw hp).2
-    · change frame64 (c1.hw.ram hw1.rootFrame (index.val / 262144)) = _
-      rw [hfr_k, hrk0]
+    refine ⟨by rw [hctx1_ram_root_ge 3 (by omega)]; simpa [hhw1_rf] using hhw1_root_pae hp 3, ?_, ?_, ?_⟩
+    · rw [← hhw1_rf] at hrk0 ⊢
+      change present64 (c1.hw.ram hw1.rootFrame (index.val / 262144)) = true
+      rw [hpres_k]; exact (by rw [hhw1_root_pae hp (index.val / 262144)]; exact (hpdpt_pw hp).1)
+    · rw [← hhw1_rf] at hrk0 ⊢
+      change (c1.hw.ram hw1.rootFrame (index.val / 262144) &&& 2#64) ≠ 0#64
+      rw [hwr_k]; exact (by rw [hhw1_root_pae hp (index.val / 262144)]; exact (hpdpt_pw hp).2)
+    · rw [← hhw1_rf] at hrk0 ⊢
+      change frame64 (c1.hw.ram hw1.rootFrame (index.val / 262144)) = _
+      rw [hfr_k, hhw1_root_pae hp (index.val / 262144), hhw1_rf]
   have hctx1_pd_slot : ctx1.hw.ram pdFrame pdSlot = EntryModel.toRaw (EntryModel.ofRaw (E := E) zeroRaw) := by
     cases hp : EntryModel.isPae (E := E)
     · rw [hctx1_ram_leg hp]; dsimp only [hw1]; simp
@@ -1585,9 +1661,9 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     rw [hctx1_rf]
     cases hp : EntryModel.isPae (E := E)
     · dsimp only [rIdx]; simp only [hp, Bool.false_eq_true, ↓reduceIte]
-      rw [hctx1_ram_leg hp]; exact hhw1_root_leg hp 771 (by omega)
+      rw [hctx1_ram_leg hp]; simpa [hhw1_rf] using hhw1_root_leg hp 771 (by omega)
     · dsimp only [rIdx]; simp only [hp, ↓reduceIte]
-      rw [hctx1_ram_root_ge 6 (by omega)]; exact hhw1_root_pae hp 6
+      rw [hctx1_ram_root_ge 6 (by omega)]; simpa [hhw1_rf] using hhw1_root_pae hp 6
   have hctx1_temp_ram : ctx1.hw.ram tempPt 0 = ctx.hw.ram tempPt 0 := by
     rw [hctx1_ram_ne tempPt htemp_ne_root]; dsimp only [hw1]; simp [hpd_ne_temp.symm]
   have hctx1_ram_hi : EntryModel.isPae (E := E) = false →
@@ -1626,7 +1702,18 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       (by dsimp only; rw [show (if EntryModel.isPae (E := E) then 6 else 771) = rIdx from rfl, hctx1_rIdx_ram, hctx1_rf]; exact htemp_ne_root)
       (by dsimp only; rw [show (if EntryModel.isPae (E := E) then 6 else 771) = rIdx from rfl, hctx1_rIdx_ram]; exact htemp_ne_znum)
       (by dsimp only; rw [show (if EntryModel.isPae (E := E) then 6 else 771) = rIdx from rfl, hctx1_rIdx_ram]; exact htemp_ne_new)
-      hnew_ne_znum.symm (by rw [hctx1_rf]; exact hnew_ne_root) hznum_lt hnew_lt hctx1_tlb
+      hnew_ne_znum.symm (by rw [hctx1_rf]; exact hnew_ne_root)
+      (fun hp => by
+        have hcr3f : ctx1.hw.cr3Frame = ctx.hw.cr3Frame := by unfold GenericHw.cr3Frame; rw [hctx1_cr3]
+        have hr6 : ctx1.hw.ram ctx1.hw.rootFrame 6 = ctx.hw.ram ctx.hw.rootFrame 6 := by
+          simpa [rIdx, hp] using hctx1_rIdx_ram
+        rw [hcr3f, hr6]
+        have h := (hinv.pae_cr3_valid hp).1
+        unfold EntryModel.frameOf EntryModel.addrMask; simp only [hp, ↓reduceIte]; exact h.symm)
+      (fun hp => by
+        have hcr3f : ctx1.hw.cr3Frame = ctx.hw.cr3Frame := by unfold GenericHw.cr3Frame; rw [hctx1_cr3]
+        rw [hcr3f]; exact hnew_ne_cr3 hp)
+      hznum_lt hnew_lt hctx1_tlb
     simpa only [rIdx, tempPt, saved0, hctx1_rIdx_ram, hctx1_temp_ram, hw2] using h
   -- Step 5b: `write_entry hw2 pd new_entry` installs `(new_p <<< 12) | 7` into `(pdFrame, pdSlot)`
   let newRaw : BitVec 64 := (new_p.bv <<< 12) ||| 7#64
@@ -1635,7 +1722,17 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
         if f = pdFrame ∧ i = pdSlot then EntryModel.toRaw (EntryModel.ofRaw (E := E) newRaw)
         else hw2.ram f i }
   have hhw2_tlb : ∀ a, hw2.tlb a = none := hctx1_tlb
-  have hhw2_rf : hw2.rootFrame = ctx.hw.rootFrame := hctx1_rf
+  have hhw2_rf : hw2.rootFrame = ctx.hw.rootFrame := by
+    have h21 : hw2.rootFrame = ctx1.hw.rootFrame :=
+      GenericHw.rootFrame_update_ram ctx1.hw _ (fun hpe => by
+        have hp : EntryModel.isPae (E := E) = true := hinv.cr4_pae_matches.symm.trans (by unfold GenericHw.paeEnabled at hpe ⊢; rwa [hctx1_cr4] at hpe)
+        have hcr3f : ctx1.hw.cr3Frame = ctx.hw.cr3Frame := by unfold GenericHw.cr3Frame; rw [hctx1_cr3]
+        have hne_t : ctx1.hw.cr3Frame ≠ tempPt := by
+          rw [hcr3f]; dsimp only [tempPt, rIdx]; unfold EntryModel.frameOf EntryModel.addrMask; simp only [hp, ↓reduceIte]
+          exact (hinv.pae_cr3_valid hp).1
+        have hne_n : ctx1.hw.cr3Frame ≠ new_p.bv := by rw [hcr3f]; exact (hnew_ne_cr3 hp).symm
+        cases ctx1.hw.eferLma <;> simp [hne_t, hne_n])
+    exact h21.trans hctx1_rf
   have hhw2_cr4 : hw2.cr4 = ctx.hw.cr4 := hctx1_cr4
   have hhw2_tr : hw2.mmuTranslate (BitVec.setWidth 32 pdAddr.bv) ring0Write =
       walkMode E hw2.physMem hw2.rootFrame (BitVec.setWidth 32 pdAddr.bv) ring0Write := by
@@ -1645,7 +1742,7 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
     rw [hpae2]; rfl
   have hhw2_ram_root_leg : EntryModel.isPae (E := E) = false →
       hw2.ram hw2.rootFrame 768 = ctx.hw.ram ctx.hw.rootFrame 768 := by
-    intro hp; dsimp only [hw2]; rw [hctx1_rf]; simp [htemp_ne_root.symm, hnew_ne_root.symm]
+    intro hp; rw [hhw2_rf]; dsimp only [hw2]; simp [htemp_ne_root.symm, hnew_ne_root.symm]
     simpa [hctx1_rf] using hctx1_ram_root_leg hp
   have hhw2_ram_root_pae : EntryModel.isPae (E := E) = true →
       hw2.ram hw2.rootFrame 3 = ctx.hw.ram ctx.hw.rootFrame 3 ∧
@@ -1653,7 +1750,7 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       (hw2.ram hw2.rootFrame (index.val / 262144) &&& 0x2#64) ≠ 0#64 ∧
       frame64 (hw2.ram hw2.rootFrame (index.val / 262144)) =
         frame64 (ctx.hw.ram ctx.hw.rootFrame (index.val / 262144)) := by
-    intro hp; dsimp only [hw2]; rw [hctx1_rf]; simp [htemp_ne_root.symm, hnew_ne_root.symm]
+    intro hp; rw [hhw2_rf]; dsimp only [hw2]; simp [htemp_ne_root.symm, hnew_ne_root.symm]
     simpa [hctx1_rf] using hctx1_ram_root_pae hp
   have hwrite2 : ∃ old2, arch_x86_core.paging.write_entry EntryModel.inst (GenericHw.hardwareInst E)
       hw2 pd (EntryModel.ofRaw newRaw) = ok (old2, hw3) :=
@@ -1676,7 +1773,14 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
       omega
     simp [hgt1', hw4]
   -- Step 6: Prove `GenericInv hw4` and `absGenericHw hw4 = absGenericHw ctx.hw`!
-  have hhw4_rf : hw4.rootFrame = ctx.hw.rootFrame := hctx1_rf
+  have hhw4_rf : hw4.rootFrame = ctx.hw.rootFrame := by
+    have h32 : hw3.rootFrame = hw2.rootFrame :=
+      GenericHw.rootFrame_update_ram hw2 _ (fun hpe => by
+        have hp : EntryModel.isPae (E := E) = true := hinv.cr4_pae_matches.symm.trans (by unfold GenericHw.paeEnabled at hpe ⊢; rwa [hhw2_cr4] at hpe)
+        have hcr3f : hw2.cr3Frame = ctx.hw.cr3Frame := by unfold GenericHw.cr3Frame; change BitVec.setWidth 64 (ctx1.hw.cr3.bv >>> 12) = _; rw [hctx1_cr3]
+        have hne : hw2.cr3Frame ≠ pdFrame := by rw [hcr3f]; exact (hpd_ne_cr3 hp).symm
+        cases hw2.eferLma <;> simp [hne])
+    exact h32.trans hhw2_rf
   have hhw4_zf : hw4.zeroFrame = ctx.hw.zeroFrame := hrel1.zeroFrame
   have hhw4_sh : hw4.isShared = ctx.hw.isShared := hrel1.isShared
   have hhw4_sr : hw4.sharedResources = ctx.hw.sharedResources := hrel1.sharedResources
@@ -1721,21 +1825,22 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
   -- `hw4.ram` on `rootFrame` for PAE (`k ≥ 3` exact, `k < 3` preserves addr/pres/wr) and Legacy (`k ≥ 768` exact)
   have hhw4_root_pae_ge : EntryModel.isPae (E := E) = true → ∀ k, 3 ≤ k →
       hw4.ram hw4.rootFrame k = ctx.hw.ram ctx.hw.rootFrame k := by
-    intro hp k hk; dsimp only [hw4, hw3, hw2]; rw [hctx1_rf]
+    intro hp k hk; rw [hhw4_rf]; dsimp only [hw4, hw3, hw2]
     have hpd_nr : pdFrame ≠ ctx.hw.rootFrame := by
       dsimp only [pdFrame]; simp only [hp, ↓reduceIte]; exact hinv.pae_pd_not_root hp (index.val / 262144) (by omega)
     simp only [hpd_nr.symm, false_and, ↓reduceIte, htemp_ne_root.symm, hnew_ne_root.symm]
-    rw [hctx1_ram_root_ge k hk]; exact hhw1_root_pae hp k
+    rw [hctx1_ram_root_ge k hk]; simpa [hhw1_rf] using hhw1_root_pae hp k
   have hhw4_root_pae_lt : EntryModel.isPae (E := E) = true → ∀ k, k < 3 →
       (hw4.ram hw4.rootFrame k &&& 0x000F_FFFF_FFFF_F000#64) = (ctx.hw.ram ctx.hw.rootFrame k &&& 0x000F_FFFF_FFFF_F000#64) ∧
       present64 (hw4.ram hw4.rootFrame k) = present64 (ctx.hw.ram ctx.hw.rootFrame k) ∧
       (hw4.ram hw4.rootFrame k &&& 0x2#64) = (ctx.hw.ram ctx.hw.rootFrame k &&& 0x2#64) := by
-    intro hp k hk; dsimp only [hw4, hw3, hw2]; rw [hctx1_rf]
+    intro hp k hk; rw [hhw4_rf]; dsimp only [hw4, hw3, hw2]
     have hpd_nr : pdFrame ≠ ctx.hw.rootFrame := by
       dsimp only [pdFrame]; simp only [hp, ↓reduceIte]; exact hinv.pae_pd_not_root hp (index.val / 262144) (by omega)
     simp only [hpd_nr.symm, false_and, ↓reduceIte, htemp_ne_root.symm, hnew_ne_root.symm]
     obtain ⟨h1, _, h3, h4, _⟩ := hrel1.ram_root_lt k hk
     rw [hhw1_root_pae hp k] at h1 h3 h4
+    rw [hhw1_rf] at h1 h3 h4
     exact ⟨h1, h3, h4⟩
   have hhw4_root_pae_frame : EntryModel.isPae (E := E) = true → ∀ k, k < 4 →
       frame64 (hw4.ram hw4.rootFrame k) = frame64 (ctx.hw.ram ctx.hw.rootFrame k) := by
@@ -1884,7 +1989,27 @@ theorem prepare_tables_alloc_pde_refines_generic {E : Type} [EntryModel E]
         kernel_not_pt := ?_
         kernel_not_data := ?_
         pae_pml4_mapped := fun hp => by rw [hhw4_root_pae_ge hp 5 (by omega)]; exact hinv.pae_pml4_mapped hp
-        pae_pml4_disjoint := ?_ }
+        pae_pml4_disjoint := ?_
+        pae_cr3_valid := fun hp => by
+          have hv := hinv.pae_cr3_valid hp
+          have hcr3f : hw4.cr3Frame = ctx.hw.cr3Frame := by
+            unfold GenericHw.cr3Frame; change BitVec.setWidth 64 (ctx1.hw.cr3.bv >>> 12) = _; rw [hctx1_cr3]
+          rw [hcr3f]
+          refine ⟨by rw [hhw4_root_pae_ge hp 6 (by omega)]; exact hv.1, ?_⟩
+          have hefer4 : hw4.eferLma = ctx.hw.eferLma := hctx1_efer
+          rw [hefer4]
+          by_cases hl : ctx.hw.eferLma = true
+          · simp only [hl, ↓reduceIte] at hv ⊢
+            have hram0 : hw4.ram ctx.hw.cr3Frame 0 = ctx.hw.ram ctx.hw.cr3Frame 0 := by
+              rw [hhw4_ram_ne _ _ (hinv.cr3Frame_ne_root hp)]
+              have hne_pd := (hpd_ne_cr3 hp).symm
+              have hne_t : ctx.hw.cr3Frame ≠ tempPt := by
+                dsimp only [tempPt, rIdx]; unfold EntryModel.frameOf EntryModel.addrMask; simp only [hp, ↓reduceIte]; exact hv.1
+              have hne_n := (hnew_ne_cr3 hp).symm
+              simp [hne_pd, hne_t, hne_n]
+            rw [hhw4_root_pae_ge hp 5 (by omega), hram0]; exact hv.2
+          · simp only [hl, ↓reduceIte] at hv ⊢
+            rw [hhw4_kf]; exact hv.2 }
     · -- `walk_leaf_slot`
       intro idx acc hidx_lt hpde_p4 hpde_w4 hpdpt_pw4 hacc
       rw [hleafPtFrame4 idx hidx_lt]

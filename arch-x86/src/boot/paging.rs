@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::core_state::Core;
-use arch_x86_core::boot_paging::{
-    self, BOOT_KERNEL_PAGES, LegacyBootPages, PaeBootPages, build_legacy_tables, build_pae_tables,
-};
+use arch_x86_core::boot_paging::{self, BOOT_KERNEL_PAGES, LegacyBootPages, PaeBootPages};
 
 fn register_root<E: Entry>(cpu: &mut CpuPaging, local: &mut RawPage) {
     let _guard = PagingGuard::lock();
@@ -93,12 +91,11 @@ pub(super) fn enable_legacy(
         pt_kernel2: boot_phys_page(&kpages.pt_kernel2.0),
         pt_top: boot_phys_page(&kpages.pt_top.0),
     };
-    build_legacy_tables(
-        &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
+    boot_paging::enable_legacy(
+        &mut Native::native(), &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
         root.slots_mut(), scratch.slots_mut(), kpages.pt_kernel.slots_mut(), kpages.pt_kernel2.slots_mut(),
     );
     register_root::<Entry32>(cpu, &mut root.0);
-    boot_paging::enable_legacy_hw(&mut Native::native(), (pages.root << 12) as u32);
 }
 
 pub(super) fn enable_pae(
@@ -119,22 +116,17 @@ pub(super) fn enable_pae(
         pt_top: boot_phys_page(&kpages.pt_top.0),
         trampoline_pt: boot_phys_page(&kpages.trampoline_pt.0),
     };
-    build_pae_tables(
-        &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
+    let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
+    let hw_pdpt_phys = (&raw const cpu.hw_pdpt) as usize - KERNEL_BASE + kernel_phys;
+    boot_paging::enable_pae(
+        &mut Native::native(), cpu, &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
         (trampoline_address() - KERNEL_BASE + kernel_phys) / PAGE_SIZE,
+        phys_bits, hw_pdpt_phys as u32,
         root.slots_mut(), scratch.slots_mut(), kpages.pt_pml4.slots_mut(),
         kpages.pt_kernel.slots_mut(), kpages.pt_kernel2.slots_mut(), kpages.pt_kernel3.slots_mut(),
         kpages.trampoline_pd.slots_mut(), kpages.trampoline_pt.slots_mut(),
     );
-    cpu.mode = CpuMode::Pae;
     register_root::<Entry64>(cpu, &mut root.0);
-    let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-    for i in 0..4 {
-        cpu.hw_pdpt.0[i] = crate::paging::encode_pae_pdpte(root[i].0, phys_bits)
-            .expect("virtual root has a directory outside the CPU's physical address width");
-    }
-    let hw_pdpt_phys = (&raw const cpu.hw_pdpt) as usize - KERNEL_BASE + kernel_phys;
-    boot_paging::enable_pae_hw(&mut Native::native(), hw_pdpt_phys as u32);
 }
 
 pub(super) fn read_boot_physical_in<E: Entry>(hw: &mut Cpu<E>, physical: u64, out: &mut [u8]) -> bool {
