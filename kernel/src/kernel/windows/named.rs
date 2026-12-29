@@ -1,22 +1,19 @@
 //! Session named synchronization objects and pagefile-backed sections.
 //! Handles and views retain objects independently; names do not keep them alive.
+#![forbid(unsafe_code)]
 use super::*;
 use alloc::sync::{Arc, Weak};
-use core::ptr::NonNull;
+use crate::kernel::platform::SharedPages;
 
 const BASE: u32 = 0x77000000;
 const INVALID: u32 = 0xc000000d;
 const TYPE: u32 = 0xc0000024;
-struct Backing { address: usize, pages: usize }
-impl Drop for Backing {
-    fn drop(&mut self) { RETIRED.lock().push((self.address, self.pages)); }
-}
 enum Value {
     Directory,
     Semaphore { count: u32, maximum: u32 },
     Mutant { owner: u32, recursion: u32 },
     Event { manual: bool, signaled: bool },
-    Section { backing: Backing, writable: bool },
+    Section { backing: SharedPages, pages: usize, writable: bool },
 }
 impl Value {
     fn kind(&self) -> u32 { match self { Self::Directory => 0, Self::Semaphore {..} => 1,
@@ -24,7 +21,6 @@ impl Value {
 }
 struct Object { name: Vec<u16>, value: spin::Mutex<Value> }
 static OBJECTS: spin::Mutex<Vec<Weak<Object>>> = spin::Mutex::new(Vec::new());
-static RETIRED: spin::Mutex<Vec<(usize, usize)>> = spin::Mutex::new(Vec::new());
 // Keep wait-all readiness and consumption atomic with releases on other cores.
 pub(super) static WAIT_LOCK: spin::Mutex<()> = spin::Mutex::new(());
 #[derive(Default)]
@@ -44,11 +40,6 @@ impl State {
     }
 }
 pub(super) fn is_handle(handle: u32) -> bool { handle & 0xff000000 == BASE }
-fn collect() {
-    for (address, pages) in core::mem::take(&mut *RETIRED.lock()) {
-        unsafe { crate::kernel::phys_mm::free_shared_pages(NonNull::new(address as *mut u8).unwrap(), pages); }
-    }
-}
 fn open(name: Vec<u16>, flags: u32, kind: u32, create: impl FnOnce() -> Result<Value, u32>)
     -> Result<(Arc<Object>, u32), u32> {
     let mut objects = OBJECTS.lock();
@@ -109,10 +100,10 @@ pub(super) fn release<A: crate::Core>(machine: &mut A, state: &mut WindowsState)
     for (base, object) in views {
         memory::call(machine, state, Api::MemoryRelease, base, 0, 1); drop(object);
     }
-    state.threads.named.handles.clear(); collect();
+    state.threads.named.handles.clear();
 }
 pub(super) fn call<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32; 6]) -> u32 {
-    let result = execute(machine, state, args); collect(); result.unwrap_or_else(|s|s)
+    execute(machine, state, args).unwrap_or_else(|s|s)
 }
 fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32; 6]) -> Result<u32,u32> {
     let [op, handle, a, b, c, out] = args;
@@ -145,8 +136,8 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
                 if length == 0 || length as usize / 4096 >= crate::kernel::phys_mm::free_page_count() {return Err(0xc0000017);}
                 if c != 2 && c != 4 { return Err(INVALID); }
                 let pages = length as usize / 4096;
-                let backing = Backing {address:crate::kernel::phys_mm::alloc_shared_pages(pages).as_ptr() as usize,pages};
-                Value::Section {backing,writable:c == 4}
+                let backing = SharedPages::allocate(pages);
+                Value::Section {backing, pages, writable:c == 4}
             }, _ => unreachable!()
         }))?;
         let handle = state.threads.named.insert(object);
@@ -161,14 +152,14 @@ fn execute<A: crate::Core>(machine: &mut A, state: &mut WindowsState, args: [u32
     if op == 9 {state.threads.named.handles[((handle-BASE)/4) as usize] = None;return Ok(0);}
     let mut value = object.value.lock();
     if op == 21 {
-        let Value::Section {backing,writable} = &*value else {return Err(TYPE);};
+        let Value::Section {backing, pages, writable} = &*value else {return Err(TYPE);};
         if out == 0 || a & 65535 != 0 || c != 2 && c != 4 || c == 4 && !*writable {return Err(INVALID);}
-        let available = (backing.pages as u32 * 4096).checked_sub(a).filter(|n|*n != 0).ok_or(INVALID)?;
+        let available = (*pages as u32 * 4096).checked_sub(a).filter(|n|*n != 0).ok_or(INVALID)?;
         let length = if b == 0 {available}else{b.checked_add(4095).map(|n|n & !4095).filter(|n|*n <= available).ok_or(INVALID)?};
         let requested = ipc_read_u32(crate::kernel::memory::ipc(machine), 0);
         let base = memory::call(machine,state,Api::MemoryReserve,requested,length,0);
         if base == 0 {return Err(0xc0000018);}
-        unsafe {crate::kernel::platform::map_shared_pages(machine, base as usize/4096,NonNull::new((backing.address+a as usize) as *mut u8).unwrap(),length as usize/4096);}
+        backing.map_slice(machine, a as usize / 4096, base as usize / 4096, length as usize / 4096);
         let permissions = (c == 4) as u32;
         crate::kernel::memory::protect(machine, base as usize/4096,length as usize/4096,c == 4,false);
         memory::adopt_shared(state,base,permissions);

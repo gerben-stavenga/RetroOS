@@ -1,5 +1,8 @@
 //! Boot-session shared storage. Guest views do not own these physical pages.
+#![forbid(unsafe_code)]
 use super::*;
+use core::sync::atomic::{AtomicU32, Ordering};
+use crate::kernel::platform::SharedPages;
 
 // Wine 11's session header contains 32744 user entries of 32 bytes each.
 // The session exists for the lifetime of the kernel, including when no app has a view.
@@ -11,19 +14,25 @@ const SLOT_SIZE: usize = 8192;
 const PREFIX: usize = 16;
 const PAYLOAD_SIZE: usize = SLOT_SIZE - PREFIX - 16;
 struct Arena {
-    header: usize,
-    chunks: Vec<usize>,
+    header: Option<SharedPages>,
+    chunks: Vec<SharedPages>,
     next: u64,
     free: Vec<u64>,
     users: Vec<(u16, bool)>,
 }
 static BACKING: spin::Mutex<Arena> = spin::Mutex::new(Arena {
-    header: 0,
+    header: None,
     chunks: Vec::new(),
     next: SIZE as u64,
     free: Vec::new(),
     users: Vec::new(),
 });
+
+fn write_u64_words(words: &[AtomicU32], word_off: usize, val: u64) {
+    words[word_off].store(val as u32, Ordering::Relaxed);
+    words[word_off + 1].store((val >> 32) as u32, Ordering::Relaxed);
+}
+
 pub(super) fn allocate_object(id: u64) -> u64 {
     let mut arena = BACKING.lock();
     let offset = if let Some(o) = arena.free.pop() {
@@ -35,29 +44,28 @@ pub(super) fn allocate_object(id: u64) -> u64 {
     };
     let index = (offset - SIZE as u64) as usize / 65536;
     while arena.chunks.len() <= index {
-        arena
-            .chunks
-            .push(crate::kernel::phys_mm::alloc_shared_pages(16).as_ptr() as usize);
+        arena.chunks.push(SharedPages::allocate(16));
     }
-    let ptr = (arena.chunks[index] + (offset as usize % 65536)) as *mut u8;
+    let byte_off = offset as usize % 65536;
+    let word_off = byte_off / 4;
+    let words = arena.chunks[index].words();
     // Preserve the seqlock generation across reuse so cached locators notice it.
-    unsafe {
-        let version = begin_write(ptr);
-        core::ptr::write_bytes(ptr.add(8), 0, SLOT_SIZE - PREFIX - 8);
-        core::ptr::write_volatile(ptr.add(8) as *mut u64, id);
-        end_write(ptr, version);
+    let version = begin_write(words, word_off);
+    for w in &words[word_off + 2..word_off + (SLOT_SIZE - PREFIX) / 4] {
+        w.store(0, Ordering::Relaxed);
     }
+    write_u64_words(words, word_off + 2, id);
+    end_write(words, word_off, version);
     offset
 }
 pub(super) fn release_object(offset: u64) {
     let mut arena = BACKING.lock();
-    let ptr = (arena.chunks[(offset - SIZE as u64) as usize / 65536] + offset as usize % 65536)
-        as *mut u8;
-    unsafe {
-        let version = begin_write(ptr);
-        core::ptr::write_volatile(ptr.add(8) as *mut u64, 0);
-        end_write(ptr, version);
-    }
+    let index = (offset - SIZE as u64) as usize / 65536;
+    let word_off = (offset as usize % 65536) / 4;
+    let words = arena.chunks[index].words();
+    let version = begin_write(words, word_off);
+    write_u64_words(words, word_off + 2, 0);
+    end_write(words, word_off, version);
     arena.free.push(offset);
 }
 #[derive(Default)]
@@ -111,16 +119,16 @@ pub(super) fn call<A: crate::Core>(
         return 0xc000000d;
     }
     let mut backing = BACKING.lock();
-    let (pointer, available) = if offset < SIZE {
-        if backing.header == 0 {
-            backing.header = crate::kernel::phys_mm::alloc_shared_pages(SIZE as usize / 4096).as_ptr() as usize;
-        }
-        (backing.header + offset as usize, SIZE - offset)
+    let (pages, src_page, available) = if offset < SIZE {
+        let hdr = backing
+            .header
+            .get_or_insert_with(|| SharedPages::allocate(SIZE as usize / 4096));
+        (hdr.clone(), offset as usize / 4096, SIZE - offset)
     } else {
-        let Some(&ptr) = backing.chunks.get((offset - SIZE) as usize / 65536) else {
+        let Some(chunk) = backing.chunks.get((offset - SIZE) as usize / 65536) else {
             return 0xc000001f;
         };
-        (ptr, 65536)
+        (chunk.clone(), 0, 65536)
     };
     let length = if size == 0 {
         available
@@ -139,12 +147,9 @@ pub(super) fn call<A: crate::Core>(
     if base == 0 {
         return 0xc0000018;
     }
-    let pointer = core::ptr::NonNull::new(pointer as *mut u8).unwrap();
     // The boot session owns the allocation permanently. Read-only guest aliases
     // are removed with the view/address space; they never free the allocation.
-    unsafe {
-        crate::kernel::platform::map_shared_pages(machine, base as usize / 4096, pointer, length as usize / 4096);
-    }
+    pages.map_slice(machine, src_page, base as usize / 4096, length as usize / 4096);
     crate::kernel::memory::protect(machine, base as usize / 4096, length as usize / 4096, false, false);
     memory::adopt_shared(state, base, 0);
     state.session.views.push(base);
@@ -161,35 +166,27 @@ pub(super) fn write_object(offset: u64, data: &[u8]) {
 pub(super) fn write_object_part(offset: u64, start: usize, data: &[u8]) {
     assert!(start <= PAYLOAD_SIZE && data.len() <= PAYLOAD_SIZE - start);
     let arena = BACKING.lock();
-    let ptr = (arena.chunks[(offset - SIZE as u64) as usize / 65536] + offset as usize % 65536)
-        as *mut u8;
-    unsafe {
-        let version = begin_write(ptr);
-        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(16 + start), data.len());
-        end_write(ptr, version);
-    }
+    let chunk = &arena.chunks[(offset - SIZE as u64) as usize / 65536];
+    let byte_off = offset as usize % 65536;
+    let word_off = byte_off / 4;
+    let words = chunk.words();
+    let version = begin_write(words, word_off);
+    chunk.copy_to(byte_off + 16 + start, data);
+    end_write(words, word_off, version);
 }
 
 // Writers hold BACKING. Publish an odd low word before changing either the
 // payload or the high word, then release the final even low word. This keeps
 // Wine's 64-bit seqlock layout without requiring AtomicU64 on the i686 kernel.
-unsafe fn begin_write(ptr: *mut u8) -> u32 {
-    unsafe {
-        (&*(ptr as *const core::sync::atomic::AtomicU32))
-            .fetch_add(1, core::sync::atomic::Ordering::AcqRel)
-    }
+fn begin_write(words: &[AtomicU32], word_off: usize) -> u32 {
+    words[word_off].fetch_add(1, Ordering::AcqRel)
 }
-unsafe fn end_write(ptr: *mut u8, previous: u32) {
-    unsafe {
-        if previous == u32::MAX - 1 {
-            let high = ptr.add(4) as *mut u32;
-            core::ptr::write_volatile(high, core::ptr::read_volatile(high).wrapping_add(1));
-        }
-        (&*(ptr as *const core::sync::atomic::AtomicU32)).store(
-            previous.wrapping_add(2),
-            core::sync::atomic::Ordering::Release,
-        );
+fn end_write(words: &[AtomicU32], word_off: usize, previous: u32) {
+    if previous == u32::MAX - 1 {
+        let high = words[word_off + 1].load(Ordering::Relaxed);
+        words[word_off + 1].store(high.wrapping_add(1), Ordering::Relaxed);
     }
+    words[word_off].store(previous.wrapping_add(2), Ordering::Release);
 }
 
 #[cfg(test)]
@@ -197,14 +194,13 @@ mod tests {
     use super::*;
     #[test]
     fn shared_sequence_carries_into_high_word_before_even_publication() {
-        let mut words = [u32::MAX as u64 - 1, 0];
-        let ptr = words.as_mut_ptr() as *mut u8;
-        unsafe {
-            let version = begin_write(ptr);
-            assert_eq!(words[0], u32::MAX as u64);
-            end_write(ptr, version);
-        }
-        assert_eq!(words[0], 1u64 << 32);
+        let words = [AtomicU32::new(u32::MAX - 1), AtomicU32::new(0)];
+        let version = begin_write(&words, 0);
+        assert_eq!(words[0].load(Ordering::Relaxed), u32::MAX);
+        assert_eq!(words[1].load(Ordering::Relaxed), 0);
+        end_write(&words, 0, version);
+        assert_eq!(words[0].load(Ordering::Relaxed), 0);
+        assert_eq!(words[1].load(Ordering::Relaxed), 1);
     }
 }
 
@@ -216,7 +212,6 @@ pub(super) fn allocate_user(
     kind: u16,
     owner: [u32; 2],
 ) -> Option<u32> {
-    use core::sync::atomic::{AtomicU32, Ordering};
     let mut arena = BACKING.lock();
     let i = arena
         .users
@@ -226,9 +221,6 @@ pub(super) fn allocate_user(
     if i >= 32744 {
         return None;
     }
-    if arena.header == 0 {
-        arena.header = crate::kernel::phys_mm::alloc_shared_pages(SIZE as usize / 4096).as_ptr() as usize;
-    }
     if i == arena.users.len() {
         arena.users.push((0, false));
     }
@@ -237,26 +229,26 @@ pub(super) fn allocate_user(
         n => n,
     };
     arena.users[i] = (generation, true);
-    let ptr = (arena.header + i * 32) as *mut u8;
-    unsafe {
-        core::ptr::write_volatile(ptr as *mut u64, offset);
-        core::ptr::write_volatile(ptr.add(8) as *mut u32, owner[0]);
-        core::ptr::write_volatile(ptr.add(12) as *mut u32, owner[1]);
-        core::ptr::write_volatile(ptr.add(16) as *mut u64, id);
-        (&*(ptr.add(24) as *const AtomicU32)).store(
-            u32::from(kind) | ((generation as u32) << 16),
-            Ordering::Release,
-        );
-    }
+    let hdr = arena
+        .header
+        .get_or_insert_with(|| SharedPages::allocate(SIZE as usize / 4096));
+    let words = hdr.words();
+    let base = i * 8;
+    write_u64_words(words, base, offset);
+    words[base + 2].store(owner[0], Ordering::Relaxed);
+    words[base + 3].store(owner[1], Ordering::Relaxed);
+    write_u64_words(words, base + 4, id);
+    words[base + 6].store(
+        u32::from(kind) | ((generation as u32) << 16),
+        Ordering::Release,
+    );
     Some((0x20 + (i as u32 * 2)) | ((generation as u32) << 16))
 }
 pub(super) fn release_user(handle: u32) {
-    use core::sync::atomic::{AtomicU32, Ordering};
     let mut arena = BACKING.lock();
     let i = ((handle & 0xffff) - 0x20) as usize / 2;
     assert_eq!(arena.users[i], ((handle >> 16) as u16, true));
-    unsafe {
-        (&*((arena.header + i * 32 + 24) as *const AtomicU32)).store(0, Ordering::Release);
-    }
+    let hdr = arena.header.as_ref().expect("session header allocated");
+    hdr.words()[i * 8 + 6].store(0, Ordering::Release);
     arena.users[i].1 = false;
 }

@@ -45,7 +45,7 @@ impl State {
             let address = base + index * 4096;
             // On success State retains these pins through unmap and fork.
             // On failure remove the completed prefix before releasing any pin.
-            if unsafe { backing.map(machine, address, protection & 2 != 0, protection & 4 != 0) }.is_err() {
+            if backing.map(machine, address, protection & 2 != 0, protection & 4 != 0).is_err() {
                 crate::kernel::memory::reset(machine, base / 4096, index);
                 for backing in pending { backing.release(); }
                 return Err(-12);

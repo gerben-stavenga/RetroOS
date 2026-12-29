@@ -1,4 +1,5 @@
 //! DOS low-memory structures, PSP/JFT, interrupt stubs and system tables.
+#![forbid(unsafe_code)]
 
 use crate::Regs;
 use crate::kernel::dos::dfs;
@@ -335,53 +336,28 @@ fn load_vfs_dos_image(rel_name: &str) -> Option<alloc::vec::Vec<u8>> {
     crate::kernel::exec::load_file_resolved(&path).ok()
 }
 
-fn shared_bios_rom_ptr() -> core::ptr::NonNull<u8> {
-    use core::sync::atomic::{AtomicPtr, Ordering};
-    static BACKING: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-    let ptr = BACKING.load(Ordering::Acquire);
-    if !ptr.is_null() {
-        return core::ptr::NonNull::new(ptr).unwrap();
-    }
-    if let Some(bytes) = load_vfs_dos_image("BIOS.ROM")
-        && bytes.len() == 0x1_0000
-        && bytes[0xFFB0] == 0xCF
-        && bytes[0xFFFE] == 0xFC
-    {
-        let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), 0x1_0000);
+fn shared_bios_rom() -> &'static crate::kernel::platform::SharedPages {
+    static ROM: spin::Once<crate::kernel::platform::SharedPages> = spin::Once::new();
+    ROM.call_once(|| {
+        let pages = crate::kernel::platform::SharedPages::allocate(16);
+        if let Some(bytes) = load_vfs_dos_image("BIOS.ROM")
+            && bytes.len() == 0x1_0000
+            && bytes[0xFFB0] == 0xCF
+            && bytes[0xFFFE] == 0xFC
+        {
+            pages.copy_to(0, &bytes);
+        } else {
+            pages.copy_to(0, &BIOS_ROM_FALLBACK.0);
         }
-        return match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => alloc,
-            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-        };
-    }
-    #[cfg(target_arch = "x86")]
-    {
-        let ptr = BIOS_ROM_FALLBACK.0.as_ptr() as *mut u8;
-        let _ = BACKING.compare_exchange(core::ptr::null_mut(), ptr, Ordering::AcqRel, Ordering::Acquire);
-        core::ptr::NonNull::new(BACKING.load(Ordering::Acquire)).unwrap()
-    }
-    #[cfg(not(target_arch = "x86"))]
-    {
-        let alloc = crate::kernel::phys_mm::alloc_shared_pages(16);
-        unsafe {
-            core::ptr::copy_nonoverlapping(BIOS_ROM_FALLBACK.0.as_ptr(), alloc.as_ptr(), 0x1_0000);
-        }
-        match BACKING.compare_exchange(core::ptr::null_mut(), alloc.as_ptr(), Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => alloc,
-            Err(existing) => core::ptr::NonNull::new(existing).unwrap(),
-        }
-    }
+        pages
+    })
 }
 
 struct DosDllRoSeg {
     vpage: usize,
-    ptr: core::ptr::NonNull<u8>,
-    pages: usize,
+    pages: crate::kernel::platform::SharedPages,
+    count: usize,
 }
-unsafe impl Send for DosDllRoSeg {}
-unsafe impl Sync for DosDllRoSeg {}
 
 struct DosDllRwSeg {
     vaddr: usize,
@@ -419,16 +395,13 @@ fn shared_dos_dll() -> &'static DosDllImage {
         // Map the PE header page(s) read-only at `ImageBase`.
         let hdr_len = (pe.header.size_headers as usize).min(bytes.len());
         if hdr_len > 0 {
-            let pages = hdr_len.div_ceil(4096);
-            let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
-            unsafe {
-                core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
-                core::ptr::copy_nonoverlapping(bytes.as_ptr(), alloc.as_ptr(), hdr_len);
-            }
+            let count = hdr_len.div_ceil(4096);
+            let pages = crate::kernel::platform::SharedPages::allocate(count);
+            pages.copy_to(0, &bytes[..hdr_len]);
             ro.push(DosDllRoSeg {
                 vpage: (pe.header.image_base as usize) >> 12,
-                ptr: alloc,
                 pages,
+                count,
             });
         }
 
@@ -444,28 +417,30 @@ fn shared_dos_dll() -> &'static DosDllImage {
             let raw = if raw_start <= raw_end { &bytes[raw_start..raw_end] } else { &[] };
             if (sec.characteristics & IMAGE_SCN_MEM_WRITE) == 0 {
                 assert_eq!(vaddr & 0xFFF, 0, "DOS.DLL RO section must be page-aligned");
-                let pages = memsz.div_ceil(4096);
-                let alloc = crate::kernel::phys_mm::alloc_shared_pages(pages);
-                unsafe {
-                    core::ptr::write_bytes(alloc.as_ptr(), 0, pages * 4096);
-                    let n = raw.len().min(memsz);
-                    if n > 0 {
-                        core::ptr::copy_nonoverlapping(raw.as_ptr(), alloc.as_ptr(), n);
-                    }
+                let count = memsz.div_ceil(4096);
+                let pages = crate::kernel::platform::SharedPages::allocate(count);
+                let n = raw.len().min(memsz);
+                if n > 0 {
+                    pages.copy_to(0, &raw[..n]);
                 }
                 let hdr_va = (dos_abi::DOS_DLL_BASE + dos_abi::DLL_HEADER_OFF) as usize;
                 let hdr_sz = core::mem::size_of::<dos_abi::DosDllHeader>();
-                if hdr_va >= vaddr && hdr_va + hdr_sz <= vaddr + pages * 4096 {
-                    let h = unsafe {
-                        core::ptr::read_unaligned(
-                            alloc.as_ptr().add(hdr_va - vaddr).cast::<dos_abi::DosDllHeader>(),
-                        )
+                if hdr_va >= vaddr && hdr_va + hdr_sz <= vaddr + count * 4096 {
+                    let off = hdr_va - vaddr;
+                    let h = dos_abi::DosDllHeader {
+                        magic: pages.read_u32(off),
+                        irq_stack_top: pages.read_u32(off + 4),
+                        main_stack_top: pages.read_u32(off + 8),
+                        data: pages.read_u32(off + 12),
+                        trap_entry: pages.read_u32(off + 16),
+                        trap_stack_page: pages.read_u32(off + 20),
+                        ipc_page: pages.read_u32(off + 24),
                     };
                     if h.magic == dos_abi::DLL_HEADER_MAGIC {
                         header = Some(h);
                     }
                 }
-                ro.push(DosDllRoSeg { vpage: vaddr >> 12, ptr: alloc, pages });
+                ro.push(DosDllRoSeg { vpage: vaddr >> 12, pages, count });
             } else {
                 let init = raw[..raw.len().min(memsz)].to_vec();
                 rw.push(DosDllRwSeg { vaddr, memsz, init });
@@ -486,17 +461,13 @@ pub(crate) fn dos_dll_header() -> &'static dos_abi::DosDllHeader {
 /// Per-instance RW state (`low_mem` and the DLL's writable sections) is seeded by
 /// [`setup_instance_mem`] inside `DosState::new_boxed`.
 pub(in crate::kernel::dos) fn setup_ivt<A: crate::Core>(machine: &mut A, _regs: &mut Regs) {
-    let rom_ptr = shared_bios_rom_ptr();
+    let rom = shared_bios_rom();
     let dll = shared_dos_dll();
     for seg in &dll.ro {
-        unsafe {
-            crate::kernel::platform::map_shared_ro_pages(machine, seg.vpage, seg.ptr, seg.pages);
-        }
+        seg.pages.map_ro(machine, seg.vpage, seg.count);
     }
     let rom_start_page = (ROM_BASE as usize) / 4096;
-    unsafe {
-        crate::kernel::platform::map_shared_ro_pages(machine, rom_start_page, rom_ptr, 16);
-    }
+    rom.map_ro(machine, rom_start_page, 16);
 }
 
 /// Allocate and seed per-instance `low_mem` (IVT + BDA + `LowMem`),

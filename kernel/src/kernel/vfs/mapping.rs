@@ -368,10 +368,9 @@ impl SharedPage {
         Self { key: self.key, frame: self.frame }
     }
 
-    /// # Safety
     /// Retain this pin until removing the mapping and retain a pin for each
     /// fork that can keep the mapping alive.
-    pub unsafe fn map<A: crate::Core>(&self, machine: &mut A, address: usize,
+    pub fn map<A: crate::Core>(&self, machine: &mut A, address: usize,
         writable: bool, executable: bool,
     ) -> Result<(), arch_abi::MappingError> {
         use arch_abi::{UserPage, mapping::{Access, Attributes, PageMapping}};
