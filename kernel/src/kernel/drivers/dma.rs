@@ -161,6 +161,29 @@ impl Mmio {
         self.write(offset, value as u32);
         self.write(offset + 4, (value >> 32) as u32);
     }
+    /// View a slice of the permanent low-memory device band (`0xA0000..0xC0000`, VGA VRAM).
+    pub fn low_vga_window(offset: usize, len: usize) -> Self {
+        assert!(
+            offset >= 0xA_0000 && offset.checked_add(len).is_some_and(|end| end <= 0xC_0000),
+            "low_vga_window out of VGA band: {offset:#x}+{len:#x}"
+        );
+        Self {
+            base: (crate::LOW_MEM_BASE + offset) as *mut u8,
+            len,
+        }
+    }
+    pub fn read_bytes(&self, offset: usize, dst: &mut [u8]) {
+        assert!(offset.checked_add(dst.len()).is_some_and(|end| end <= self.len));
+        for (i, byte) in dst.iter_mut().enumerate() {
+            *byte = unsafe { core::ptr::read_volatile(self.base.add(offset + i)) };
+        }
+    }
+    pub fn write_bytes(&self, offset: usize, src: &[u8]) {
+        assert!(offset.checked_add(src.len()).is_some_and(|end| end <= self.len));
+        for (i, &byte) in src.iter().enumerate() {
+            unsafe { core::ptr::write_volatile(self.base.add(offset + i), byte) };
+        }
+    }
 }
 
 pub struct Region {

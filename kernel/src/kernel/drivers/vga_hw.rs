@@ -17,6 +17,7 @@
 //! and the emulated port model. Those are the machine's model of a VGA and
 //! run with no card present at all.
 
+use super::dma::Mmio;
 use vga::{AcState, VgaState};
 
 /// QEMU's VGA backend does not reconstruct chain-4/odd-even aperture contents
@@ -32,23 +33,22 @@ const QEMU_COMPAT: bool = true;
 /// than per-thread (a thread's own AC state lives in its `VgaState`).
 /// The guest's own 0x3C0 writes reach it through [`track_ac_write`] when the
 /// port is passed through to a native card.
-static mut AC: AcState = AcState::new();
+static AC: spin::Mutex<AcState> = spin::Mutex::new(AcState::new());
 
 /// Note a guest write to 0x3C0 that went through to the real card, keeping
 /// the tracker in step with the flip-flop it cannot read back.
 pub fn track_ac_write(val: u8) {
-    unsafe {
-        if !AC.pending_data {
-            // Index write — latch the full byte, PAS bit included.
-            AC.index = val;
-        }
-        AC.pending_data = !AC.pending_data;
+    let mut ac = AC.lock();
+    if !ac.pending_data {
+        // Index write — latch the full byte, PAS bit included.
+        ac.index = val;
     }
+    ac.pending_data = !ac.pending_data;
 }
 
 /// Note the flip-flop reset that reading 0x3DA performs on the real card.
 pub fn track_ac_reset() {
-    unsafe { AC.pending_data = false; }
+    AC.lock().pending_data = false;
 }
 
 /// Destructively read one AC register. The caller brackets this with a
@@ -75,11 +75,11 @@ pub fn write_latches_and_readback(state: &mut VgaState) {
     outb(0x3C4, 4); outb(0x3C5, 0x06);
     outb(0x3CE, 5); outb(0x3CF, 0x01);
     outb(0x3CE, 6); outb(0x3CF, 0x05);
-    let p = (crate::LOW_MEM_BASE + 0xA0000 + SCRATCH) as *mut u8;
-    unsafe { core::ptr::write_volatile(p, 0); }
+    let vga = Mmio::low_vga_window(0xA0000, 0x10000);
+    vga.write8(SCRATCH, 0);
     for plane in 0..4u8 {
         outb(0x3CE, 4); outb(0x3CF, plane);
-        state.latches.set(plane as usize, unsafe { core::ptr::read_volatile(p) });
+        state.latches.set(plane as usize, vga.read8(SCRATCH));
     }
     state.latches_valid.set(1);
 }
@@ -138,12 +138,10 @@ mod tests {
 /// Synchronize the software tracker after the BIOS has restored the exact AC
 /// index and phase discovered by [`correct_flip_flop_phase`].
 pub fn checkpoint_restored(state: &VgaState) {
-    unsafe {
-        AC = AcState {
-            index: state.ac_index.get(),
-            pending_data: state.ac_pending_data.get() != 0,
-        };
-    }
+    *AC.lock() = AcState {
+        index: state.ac_index.get(),
+        pending_data: state.ac_pending_data.get() != 0,
+    };
 }
 
 /// Read only the register subset that determines the current VGA mode. Index
@@ -276,10 +274,7 @@ pub fn save(
         Some(vga::VgaMode::Mode13h)
     ) {
         let mut chained = alloc::vec![0u8; 0x10000];
-        let graphics_window = (crate::LOW_MEM_BASE + 0xA0000) as *const u8;
-        for (i, dst) in chained.iter_mut().enumerate() {
-            *dst = unsafe { core::ptr::read_volatile(graphics_window.add(i)) };
-        }
+        Mmio::low_vga_window(0xA0000, 0x10000).read_bytes(0, &mut chained);
         Some(chained)
     } else {
         None
@@ -293,8 +288,7 @@ pub fn save(
         Some(vga::VgaMode::Text { .. })
     ) {
         let mut text = alloc::vec![0u8; 0x8000];
-        let text_window = (crate::LOW_MEM_BASE + 0xB8000) as *const u8;
-        unsafe { core::ptr::copy_nonoverlapping(text_window, text.as_mut_ptr(), text.len()); }
+        Mmio::low_vga_window(0xB8000, 0x8000).read_bytes(0, &mut text);
         Some(text)
     } else {
         None
@@ -333,14 +327,12 @@ pub fn save(
     // personality's user pages are currently mapped — Linux threads
     // don't have a 0xA0000 identity mapping at all, so a bare access
     // would fault when suspending shell.elf.
-    let vga_window = (crate::LOW_MEM_BASE + 0xA0000) as *const u8;
+    let vga_window = Mmio::low_vga_window(0xA0000, 65536);
     let layout = state.layout();
     let mut plane_bytes = alloc::vec![0u8; 65536];
     for plane in 0..4u8 {
         outb(0x3CE, 4); outb(0x3CF, plane);
-        unsafe {
-            core::ptr::copy_nonoverlapping(vga_window, plane_bytes.as_mut_ptr(), 65536);
-        }
+        vga_window.read_bytes(0, &mut plane_bytes);
         for (offset, &byte) in plane_bytes.iter().enumerate() {
             state.planes[layout.index(plane as usize, offset)] = byte;
         }
@@ -452,14 +444,14 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
 
     // Write planes through the kernel-side low-memory mapping (see
     // `save` for the rationale).
-    let vga_window = (crate::LOW_MEM_BASE + 0xA0000) as *mut u8;
+    let vga_window = Mmio::low_vga_window(0xA0000, 65536);
     let mut plane_bytes = alloc::vec![0u8; 65536];
     for plane in 0..4u8 {
         outb(0x3C4, 2); outb(0x3C5, 1 << plane);
         for (offset, byte) in plane_bytes.iter_mut().enumerate() {
             *byte = state.planes[state.layout().index(plane as usize, offset)];
         }
-        unsafe { core::ptr::copy_nonoverlapping(plane_bytes.as_ptr(), vga_window, 65536); }
+        vga_window.write_bytes(0, &plane_bytes);
     }
 
     // Reload the guest's data latches (captured via Cirrus CR22 in
@@ -473,17 +465,12 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
         if state.latches_valid.get() != 0 {
             for plane in 0..4u8 {
                 outb(0x3C4, 2); outb(0x3C5, 1 << plane);
-                unsafe { core::ptr::write_volatile(vga_window, state.latches.get(plane as usize)); }
+                vga_window.write8(0, state.latches.get(plane as usize));
             }
-            unsafe { let _ = core::ptr::read_volatile(vga_window as *const u8); }
+            let _ = vga_window.read8(0);
             for plane in 0..4u8 {
                 outb(0x3C4, 2); outb(0x3C5, 1 << plane);
-                unsafe {
-                    core::ptr::write_volatile(
-                        vga_window,
-                        state.planes[state.layout().index(plane as usize, 0)],
-                    );
-                }
+                vga_window.write8(0, state.planes[state.layout().index(plane as usize, 0)]);
             }
         }
     }
@@ -529,10 +516,7 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
         outb(0x3CE, 5); outb(0x3CF, state.gc.get(5) & !0x03); // write mode 0
         outb(0x3CE, 8); outb(0x3CF, 0xFF); // pass every CPU data bit
 
-        let chained_window = (crate::LOW_MEM_BASE + 0xA0000) as *mut u8;
-        for (i, &src) in chained.iter().enumerate() {
-            unsafe { core::ptr::write_volatile(chained_window.add(i), src); }
-        }
+        Mmio::low_vga_window(0xA0000, 0x10000).write_bytes(0, &chained);
 
         outb(0x3C4, 2); outb(0x3C5, state.seq.get(2));
         for i in [1u8, 3, 5, 8] {
@@ -566,10 +550,7 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
         outb(0x3CE, 5); outb(0x3CF, state.gc.get(5) & !0x03); // write mode 0
         outb(0x3CE, 8); outb(0x3CF, 0xFF); // pass every CPU data bit
 
-        let text_window = (crate::LOW_MEM_BASE + 0xB8000) as *mut u8;
-        for (i, &src) in text.iter().enumerate() {
-            unsafe { core::ptr::write_volatile(text_window.add(i), src); }
-        }
+        Mmio::low_vga_window(0xB8000, 0x8000).write_bytes(0, &text);
 
         outb(0x3C4, 2); outb(0x3C5, state.seq.get(2));
         for i in [1u8, 3, 5, 8] {
@@ -594,7 +575,7 @@ pub fn restore(_cap: &crate::kernel::platform::VgaCap, state: &VgaState) {
     if !pending_data {
         let _ = inb(0x3DA);
     }
-    unsafe { AC = AcState { index: ac_index, pending_data }; }
+    *AC.lock() = AcState { index: ac_index, pending_data };
     // DAC
     outb(0x3C6, state.dac_mask.get());
     outb(0x3C8, 0);
@@ -637,7 +618,7 @@ pub fn enable_palette_output(
     if !ac_state.pending_data {
         let _ = inb(0x3DA);
     }
-    unsafe { AC = ac_state; }
+    *AC.lock() = ac_state;
 }
 
 /// A bounded hardware aperture. The driver establishes its mapping before
