@@ -145,20 +145,22 @@ structure ArchX86RefinesArchAbi : Prop where
       **DERIVES** `CR0.PG=1 ∧ GenericInv ∧ GdtSafe` (ZERO `GenericInv` hypothesis, ZERO `todo_*` axioms!). -/
   boot_init :
     (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry32))
-       (pages : arch_x86_core.boot_paging.LegacyBootPages) (kpage : Std.U64) (kpages : Std.Usize)
-       (root scratch pt1 pt2 : Std.Array arch_x86_core.paging.Entry32 1024#usize)
+       (kernel_phys kernel_pages : Std.Usize)
+       (root scratch pt1 pt2 pt_top : Std.Array arch_x86_core.paging.Entry32 1024#usize)
        (ts te re ds de : Std.Usize) (stack : Std.U32),
        BootEntryPrecondition ctx.hw →
        ctx.hw.paeEnabled = false →
+       ctx.hw.bootTableIdx = 0 →
        (∀ i (hi : i < 1024), root.val[i]'(by rw [Array.length_eq]; exact hi) = 0#u32) →
-       kpage.val + 1280 < 2 ^ 64 →
        (∀ f i, (ctx.hw.ram f i &&& 0xFFFF_FFFF_0000_0000#64) = 0#64) →
        (∀ f, ctx.hw.refs f < 2 ^ 32) →
-       pages.root.val < 2 ^ 20 →
-       pages.pt_kernel.val < 2 ^ 20 → pages.pt_kernel2.val < 2 ^ 20 →
-       pages.pt_kernel.bv ≠ pages.root.bv → pages.pt_kernel2.bv ≠ pages.root.bv →
-       pages.root.bv ≠ ctx.hw.zeroFrame → pages.root.bv ≠ 0#64 →
-       ctx.hw.isShared pages.root.bv = false → ctx.hw.kernelFrames pages.root.bv = false →
+       (ctx.hw.bootFrames 0).val < 2 ^ 20 →
+       (ctx.hw.bootFrames 2).val < 2 ^ 20 → (ctx.hw.bootFrames 3).val < 2 ^ 20 →
+       (ctx.hw.bootFrames 2).bv ≠ (ctx.hw.bootFrames 0).bv →
+       (ctx.hw.bootFrames 3).bv ≠ (ctx.hw.bootFrames 0).bv →
+       (ctx.hw.bootFrames 0).bv ≠ ctx.hw.zeroFrame → (ctx.hw.bootFrames 0).bv ≠ 0#64 →
+       ctx.hw.isShared (ctx.hw.bootFrames 0).bv = false →
+       ctx.hw.kernelFrames (ctx.hw.bootFrames 0).bv = false →
        ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy →
        788480 ≤ ts.val → 788480 ≤ te.val → te.val ≤ 790528 → re.val ≤ 790528 →
        (∃ sz, core.mem.size_of arch_x86_core.x86_defs.Tss = ok sz ∧
@@ -167,59 +169,45 @@ structure ArchX86RefinesArchAbi : Prop where
        ∃ hw1 root' scratch' pt1' pt2' ctx2 ctx3,
          arch_x86_core.boot_paging.enable_legacy
            (GenericHw.hardwareInst arch_x86_core.paging.Entry32)
-           ctx.hw pages kpage kpages root scratch pt1 pt2 =
+           ctx.hw kernel_phys kernel_pages root scratch pt1 pt2 pt_top =
            ok (hw1, root', scratch', pt1', pt2') ∧
-         let hw1_ram : GenericHw arch_x86_core.paging.Entry32 :=
-           { hw1 with
-               ram := fun f i =>
-                 if f = pages.root.bv then
-                   if hi : i < 1024 then BitVec.setWidth 64 (root'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
-                   else 0#64
-                 else if f = pages.scratch.bv then
-                   if hi : i < 1024 then BitVec.setWidth 64 (scratch'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
-                   else 0#64
-                 else if f = pages.pt_kernel.bv then
-                   if hi : i < 1024 then BitVec.setWidth 64 (pt1'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
-                   else 0#64
-                 else if f = pages.pt_kernel2.bv then
-                   if hi : i < 1024 then BitVec.setWidth 64 (pt2'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
-                   else 0#64
-                 else hw1.ram f i }
          arch_x86_core.boot_paging.finish_setup_legacy
-           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) { ctx with hw := hw1_ram } ts te re ds de = ok ctx2 ∧
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
          arch_x86_core.segments.setup_descriptor_tables
            (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx2 stack = ok ctx3 ∧
          (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
          GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val)) ∧
     (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
-       (pages : arch_x86_core.boot_paging.PaeBootPages) (kpage : Std.U64) (kpages : Std.Usize)
-       (trampoline_page : Std.Usize)
-       (root scratch pt_pml4 pt_k1 pt_k2 pt_k3 tramp_pd tramp_pt :
+       (kernel_phys kernel_pages trampoline_page : Std.Usize)
+       (root scratch pt_pml4 pt_k1 pt_k2 pt_k3 pt_top tramp_pd tramp_pt :
          Std.Array arch_x86_core.paging.Entry64 512#usize)
-       (pdpt_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
+       (ts te re ds de : Std.Usize) (stack : Std.U32),
        BootEntryPrecondition ctx.hw →
        ctx.hw.eferLma = false →
+       ctx.hw.bootTableIdx = 0 →
        (∀ i (hi : i < 512), root.val[i]'(by rw [Array.length_eq]; exact hi) = 0#u64) →
-       kpage.val + 1280 < 2 ^ 64 →
        trampoline_page.val + 1 < 512 →
        (∀ f, ctx.hw.refs f < 2 ^ 32) →
        32 ≤ ctx.hw.machine.caps.physical_bits.val →
        ctx.hw.machine.caps.physical_bits.val ≤ 52 →
-       (pages.root.bv <<< 12) < (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
-       (pages.scratch.bv <<< 12) < (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
-       pages.root.val < 2 ^ 40 → pages.scratch.val < 2 ^ 40 →
-       pages.pt_kernel.val < 2 ^ 40 → pages.pt_kernel2.val < 2 ^ 40 → pages.pt_kernel3.val < 2 ^ 40 →
-       pages.pt_kernel.bv ≠ pages.root.bv →
-       pages.pt_kernel2.bv ≠ pages.root.bv →
-       pages.pt_kernel3.bv ≠ pages.root.bv →
-       pages.pt_kernel.bv ≠ ctx.hw.zeroFrame →
-       ctx.hw.isShared pages.pt_kernel.bv = false →
-       ctx.hw.kernelFrames pages.pt_kernel.bv = false →
-       pages.root.bv ≠ ctx.hw.zeroFrame → pages.root.bv ≠ 0#64 →
-       ctx.hw.isShared pages.root.bv = false → ctx.hw.kernelFrames pages.root.bv = false →
-       (let pdptF := BitVec.setWidth 64 (pdpt_phys.bv >>> 12)
-        pdptF ≠ pages.root.bv ∧ ctx.hw.kernelFrames pdptF = true ∧
-        pdptF ≠ pages.pt_kernel.bv ∧ pdptF ≠ pages.pt_kernel2.bv ∧ pdptF ≠ pages.pt_kernel3.bv) →
+       ((ctx.hw.bootFrames 2).bv <<< 12) < (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
+       ((ctx.hw.bootFrames 3).bv <<< 12) < (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
+       (ctx.hw.bootFrames 2).val < 2 ^ 40 → (ctx.hw.bootFrames 3).val < 2 ^ 40 →
+       (ctx.hw.bootFrames 5).val < 2 ^ 40 → (ctx.hw.bootFrames 6).val < 2 ^ 40 →
+       (ctx.hw.bootFrames 7).val < 2 ^ 40 →
+       (ctx.hw.bootFrames 5).bv ≠ (ctx.hw.bootFrames 2).bv →
+       (ctx.hw.bootFrames 6).bv ≠ (ctx.hw.bootFrames 2).bv →
+       (ctx.hw.bootFrames 7).bv ≠ (ctx.hw.bootFrames 2).bv →
+       (ctx.hw.bootFrames 5).bv ≠ ctx.hw.zeroFrame →
+       ctx.hw.isShared (ctx.hw.bootFrames 5).bv = false →
+       ctx.hw.kernelFrames (ctx.hw.bootFrames 5).bv = false →
+       (ctx.hw.bootFrames 2).bv ≠ ctx.hw.zeroFrame → (ctx.hw.bootFrames 2).bv ≠ 0#64 →
+       ctx.hw.isShared (ctx.hw.bootFrames 2).bv = false →
+       ctx.hw.kernelFrames (ctx.hw.bootFrames 2).bv = false →
+       (let pdptF := BitVec.setWidth 64 (ctx.hw.bootPdptPhys.bv >>> 12)
+        pdptF ≠ (ctx.hw.bootFrames 2).bv ∧ ctx.hw.kernelFrames pdptF = true ∧
+        pdptF ≠ (ctx.hw.bootFrames 5).bv ∧ pdptF ≠ (ctx.hw.bootFrames 6).bv ∧
+        pdptF ≠ (ctx.hw.bootFrames 7).bv) →
        788992 ≤ ts.val → 788992 ≤ te.val → te.val ≤ 790528 →
        re.val ≤ 790528 → 788992 ≤ ds.val → de.val ≤ 790528 →
        (∃ sz, core.mem.size_of arch_x86_core.x86_defs.Tss = ok sz ∧
@@ -228,17 +216,13 @@ structure ArchX86RefinesArchAbi : Prop where
        ∃ hw1 paging1 root' scratch' pt_pml4' pt_k1' pt_k2' pt_k3' tramp_pd' tramp_pt' ctx2 ctx3,
          arch_x86_core.boot_paging.enable_pae
            (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
-           ctx.hw ctx.state.paging pages kpage kpages trampoline_page
-           ctx.hw.machine.caps.physical_bits pdpt_phys
-           root scratch pt_pml4 pt_k1 pt_k2 pt_k3 tramp_pd tramp_pt =
+           ctx.hw ctx.state.paging kernel_phys kernel_pages trampoline_page
+           ctx.hw.machine.caps.physical_bits
+           root scratch pt_pml4 pt_k1 pt_k2 pt_k3 pt_top tramp_pd tramp_pt =
            ok (hw1, paging1, root', scratch', pt_pml4', pt_k1', pt_k2', pt_k3', tramp_pd', tramp_pt') ∧
-         let hw1_ram : GenericHw arch_x86_core.paging.Entry64 :=
-           { hw1 with
-               ram := bootPaeRam hw1.ram pages ctx.hw.machine.trampoline_page.bv pdpt_phys
-                 paging1.hw_pdpt root' scratch' pt_pml4' pt_k1' pt_k2' pt_k3' tramp_pd' tramp_pt' }
          arch_x86_core.boot_paging.finish_setup_pae
            (GenericHw.hardwareInst arch_x86_core.paging.Entry64)
-           { hw := hw1_ram, state := { ctx.state with paging := paging1 } } ts te re ds de = ok ctx2 ∧
+           { hw := hw1, state := { ctx.state with paging := paging1 } } ts te re ds de = ok ctx2 ∧
          arch_x86_core.segments.setup_descriptor_tables
            (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx2 stack = ok ctx3 ∧
          (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧

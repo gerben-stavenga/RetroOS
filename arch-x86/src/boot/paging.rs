@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::core_state::Core;
-use arch_x86_core::boot_paging::{self, BOOT_KERNEL_PAGES, LegacyBootPages, PaeBootPages};
+use arch_x86_core::boot_paging::{self, BOOT_KERNEL_PAGES};
 
 fn register_root<E: Entry>(cpu: &mut CpuPaging, local: &mut RawPage) {
     let _guard = PagingGuard::lock();
@@ -84,16 +84,10 @@ pub(super) fn enable_legacy(
     kernel_phys: usize,
     kernel_pages: usize,
 ) {
-    let pages = LegacyBootPages {
-        root: boot_phys_page(&root.0),
-        scratch: boot_phys_page(&scratch.0),
-        pt_kernel: boot_phys_page(&kpages.pt_kernel.0),
-        pt_kernel2: boot_phys_page(&kpages.pt_kernel2.0),
-        pt_top: boot_phys_page(&kpages.pt_top.0),
-    };
     boot_paging::enable_legacy(
-        &mut Native::native(), &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
+        &mut Native::native(), kernel_phys, kernel_pages,
         root.slots_mut(), scratch.slots_mut(), kpages.pt_kernel.slots_mut(), kpages.pt_kernel2.slots_mut(),
+        kpages.pt_top.slots_mut(),
     );
     register_root::<Entry32>(cpu, &mut root.0);
 }
@@ -106,24 +100,14 @@ pub(super) fn enable_pae(
     kernel_phys: usize,
     kernel_pages: usize,
 ) {
-    let pages = PaeBootPages {
-        root: boot_phys_page(&root.0),
-        scratch: boot_phys_page(&scratch.0),
-        pt_pml4: boot_phys_page(&kpages.pt_pml4.0),
-        pt_kernel: boot_phys_page(&kpages.pt_kernel.0),
-        pt_kernel2: boot_phys_page(&kpages.pt_kernel2.0),
-        pt_kernel3: boot_phys_page(&kpages.pt_kernel3.0),
-        pt_top: boot_phys_page(&kpages.pt_top.0),
-        trampoline_pt: boot_phys_page(&kpages.trampoline_pt.0),
-    };
     let phys_bits = crate::x86::cpu_capabilities().physical_address_bits();
-    let hw_pdpt_phys = (&raw const cpu.hw_pdpt) as usize - KERNEL_BASE + kernel_phys;
     boot_paging::enable_pae(
-        &mut Native::native(), cpu, &pages, (kernel_phys / PAGE_SIZE) as u64, kernel_pages,
+        &mut Cpu::<Entry64>::native(), cpu, kernel_phys, kernel_pages,
         (trampoline_address() - KERNEL_BASE + kernel_phys) / PAGE_SIZE,
-        phys_bits, hw_pdpt_phys as u32,
+        phys_bits,
         root.slots_mut(), scratch.slots_mut(), kpages.pt_pml4.slots_mut(),
         kpages.pt_kernel.slots_mut(), kpages.pt_kernel2.slots_mut(), kpages.pt_kernel3.slots_mut(),
+        kpages.pt_top.slots_mut(),
         kpages.trampoline_pd.slots_mut(), kpages.trampoline_pt.slots_mut(),
     );
     register_root::<Entry64>(cpu, &mut root.0);

@@ -138,6 +138,16 @@ pub trait Hardware: X86 + arch_ring0::SupplyMemOps + arch_ring0::FrameRefs {
     /// This CPU's Ring-1 IPC alias page.
     fn ipc_alias() -> usize;
 
+    // Boot-time page-table physical addresses (paging is still OFF).
+    // On bare metal these compute `(ptr - KERNEL_BASE + kernel_phys) >> 12` (and `commit_boot_table` is a no-op);
+    // in the formal hardware model they bind each table's physical frame and contents into `ram`.
+    /// Physical page number of a boot page table (`&[Entry32]` or `&[Entry64]`).
+    fn boot_table_page(&mut self, table: &[Self::Slot], kernel_phys: usize) -> u64;
+    /// Publish finalized entries of a self-referential boot page table (`root` / PAE `scratch`).
+    fn commit_boot_table(&mut self, page: u64, table: &[Self::Slot]);
+    /// Physical byte address of the 4-entry PAE hardware PDPT.
+    fn boot_pdpt_phys(&mut self, pdpt: &[u64; 4], kernel_phys: usize) -> u32;
+
     // Shared kernel paging state (one lock).
     type Guard;
     fn lock(&self) -> Self::Guard;

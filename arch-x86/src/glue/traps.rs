@@ -122,6 +122,13 @@ impl<T: crate::paging::Entry> Hardware for Cpu<T> {
     fn ipc_alias() -> usize {
         crate::ring1::ipc_alias_va()
     }
+    fn boot_table_page(&mut self, table: &[Self::Slot], kernel_phys: usize) -> u64 {
+        ((table.as_ptr() as usize - crate::x86_defs::KERNEL_BASE + kernel_phys) >> 12) as u64
+    }
+    fn commit_boot_table(&mut self, _page: u64, _table: &[Self::Slot]) {}
+    fn boot_pdpt_phys(&mut self, pdpt: &[u64; 4], kernel_phys: usize) -> u32 {
+        (pdpt.as_ptr() as usize - crate::x86_defs::KERNEL_BASE + kernel_phys) as u32
+    }
     type FaultSample = crate::exec_profile::FaultSample;
     fn time(&mut self, stage: arch_abi::ExecutionProfileStage) {
         crate::exec_profile::time(stage)

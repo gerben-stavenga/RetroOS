@@ -494,6 +494,12 @@ structure GenericHw (E : Type) [EntryModel E] where
   gen             : Std.U32 := 0#u32
   /-- Hardware `IA32_EFER.LMA` (bit 10) — toggled by `toggle_prot_compat` and read via `rdmsr EFER_MSR`. -/
   eferLma         : Bool := false
+  /-- Physical frames pre-assigned to each `boot_table_page` call, indexed by `bootTableIdx`. -/
+  bootFrames      : Nat → Std.U64 := fun _ => 0#u64
+  /-- Next boot-table slot index (incremented on each `boot_table_page` call). -/
+  bootTableIdx    : Nat := 0
+  /-- Physical byte address of `cpu_paging.hw_pdpt` (used by `boot_pdpt_phys`). -/
+  bootPdptPhys    : Std.U32 := 0#u32
   machine         : arch_x86_core.core_state.Machine
 
 /-- Physical memory view of `GenericHw E` for `X86.PageWalk`. -/
@@ -812,6 +818,32 @@ noncomputable def GenericHw.hardwareInst (E : Type) [EntryModel E] :
   pml4_window := ok 0xC060_5000#usize
   temp_window := ok 0xC0C0_0000#usize
   ipc_alias := ok (if EntryModel.isPae (E := E) then 0xC060_4000#usize else 0xC030_1000#usize)
+  boot_table_page hw table _ :=
+    let pg := hw.bootFrames hw.bootTableIdx
+    let ram' := fun f i =>
+      if f = pg.bv then
+        if hi : i < table.val.length then EntryModel.toRaw (table.val[i]'hi) else 0#64
+      else hw.ram f i
+    ok (pg, { hw with ram := ram', bootTableIdx := hw.bootTableIdx + 1 })
+  commit_boot_table hw pg table :=
+    let ram' := fun f i =>
+      if f = pg.bv then
+        if hi : i < table.val.length then EntryModel.toRaw (table.val[i]'hi) else 0#64
+      else hw.ram f i
+    ok { hw with ram := ram' }
+  boot_pdpt_phys hw pdpt _ :=
+    let p := hw.bootPdptPhys
+    let pdptF := BitVec.setWidth 64 (p.bv >>> 12)
+    let pdptIdx := (p.bv.toNat % 4096) / 8
+    let ram' := fun f i =>
+      if f = pdptF then
+        if i = pdptIdx then (pdpt.val[0]'(by rw [Array.length_eq]; decide)).bv
+        else if i = pdptIdx + 1 then (pdpt.val[1]'(by rw [Array.length_eq]; decide)).bv
+        else if i = pdptIdx + 2 then (pdpt.val[2]'(by rw [Array.length_eq]; decide)).bv
+        else if i = pdptIdx + 3 then (pdpt.val[3]'(by rw [Array.length_eq]; decide)).bv
+        else hw.ram f i
+      else hw.ram f i
+    ok (p, { hw with ram := ram' })
   lock _ := ok ()
   generation hw := ok hw.gen
   publish_generation hw := ok hw

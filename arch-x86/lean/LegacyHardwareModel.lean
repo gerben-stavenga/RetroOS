@@ -171,6 +171,9 @@ noncomputable def ModelHw32.hardwareInst :
   pml4_window := ok 0#usize
   temp_window := ok 3229614080#usize
   ipc_alias := ok 0#usize
+  boot_table_page := fun hw _ _ => ok (0#u64, hw)
+  commit_boot_table := fun hw _ _ => ok hw
+  boot_pdpt_phys := fun hw _ _ => ok (0#u32, hw)
   lock := fun _ => ok ()
   generation := fun _ => ok 0#u32
   publish_generation := fun hw => ok hw
