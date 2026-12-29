@@ -1,0 +1,5 @@
+name = "arch_abi_spec"
+defaultTargets = ["ArchAbiSpec"]
+
+[[lean_lib]]
+name = "ArchAbiSpec"

@@ -1,22 +1,17 @@
-name = "retroos_arch"
+name = "retroos_arch_x86"
 packagesDir = "/home/priv-gerben/.aeneas/backends/lean/.lake/packages"
-defaultTargets = ["ArchAbi", "ArchRing0", "ArchX86Core", "ArchAbiSpec", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging", "DispatchRefinement", "TableAllocRefinement", "MultiPageRefinement", "ForkCleanRefinement", "HighPfRefinement", "ExecuteRefinement", "BootRefinement", "SupervisorProofs", "TopLevel", "Witness"]
+defaultTargets = ["ArchX86Core", "PageWalk", "IntelCpu", "Ring3Isolation", "UnifiedCpuIsolation", "Ring0Trap", "KernelHalf", "PagingIsolation", "X86Proofs", "X86Refinement", "CoreRefinement", "Ring0Refinement", "HardwareModel", "LegacyHardwareModel", "GenericPaging", "DispatchRefinement", "TableAllocRefinement", "MultiPageRefinement", "KernelGenRefinement", "ExecuteExtensions", "ForkCleanRefinement", "HighPfRefinement", "ExecuteRefinement", "BootRefinement", "SupervisorProofs", "TopLevel", "Witness"]
 
 [[require]]
 name = "aeneas"
 path = "/home/priv-gerben/.aeneas/backends/lean"
 
-[[lean_lib]]
-name = "ArchAbi"
-
-[[lean_lib]]
-name = "ArchRing0"
+[[require]]
+name = "arch_abi_spec"
+path = "../../arch-abi/lean"
 
 [[lean_lib]]
 name = "ArchX86Core"
-
-[[lean_lib]]
-name = "ArchAbiSpec"
 
 [[lean_lib]]
 name = "PageWalk"

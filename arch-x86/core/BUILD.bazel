@@ -13,3 +13,9 @@ rust_library(
     visibility = ["//arch-x86:__pkg__"],
     deps = ["//arch-abi", "//arch-abi:ring0"],
 )
+
+filegroup(
+    name = "lean_rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//arch-x86:__pkg__"],
+)

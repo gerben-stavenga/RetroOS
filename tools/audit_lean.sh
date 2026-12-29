@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 # tools/audit_lean.sh — Zero-trust audit of RetroOS Lean proofs.
-# Run this yourself to verify:
+# Usage: bash tools/audit_lean.sh [arch_x86_lean_dir]
+# Run this yourself (or via `bazel test //arch-x86:lean`) to verify:
 #   1. Full `lake build` succeeds across all Lean targets.
 #   2. Zero `sorry`, `admit`, `unsafe`, `@[implemented_by`, or `@[extern` in proof files.
 #   3. Exact Lean-kernel `#print axioms` output for `TopLevel.arch_x86_refines_arch_abi`
-#      (listing every remaining `TopLevel.todo_*` obligation directly from Lean's kernel)
 #      and for `Witness.*` (confirming non-vacuity with 0 `todo_*` axioms).
 set -euo pipefail
 
+export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.elan/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT/lean"
+LEAN_DIR="${1:-$ROOT/arch-x86/lean}"
+SPEC_DIR="${2:-$ROOT/arch-abi/lean}"
+cd "$LEAN_DIR"
 
 echo "=== 1. Building all Lean targets ==="
 lake build
 
 echo ""
 echo "=== 2. Scanning proof files for forbidden constructs (sorry/admit/unsafe/extern) ==="
-python3 - <<'PY'
-import glob, re, sys
-skip = {"ArchAbi.lean", "ArchRing0.lean", "ArchX86Core.lean"}
+SPEC_DIR="$SPEC_DIR" python3 - <<'PY'
+import glob, os, re, sys
+skip = {"ArchX86Core.lean"}
 pat = re.compile(r'(?<![A-Za-z0-9_])(sorry|admit|unsafe|@\[implemented_by|@\[extern)(?![A-Za-z0-9_])')
 bad = False
-for path in sorted(glob.glob("*.lean")):
-    if path in skip:
+paths = sorted(glob.glob("*.lean")) + sorted(glob.glob(os.path.join(os.environ["SPEC_DIR"], "*.lean")))
+for path in paths:
+    if os.path.basename(path) in skip:
         continue
     text = open(path).read()
     # Strip nested /- ... -/ block comments and -- line comments

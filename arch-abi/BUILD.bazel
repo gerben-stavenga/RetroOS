@@ -89,3 +89,16 @@ nasm_library(
     hdrs = [":regs_frame_inc"],
     copts = ["-fwin32"],
 )
+
+filegroup(
+    name = "lean_spec",
+    srcs = glob(
+        ["lean/**"],
+        exclude = ["lean/.lake/**", "lean/lake-manifest.json"],
+    ),
+)
+
+filegroup(
+    name = "lean_rust_srcs",
+    srcs = glob(["src/**/*.rs", "ring0/**/*.rs"]),
+)
