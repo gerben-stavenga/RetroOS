@@ -211,28 +211,45 @@ record so you can audit the entire specification in one place:
     `arch-x86-core` refines `ArchAbiSpec` across all 3 x86 paging modes
     (`Entry32` Legacy, `Entry64` PAE, `Entry64` Compat/Long). -/
 structure ArchX86RefinesArchAbi : Prop where
-  /-- 1. Boot sequence from `BootEntryPrecondition` (`CR0.PE=1, CR0.PG=0`):
-      `build_*_tables` → `enable_*_hw` → `finish_setup_*` → `setup_descriptor_tables`
-      establishes `CR0.PG=1 ∧ GenericInv ∧ GdtSafe` (PROVED, 0 `todo_*` axioms!). -/
+  /-- 1. Honest boot sequence from `BootEntryPrecondition` (`CR0.PE=1, CR0.PG=0`) + zeroed `root`:
+      `build_legacy_tables` / `build_pae_tables` → loading `root'` into RAM → `enable_*_hw` →
+      `finish_setup_*` (including `setup_long_mode_tables` when `long_mode = true` AND real
+      non-empty W^X `harden_kernel` loops!) → `setup_descriptor_tables`
+      **DERIVES** `CR0.PG=1 ∧ GenericInv ∧ GdtSafe` (ZERO `GenericInv` hypothesis, ZERO `todo_*` axioms!). -/
   boot_init :
     (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry32))
        (pages : arch_x86_core.boot_paging.LegacyBootPages) (kpage : Std.U64) (kpages : Std.Usize)
        (root scratch pt1 pt2 : Std.Array arch_x86_core.paging.Entry32 1024#usize)
        (root_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
        BootEntryPrecondition ctx.hw →
+       ctx.hw.paeEnabled = false →
+       (∀ i (hi : i < 1024), root.val[i]'(by rw [Array.length_eq]; exact hi) = 0#u32) →
        kpage.val + 1280 < 2 ^ 64 →
-       (∀ hw1, arch_x86_core.boot_paging.enable_legacy_hw
-         (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx.hw root_phys = ok hw1 →
-         GenericInv hw1) →
+       (∀ f i, (ctx.hw.ram f i &&& 0xFFFF_FFFF_0000_0000#64) = 0#64) →
+       (∀ f, ctx.hw.refs f < 2 ^ 32) →
+       pages.root.val < 2 ^ 20 →
+       pages.pt_kernel.val < 2 ^ 20 → pages.pt_kernel2.val < 2 ^ 20 →
+       pages.pt_kernel.bv ≠ pages.root.bv → pages.pt_kernel2.bv ≠ pages.root.bv →
+       pages.root.bv ≠ ctx.hw.zeroFrame → pages.root.bv ≠ 0#64 →
+       ctx.hw.isShared pages.root.bv = false → ctx.hw.kernelFrames pages.root.bv = false →
        ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Legacy →
-       te.val ≤ ts.val → re.val ≤ te.val → de.val ≤ ds.val →
+       788480 ≤ ts.val → 788480 ≤ te.val → te.val ≤ 790528 → re.val ≤ 790528 →
        (∃ sz, core.mem.size_of arch_x86_core.x86_defs.Tss = ok sz ∧
          1 ≤ (UScalar.cast .U32 sz).val) →
        (∀ (T : Type) (x : T), ∃ a, hardware.address_of x = ok a) →
-       ∃ tables hw1 ctx2 ctx3,
-         arch_x86_core.boot_paging.build_legacy_tables pages kpage kpages root scratch pt1 pt2 = ok tables ∧
+       ∃ root' scratch' pt1' pt2' hw1 ctx2 ctx3,
+         arch_x86_core.boot_paging.build_legacy_tables pages kpage kpages root scratch pt1 pt2 =
+           ok (root', scratch', pt1', pt2') ∧
+         let hw0 : GenericHw arch_x86_core.paging.Entry32 :=
+           { ctx.hw with
+               rootFrame := pages.root.bv,
+               ram := fun f i =>
+                 if f = pages.root.bv then
+                   if hi : i < 1024 then BitVec.setWidth 64 (root'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
+                   else 0#64
+                 else ctx.hw.ram f i }
          arch_x86_core.boot_paging.enable_legacy_hw
-           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) ctx.hw root_phys = ok hw1 ∧
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry32) hw0 root_phys = ok hw1 ∧
          arch_x86_core.boot_paging.finish_setup_legacy
            (GenericHw.hardwareInst arch_x86_core.paging.Entry32) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
          arch_x86_core.segments.setup_descriptor_tables
@@ -240,21 +257,49 @@ structure ArchX86RefinesArchAbi : Prop where
          (ctx3.hw.cr0.bv &&& 0x8000_0000#32) = 0x8000_0000#32 ∧
          GenericInv ctx3.hw ∧ GdtSafe (List.map (fun x => x.bv) ctx3.state.gdt.val)) ∧
     (∀ (ctx : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64))
+       (pages : arch_x86_core.boot_paging.PaeBootPages) (kpage : Std.U64) (kpages : Std.Usize)
+       (trampoline_page : Std.Usize)
+       (root scratch pt_pml4 pt_k1 pt_k2 pt_k3 tramp_pd tramp_pt :
+         Std.Array arch_x86_core.paging.Entry64 512#usize)
        (pdpt_phys : Std.U32) (ts te re ds de : Std.Usize) (stack : Std.U32),
        BootEntryPrecondition ctx.hw →
-       (∀ hw1, arch_x86_core.boot_paging.enable_pae_hw
-         (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx.hw pdpt_phys = ok hw1 →
-         GenericInv hw1) →
+       (∀ i (hi : i < 512), root.val[i]'(by rw [Array.length_eq]; exact hi) = 0#u64) →
+       kpage.val + 1280 < 2 ^ 64 →
+       trampoline_page.val + 1 < 512 →
+       (∀ f, ctx.hw.refs f < 2 ^ 32) →
+       32 ≤ ctx.hw.machine.caps.physical_bits.val →
+       ctx.hw.machine.caps.physical_bits.val ≤ 52 →
+       (pages.root.bv <<< 12) < (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
+       pages.root.val < 2 ^ 40 →
+       pages.pt_kernel.val < 2 ^ 40 → pages.pt_kernel2.val < 2 ^ 40 → pages.pt_kernel3.val < 2 ^ 40 →
+       pages.pt_kernel.bv ≠ pages.root.bv →
+       pages.pt_kernel2.bv ≠ pages.root.bv →
+       pages.pt_kernel3.bv ≠ pages.root.bv →
+       pages.pt_kernel.bv ≠ ctx.hw.zeroFrame →
+       ctx.hw.isShared pages.pt_kernel.bv = false →
+       ctx.hw.kernelFrames pages.pt_kernel.bv = false →
+       pages.root.bv ≠ ctx.hw.zeroFrame → pages.root.bv ≠ 0#64 →
+       ctx.hw.isShared pages.root.bv = false → ctx.hw.kernelFrames pages.root.bv = false →
        ctx.state.paging.mode = arch_x86_core.paging.CoreCpuMode.Pae →
-       (ctx.hw.machine.caps.features.bv &&& 4#32) = 0#32 →
-       (∀ k : Nat, 1 ≤ k → k < 3 → present64 (ctx.hw.ram ctx.hw.rootFrame k) = false) →
-       te.val ≤ ts.val → re.val ≤ te.val → de.val ≤ ds.val →
+       788992 ≤ ts.val → 788992 ≤ te.val → te.val ≤ 790528 →
+       re.val ≤ 790528 → 788992 ≤ ds.val → de.val ≤ 790528 →
        (∃ sz, core.mem.size_of arch_x86_core.x86_defs.Tss = ok sz ∧
          1 ≤ (UScalar.cast .U32 sz).val) →
        (∀ (T : Type) (x : T), ∃ a, hardware.address_of x = ok a) →
-       ∃ hw1 ctx2 ctx3,
+       ∃ root' scratch' pt_pml4' pt_k1' pt_k2' pt_k3' tramp_pd' tramp_pt' hw1 ctx2 ctx3,
+         arch_x86_core.boot_paging.build_pae_tables pages kpage kpages trampoline_page
+           root scratch pt_pml4 pt_k1 pt_k2 pt_k3 tramp_pd tramp_pt =
+           ok (root', scratch', pt_pml4', pt_k1', pt_k2', pt_k3', tramp_pd', tramp_pt') ∧
+         let hw0 : GenericHw arch_x86_core.paging.Entry64 :=
+           { ctx.hw with
+               rootFrame := pages.root.bv,
+               ram := fun f i =>
+                 if f = pages.root.bv then
+                   if hi : i < 512 then (root'.val[i]'(by rw [Array.length_eq]; exact hi)).bv
+                   else 0#64
+                 else ctx.hw.ram f i }
          arch_x86_core.boot_paging.enable_pae_hw
-           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) ctx.hw pdpt_phys = ok hw1 ∧
+           (GenericHw.hardwareInst arch_x86_core.paging.Entry64) hw0 pdpt_phys = ok hw1 ∧
          arch_x86_core.boot_paging.finish_setup_pae
            (GenericHw.hardwareInst arch_x86_core.paging.Entry64) { ctx with hw := hw1 } ts te re ds de = ok ctx2 ∧
          arch_x86_core.segments.setup_descriptor_tables
@@ -963,39 +1008,7 @@ supporting proof modules (`BootRefinement`, `SupervisorProofs`, `Ring3Isolation`
 
 theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
   boot_init :=
-    ⟨fun ctx pages kpage kpages root scratch pt1 pt2 root_phys ts te re ds de stack
-        hpre hkp hinv1 hmode hte hre hde htss haddr => by
-        rcases build_legacy_tables_ok pages kpage kpages root scratch pt1 pt2 hkp with ⟨tables, htab⟩
-        rcases enable_legacy_hw_spec ctx.hw root_phys hpre with ⟨hw1, hen, _, _, hpg1, _⟩
-        rcases finish_setup_legacy_preserves_inv { ctx with hw := hw1 } ts te re ds de
-          (hinv1 hw1 hen) hmode hte hre hde with ⟨ctx2, hfin, hcr0_2, hinv2⟩
-        rcases setup_descriptor_tables_preserves_inv_and_gdt_safe ctx2 stack hinv2
-          (hcr0_2 ▸ hpg1) htss haddr with ⟨ctx3, hseg, hpg3, hinv3, hgdt3⟩
-        exact ⟨tables, hw1, ctx2, ctx3, htab, hen, hfin, hseg, hpg3, hinv3, hgdt3⟩,
-     fun ctx pdpt_phys ts te re ds de stack
-        hpre hinv1 hmode hnolm huser_empty hte hre hde htss haddr => by
-        rcases enable_pae_hw_spec ctx.hw pdpt_phys hpre with ⟨hw1, hen, _, _, _, hpg1, _⟩
-        have hhw1_eq : hw1.machine = ctx.hw.machine ∧ hw1.ram = ctx.hw.ram ∧ hw1.rootFrame = ctx.hw.rootFrame := by
-          unfold arch_x86_core.boot_paging.enable_pae_hw arch_x86_core.cpu.cr4
-                 arch_x86_core.cpu.CpuCapabilities.cr4 arch_x86_core.x86_defs.cr4.PAE
-                 arch_x86_core.x86_defs.cr0.PG arch_x86_core.x86_defs.cr0.WP at hen
-          have hpae : (1#u32 <<< 5#i32 : Result Std.U32) = ok 0x20#u32 := by
-            simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
-          have hpg : (1#u32 <<< 31#i32 : Result Std.U32) = ok 0x8000_0000#u32 := by
-            simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
-          have hwp : (1#u32 <<< 16#i32 : Result Std.U32) = ok 0x0001_0000#u32 := by
-            simp only [HShiftLeft.hShiftLeft, UScalar.shiftLeft_IScalar, UScalar.shiftLeft]; simp; rfl
-          simp only [GenericHw.hardwareInst, GenericHw.x86Inst, Std.bind_ok, lift, hpae, hpg, hwp] at hen
-          cases hb : ((ctx.hw.machine.caps.features &&& 1#u32) != 0#u32) <;>
-            (simp only [hb, Bool.false_eq_true, ↓reduceIte, Std.bind_ok, Result.ok.injEq] at hen;
-             rw [← hen]; exact ⟨rfl, rfl, rfl⟩)
-        rcases finish_setup_pae_preserves_inv { ctx with hw := hw1 } ts te re ds de
-          (hinv1 hw1 hen) hmode (hhw1_eq.1 ▸ hnolm)
-          (by intro k hk1 hk3; rw [hhw1_eq.2.1, hhw1_eq.2.2]; exact huser_empty k hk1 hk3)
-          hte hre hde with ⟨ctx2, hfin, hcr0_2, hinv2⟩
-        rcases setup_descriptor_tables_preserves_inv_and_gdt_safe ctx2 stack hinv2
-          (hcr0_2 ▸ hpg1) htss haddr with ⟨ctx3, hseg, hpg3, hinv3, hgdt3⟩
-        exact ⟨hw1, ctx2, ctx3, hen, hfin, hseg, hpg3, hinv3, hgdt3⟩⟩
+    ⟨BootRefinement.boot_legacy_full, BootRefinement.boot_pae_full⟩
   dispatch_ring3_rflags := fun HI EI ctx regs fp w req t64 ctx' regs' req' hrun hr3 =>
     dispatch_always_sanitizes_ring3_rflags HI EI ctx regs fp w req t64 ctx' regs' req' hrun hr3
   gdt_ldt_tls_safe :=
