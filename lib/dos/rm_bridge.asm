@@ -648,7 +648,7 @@ _TEXT ENDS
 ; ── 32-bit protected-mode trampolines (executed via flat USER_CS at 0xF0000+) ─
 USER_DS              EQU 002Bh
 DLL_VBE_PM_RUST_ADDR EQU 0BF001E00h
-DLL_HEADER_DATA_ADDR EQU 0BF001F10h    ; DosDllHeader::data (abi.rs asserts the offset)
+DLL_HEADER_DATA_ADDR EQU 0BF001F0Ch    ; DosDllHeader::data (abi.rs asserts the offset)
 
 _TEXT32 SEGMENT PARA PUBLIC USE32 'CODE32'
 ASSUME CS:_TEXT32

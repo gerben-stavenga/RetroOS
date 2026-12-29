@@ -97,17 +97,13 @@ pub struct DosDllHeader {
     pub magic: u32,
     pub irq_stack_top: u32,
     pub main_stack_top: u32,
-    pub main_stack_bottom: u32,
     pub data: u32,
-    pub irq_ctx: u32,
-    pub exc_ctx: u32,
-    pub pm_vectors: u32,
     pub trap_entry: u32,
     pub trap_stack_page: u32,
     pub ipc_page: u32,
 }
 // `rm_bridge.asm` hard-codes the address of `data` (`DLL_HEADER_DATA_ADDR`).
-const _: () = assert!(core::mem::offset_of!(DosDllHeader, data) == 0x10);
+const _: () = assert!(core::mem::offset_of!(DosDllHeader, data) == 0x0C);
 
 /// All per-process kernel↔`DOS.DLL` shared state, laid out by Rust/lld in `.bss`.
 /// `sp` is guaranteed at offset 0 so `DOS.DLL` inline asm can reference `sym DOS_DATA` directly.

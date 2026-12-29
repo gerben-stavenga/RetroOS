@@ -304,11 +304,7 @@ times (0x0F00 - ($ - _dpmi_vec_table)) db 0x00
     dd DLL_HEADER_MAGIC
     dd _IRQ_STACK + 16384
     dd _MAIN_STACK + 32768
-    dd _MAIN_STACK
     dd _DOS_DATA
-    dd _IRQ_CTX_DATA
-    dd _EXC_CTX_DATA
-    dd _PM_VECTORS_DATA
     dd _dos_trap_entry
     dd _arch_regs_page
     dd _arch_ipc_page
