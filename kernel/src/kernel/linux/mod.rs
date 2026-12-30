@@ -3127,160 +3127,94 @@ fn execve_staged<A: crate::Core>(
 
 /// Executor for `KernelAction::Exec`: re-image the current process in place.
 /// Runs after the syscall handler's borrow releases, so its `get_thread`/
-/// `init_thread`/`exit_thread` on `tid` are clean. Returns `None` (stay on the
-/// re-imaged thread) or the next tid if the load fails and the thread exits.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(crate) fn handle_exec<A: crate::Core>(
+/// Linux-specific state carried across an ELF-to-ELF `execve`.
+pub(crate) struct LinuxExecCarry {
+    async_io: async_io::State,
+    tty: alloc::sync::Arc<spin::Mutex<tty::Console>>,
+    keyboard: alloc::sync::Arc<spin::Mutex<lib::keyboard::State>>,
+    exec_sig_carry: (u64, u64),
+    alarm: itimer::Timer,
+    parent_death: parent_death::State,
+    parent_creator: Option<i32>,
+    creation_mask: u32,
+}
+
+/// Tear down Linux-specific state before `os_syscall::handle_exec` replaces
+/// `tid`'s personality, returning carry-over state when execing an ELF binary.
+pub(crate) fn on_exec_prepare<A: crate::Core>(
     machine: &mut A,
-    bios_workspace: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     threads: &mut thread::ThreadTable<A>,
-    vcpu: &mut Regs,
     tid: usize,
-    buffer: crate::kernel::exec::ExecutableImage,
-    path: alloc::vec::Vec<u8>,
-    args: alloc::vec::Vec<alloc::vec::Vec<u8>>,
-    cmdtail: alloc::vec::Vec<u8>,
-    env: alloc::vec::Vec<u8>,
-    cwd: alloc::vec::Vec<u8>,
-    personality_name: Option<thread::PersonalityName>,
-    policy: crate::kernel::dos::LaunchPolicy,
-    exiting_display: &mut Option<crate::kernel::display::ExitDisplay>,
-    sb_handoff: &mut Option<crate::kernel::drivers::sb16::Sb16>,
-    display: &mut Option<crate::kernel::display::Display>,
-) -> Option<usize> {
-    use crate::kernel::exec;
-    let format = if personality_name == Some(thread::PersonalityName::Dos) {
-        exec::detect_format_for_dos(&buffer, &path)
-    } else {
-        exec::detect_format(&buffer, &path)
-    };
-
-    // A DOS shell started through Win32 CreateProcess owns the display and
-    // Sound Blaster while it replaces itself. Detach those resources before
-    // exec_dos_into drops the old DosState, then bind them to the new image.
-    let replacing_dos = matches!(
-        thread::get_thread(threads, tid).unwrap().personality,
-        thread::Personality::Dos(_)
-    );
-    let starting_dos = matches!(format, exec::BinaryFormat::MzExe | exec::BinaryFormat::Com);
-    let focused_dos = (replacing_dos || starting_dos) && crate::kernel::focus::focused() == tid;
-    let exec_display = if focused_dos {
-        Some(match display.take() {
-            Some(surface) => crate::kernel::display::DisplayHandoff::from_surface(surface),
-            None => thread::get_thread(threads, tid).unwrap()
-                .personality.release_display(machine, bios_workspace),
-        })
-    } else {
-        None
-    };
-    let exec_sb = if focused_dos {
-        thread::get_thread(threads, tid).unwrap().personality.release_sb(machine)
-    } else {
-        None
-    };
-    if exec_sb.is_some() {
-        assert!(sb_handoff.is_none(), "stale SB handoff during DOS exec");
-    }
-
-    // Point of no return — drop symbols + close CLOEXEC fds.
+    is_elf: bool,
+) -> Option<LinuxExecCarry> {
     {
         let cur = thread::get_thread(threads, tid).unwrap();
-        cur.kernel.close_cloexec();
-        if let thread::Personality::Linux(linux) = &mut cur.personality { async_io::close_cloexec(&mut linux.async_io); }
+        if let thread::Personality::Linux(linux) = &mut cur.personality {
+            async_io::close_cloexec(&mut linux.async_io);
+        }
     }
-
-    let inherited_async = if matches!(format, exec::BinaryFormat::Elf) {
+    let carry = if is_elf {
         match &thread::get_thread(threads, tid).unwrap().personality {
             thread::Personality::Linux(linux) => {
                 let (exec_ign, exec_mask) = linux.exec_sig_carry;
-                Some((
-                    async_io::exec_state(&linux.async_io),
-                    linux.tty.clone(),
-                    linux.keyboard.clone(),
-                    (exec_ign, exec_mask),
-                    linux.alarm,
-                    linux.parent_death.exec(
+                Some(LinuxExecCarry {
+                    async_io: async_io::exec_state(&linux.async_io),
+                    tty: linux.tty.clone(),
+                    keyboard: linux.keyboard.clone(),
+                    exec_sig_carry: (exec_ign, exec_mask),
+                    alarm: linux.alarm,
+                    parent_death: linux.parent_death.exec(
                         async_io::current_id(&linux.async_io, tid as i32),
                         tid as i32,
                         exec_ign,
                         exec_mask,
                     ),
-                    linux.parent_creator,
-                    linux.creation_mask,
-                ))
+                    parent_creator: linux.parent_creator,
+                    creation_mask: linux.creation_mask,
+                })
             }
             _ => None,
         }
-    } else { None };
-
-    release_vfork(machine, threads, tid);
-
-    // Native protected-mode images need a clean address space; DOS handles
-    // its own setup inside exec_dos_into.
-    if matches!(format, exec::BinaryFormat::Elf | exec::BinaryFormat::Lx
-        | exec::BinaryFormat::Ne | exec::BinaryFormat::Pe) {
-        machine.free_user_pages();
-        if let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality {
-            linux.release_mappings(machine);
-        }
-    }
-
-    let exec_vga = match format {
-        exec::BinaryFormat::Elf | exec::BinaryFormat::Lx | exec::BinaryFormat::Ne
-            | exec::BinaryFormat::Pe => exec::ExecVga::None,
-        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::detached()),
+    } else {
+        None
     };
-    if let Err(err) = exec::init_thread(machine, threads, tid, buffer, &path, args, cmdtail, env, cwd,
-        personality_name, policy, exec_vga) {
-        crate::compact_println!(
-            "exec: failed to load {} (err={})",
-            core::str::from_utf8(&path).unwrap_or("?"),
-            err,
-        );
-        if let Some(handoff) = exec_display {
-            *display = Some(handoff.into_surface(machine, bios_workspace));
-        }
-        if exec_sb.is_some() {
-            *sb_handoff = exec_sb;
-        }
-        return Some(thread::exit_thread(
-            threads, machine, bios_workspace, tid, -ENOEXEC, exiting_display, sb_handoff, display,
-        ));
-    }
+    release_vfork(machine, threads, tid);
+    carry
+}
 
-    if let Some((aio, tty, keyboard, (exec_ign, exec_mask), alarm, pd, pc, cmask)) = inherited_async
-        && let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality
-    {
-        (linux.async_io, linux.tty, linux.keyboard, linux.alarm, linux.parent_death, linux.parent_creator, linux.creation_mask) =
-            (aio, tty, keyboard, alarm, pd, pc, cmask);
+/// Release Linux-owned user mappings when `os_syscall::handle_exec` clears the
+/// address space for a protected-mode image.
+pub(crate) fn on_exec_release_mappings<A: crate::Core>(
+    machine: &mut A,
+    threads: &mut thread::ThreadTable<A>,
+    tid: usize,
+) {
+    if let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality {
+        linux.release_mappings(machine);
+    }
+}
+
+/// Restore Linux carry-over state after `os_syscall::handle_exec` initializes
+/// a new ELF `Personality::Linux` thread.
+pub(crate) fn on_exec_finish<A: crate::Core>(
+    machine: &mut A,
+    threads: &mut thread::ThreadTable<A>,
+    tid: usize,
+    carry: LinuxExecCarry,
+) {
+    if let thread::Personality::Linux(linux) = &mut thread::get_thread(threads, tid).unwrap().personality {
+        let (exec_ign, exec_mask) = carry.exec_sig_carry;
+        linux.async_io = carry.async_io;
+        linux.tty = carry.tty;
+        linux.keyboard = carry.keyboard;
+        linux.alarm = carry.alarm;
+        linux.parent_death = carry.parent_death;
+        linux.parent_creator = carry.parent_creator;
+        linux.creation_mask = carry.creation_mask;
         if linux.vdso_size == vdso::IMAGE64_END {
             vdso::write_exec_sig_carry(machine, linux.vdso_base, exec_ign, exec_mask);
         }
     }
-    if let Some(handoff) = exec_display {
-        let new = thread::get_thread(threads, tid).unwrap();
-        if crate::kernel::osd::is_open()
-            || matches!(new.personality, thread::Personality::Linux(_)
-                | thread::Personality::Windows(_))
-        {
-            *display = Some(handoff.into_surface(machine, bios_workspace));
-        } else {
-            if starting_dos && !replacing_dos {
-                new.personality.acquire_display_restore(machine, bios_workspace, handoff);
-            } else {
-                new.personality.acquire_display_replace(machine, bios_workspace, handoff);
-            }
-        }
-    }
-    if focused_dos {
-        *sb_handoff = thread::get_thread(threads, tid).unwrap()
-            .personality.adopt_sb(machine, exec_sb);
-    }
-
-    // Reload the live frame from the rebuilt stored frame; stay on this thread.
-    (*vcpu) = thread::get_thread(threads, tid).unwrap().kernel.vcpu.regs;
-    None
 }
 
 

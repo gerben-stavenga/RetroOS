@@ -1907,13 +1907,34 @@ pub fn handle_event<A: crate::Core>(
         }
         // Metal reports an unhandled #GP from its instruction monitor as
         // Fault. Wine must receive it too (e.g. restoring a freed selector).
+        crate::KernelEvent::Exception(0)
+            if exceptions::deliver(machine, state, &mut kt.fx_state, regs, 0xc0000094) => thread::KernelAction::Done,
+        crate::KernelEvent::Exception(6)
+            if exceptions::deliver(machine, state, &mut kt.fx_state, regs, 0xc000001d) => thread::KernelAction::Done,
         crate::KernelEvent::Exception(13 | 14) | crate::KernelEvent::Fault
             if exceptions::deliver(machine,state,&mut kt.fx_state,regs,0xc0000005) => thread::KernelAction::Done,
+        crate::KernelEvent::Exception(16)
+            if {
+                let code = x87_exception_code(&kt.fx_state);
+                exceptions::deliver(machine, state, &mut kt.fx_state, regs, code)
+            } => thread::KernelAction::Done,
+        crate::KernelEvent::Exception(19)
+            if {
+                let code = sse_exception_code(&kt.fx_state);
+                exceptions::deliver(machine, state, &mut kt.fx_state, regs, code)
+            } => thread::KernelAction::Done,
         crate::KernelEvent::PageFault { .. } => {
             unreachable!("page faults are handled by the event loop")
         }
         _ => {
-            crate::compact_println!("Windows: unhandled event {} at {:#x}", crate::FmtEvent(event), regs.ip32());
+            crate::compact_println!(
+                "Windows: unhandled event {} at {:#x} (fcw={:#06x} fsw={:#06x} mxcsr={:#x})",
+                crate::FmtEvent(event),
+                regs.ip32(),
+                kt.fx_state.fcw(),
+                kt.fx_state.fsw(),
+                kt.fx_state.mxcsr(),
+            );
             crate::compact_println!("Windows fault: cs={:#x} ss={:#x} fs={:#x} ds={:#x} es={:#x} sp={:#x} ax={:#x} bx={:#x} cx={:#x} dx={:#x}",regs.frame.cs,regs.frame.ss,regs.fs,regs.ds,regs.es,regs.sp32(),regs.rax,regs.rbx,regs.rcx,regs.rdx);
             for module in &state.modules {
                 if module.contains(regs.ip32()) {
@@ -1923,6 +1944,47 @@ pub fn handle_event<A: crate::Core>(
 
             thread::KernelAction::Exit(-1)
         }
+    }
+}
+
+fn x87_exception_code(fx: &arch_abi::FxState) -> u32 {
+    let fcw = fx.fcw();
+    let fsw = fx.fsw();
+    let unmasked = fsw & !fcw & 0x3f;
+    if unmasked & 0x01 != 0 {
+        if fsw & 0x40 != 0 { 0xc0000092 } else { 0xc0000090 }
+    } else if unmasked & 0x04 != 0 {
+        0xc000008e
+    } else if unmasked & 0x08 != 0 {
+        0xc0000091
+    } else if unmasked & 0x10 != 0 {
+        0xc0000093
+    } else if unmasked & 0x20 != 0 {
+        0xc000008f
+    } else if unmasked & 0x02 != 0 {
+        0xc000008d
+    } else {
+        0xc0000090
+    }
+}
+
+fn sse_exception_code(fx: &arch_abi::FxState) -> u32 {
+    let mxcsr = fx.mxcsr();
+    let unmasked = mxcsr & !(mxcsr >> 7) & 0x3f;
+    if unmasked & 0x01 != 0 {
+        0xc0000090
+    } else if unmasked & 0x04 != 0 {
+        0xc000008e
+    } else if unmasked & 0x08 != 0 {
+        0xc0000091
+    } else if unmasked & 0x10 != 0 {
+        0xc0000093
+    } else if unmasked & 0x20 != 0 {
+        0xc000008f
+    } else if unmasked & 0x02 != 0 {
+        0xc000008d
+    } else {
+        0xc0000090
     }
 }
 

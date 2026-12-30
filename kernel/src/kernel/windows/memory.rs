@@ -10,10 +10,14 @@ pub(super) struct Region {
     image: bool,
 }
 
-// Kept below the DLL slots and the legacy Win16 heap. Explicit requests outside
-// this arena are rejected, never silently mapped over images or process state.
+// Kept below the DLL slots and the legacy Win16 heap, with an overflow arena
+// above `HEAP_BASE` (below the initial stack/PEB/TEB region) so large virtual
+// reservations (e.g. Quake 2's per-model 2 MiB `Hunk_Begin` arenas) have ~1 GiB
+// of virtual space without colliding with DLL images.
 const START: u32 = 0x0100_0000;
 const END: u32 = 0x1000_0000;
+const HIGH_START: u32 = super::HEAP_BASE;
+const HIGH_END: u32 = 0x7fc0_0000;
 
 /// Reserved and committed bytes tracked by the Windows address-space manager.
 pub(super) fn statistics(state: &WindowsState) -> [u32; 2] {
@@ -76,9 +80,14 @@ pub(super) fn call<A: crate::Core>(
             let Some(end) = candidate.checked_add(size) else {
                 return 0;
             };
-            let high = base != 0
-                && candidate >= super::HEAP_BASE && end <= 0x7ff0_0000;
-            if !high && (candidate < start || end > END) {
+            let in_low = candidate >= start && end <= END;
+            let in_high = candidate >= HIGH_START
+                && end <= if base != 0 { 0x7ff0_0000 } else { HIGH_END };
+            if !in_low && !in_high {
+                if base == 0 && candidate < HIGH_START {
+                    candidate = HIGH_START;
+                    continue;
+                }
                 return 0;
             }
             let regions = state

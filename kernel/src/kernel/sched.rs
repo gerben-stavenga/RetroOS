@@ -151,7 +151,7 @@ fn next_after<A: crate::Core>(
                 .map(Verdict::Switch)
         }
         thread::KernelAction::Exec { buffer, path, args, cmdtail, env, cwd, personality_name, policy } => {
-            crate::kernel::linux::handle_exec(
+            crate::kernel::os_syscall::handle_exec(
                 machine, bios_workspace, threads, regs, tid, buffer, path, args, cmdtail, env,
                 cwd, personality_name, policy,
                 exiting_display, sb_handoff, display,

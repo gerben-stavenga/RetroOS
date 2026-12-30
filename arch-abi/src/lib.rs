@@ -176,6 +176,22 @@ impl FxState {
     pub const fn new() -> Self {
         Self { bytes: [0; 512], initialized: false }
     }
+
+    pub fn fcw(&self) -> u16 {
+        if self.initialized { u16::from_le_bytes([self.bytes[0], self.bytes[1]]) } else { 0x037f }
+    }
+
+    pub fn fsw(&self) -> u16 {
+        if self.initialized { u16::from_le_bytes([self.bytes[2], self.bytes[3]]) } else { 0 }
+    }
+
+    pub fn mxcsr(&self) -> u32 {
+        if self.initialized {
+            u32::from_le_bytes([self.bytes[24], self.bytes[25], self.bytes[26], self.bytes[27]])
+        } else {
+            0x1f80
+        }
+    }
 }
 
 /// CPU-pushed interrupt frame for 64-bit mode.

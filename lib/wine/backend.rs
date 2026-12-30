@@ -362,9 +362,10 @@ pub unsafe extern "system" fn RetroNtAllocateVirtualMemory(
     if allocation == 0 || allocation & !0x3000 != 0 {
         return NOT_SUPPORTED;
     }
+    let dep_disabled = NO_EXEC_DISABLED.load(core::sync::atomic::Ordering::Relaxed);
     let permissions = match protection {
-        2 => 0,
-        4 => 1,
+        2 => if dep_disabled { 2 } else { 0 },
+        4 => if dep_disabled { 3 } else { 1 },
         0x10 | 0x20 => 2,
         0x40 => 3,
         1 if allocation == 0x2000 => 0,
@@ -1115,20 +1116,30 @@ pub unsafe extern "system" fn RetroNtQuerySystemInformation(
     0
 }
 
+/// Set by Wine's `NtSetInformationProcess(ProcessExecuteFlags)` when loading a
+/// non-NX-compat 32-bit binary (e.g. Quake 2's `ref_soft.dll` calling
+/// `VirtualProtect(..., PAGE_READWRITE)` on self-modifying code).
+static NO_EXEC_DISABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn RetroNtSetInformationProcess(
     process: u32,
     class: u32,
-    _data: *const u8,
+    data: *const u8,
     size: u32,
 ) -> u32 {
     if process != u32::MAX {
         return 0xc0000008;
     }
-    // Executability is currently a per-mapping RetroOS policy. Wine treats
-    // refusal to disable DEP globally as optional; retain page permissions.
     if class == 34 {
-        return if size != 4 { 0xc0000004 } else { NOT_SUPPORTED };
+        if size != 4 || data.is_null() {
+            return 0xc0000004;
+        }
+        let flags = unsafe { core::ptr::read_unaligned(data as *const u32) };
+        if flags & 0x02 != 0 {
+            NO_EXEC_DISABLED.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        return 0;
     }
     0xc0000003
 }
@@ -1203,7 +1214,17 @@ pub unsafe extern "system" fn RetroNtProtectVirtualMemory(
     let Some((address, length)) = page_range(unsafe { *base }, unsafe { *size }, 4096) else {
         return INVALID_PARAMETER;
     };
-    let previous = unsafe { RetroMemoryProtect(address, length, protection) };
+    let effective = if NO_EXEC_DISABLED.load(core::sync::atomic::Ordering::Relaxed) {
+        match protection {
+            2 => 0x20,
+            4 => 0x40,
+            8 => 0x80,
+            other => other,
+        }
+    } else {
+        protection
+    };
+    let previous = unsafe { RetroMemoryProtect(address, length, effective) };
     if previous == 0 {
         return INVALID_PARAMETER;
     }

@@ -13,6 +13,7 @@ WINE_DLLS = [
     "wsock32", "dplay", "dplayx", "iphlpapi", "dnsapi", "nsi",
     "avifil32",
     "dsound",
+    "dinput", "dinput8", "hid", "setupapi",
     "opengl32", "uxtheme",
 ]
 

@@ -1151,3 +1151,169 @@ pub fn dispatch<A: crate::Core>(
     regs.rax = (res as u32) as u64;
     thread::KernelAction::Done
 }
+
+/// Replace `tid`'s personality and image with a newly loaded executable
+/// (`Elf`, `Pe`, `Ne`, `Lx`, `MzExe`, or `Com`). Shared across all
+/// personalities via `SYS_EXECVE`. Returns `None` (stay on the re-imaged
+/// thread) or `Some(next_tid)` if the load fails and the thread exits.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn handle_exec<A: crate::Core>(
+    machine: &mut A,
+    bios_workspace: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    threads: &mut thread::ThreadTable<A>,
+    vcpu: &mut Regs,
+    tid: usize,
+    buffer: crate::kernel::exec::ExecutableImage,
+    path: alloc::vec::Vec<u8>,
+    args: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    cmdtail: alloc::vec::Vec<u8>,
+    env: alloc::vec::Vec<u8>,
+    cwd: alloc::vec::Vec<u8>,
+    personality_name: Option<thread::PersonalityName>,
+    policy: crate::kernel::dos::LaunchPolicy,
+    exiting_display: &mut Option<crate::kernel::display::ExitDisplay>,
+    sb_handoff: &mut Option<crate::kernel::drivers::sb16::Sb16>,
+    display: &mut Option<crate::kernel::display::Display>,
+) -> Option<usize> {
+    use crate::kernel::exec;
+    let format = if personality_name == Some(thread::PersonalityName::Dos) {
+        exec::detect_format_for_dos(&buffer, &path)
+    } else {
+        exec::detect_format(&buffer, &path)
+    };
+
+    // A DOS shell started through Win32 CreateProcess owns the display and
+    // Sound Blaster while it replaces itself. Detach those resources before
+    // exec_dos_into drops the old DosState, then bind them to the new image.
+    let replacing_dos = matches!(
+        thread::get_thread(threads, tid).unwrap().personality,
+        thread::Personality::Dos(_)
+    );
+    let starting_dos = matches!(format, exec::BinaryFormat::MzExe | exec::BinaryFormat::Com);
+    let focused_dos = (replacing_dos || starting_dos) && crate::kernel::focus::focused() == tid;
+    let exec_display = if focused_dos {
+        Some(match display.take() {
+            Some(surface) => crate::kernel::display::DisplayHandoff::from_surface(surface),
+            None => thread::get_thread(threads, tid)
+                .unwrap()
+                .personality
+                .release_display(machine, bios_workspace),
+        })
+    } else {
+        None
+    };
+    let exec_sb = if focused_dos {
+        thread::get_thread(threads, tid)
+            .unwrap()
+            .personality
+            .release_sb(machine)
+    } else {
+        None
+    };
+    if exec_sb.is_some() {
+        assert!(sb_handoff.is_none(), "stale SB handoff during DOS exec");
+    }
+
+    // Point of no return — reset FPU/SSE state and close CLOEXEC fds.
+    {
+        let cur = thread::get_thread(threads, tid).unwrap();
+        cur.kernel.fx_state = arch_abi::FxState::default();
+        cur.kernel.close_cloexec();
+    }
+
+    let linux_carry = crate::kernel::linux::on_exec_prepare(
+        machine,
+        threads,
+        tid,
+        matches!(format, exec::BinaryFormat::Elf),
+    );
+
+    // Native protected-mode images need a clean address space; DOS handles
+    // its own setup inside exec_dos_into.
+    if matches!(
+        format,
+        exec::BinaryFormat::Elf
+            | exec::BinaryFormat::Lx
+            | exec::BinaryFormat::Ne
+            | exec::BinaryFormat::Pe
+    ) {
+        machine.free_user_pages();
+        crate::kernel::linux::on_exec_release_mappings(machine, threads, tid);
+    }
+
+    let exec_vga = match format {
+        exec::BinaryFormat::Elf
+        | exec::BinaryFormat::Lx
+        | exec::BinaryFormat::Ne
+        | exec::BinaryFormat::Pe => exec::ExecVga::None,
+        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::detached()),
+    };
+    if let Err(err) = exec::init_thread(
+        machine,
+        threads,
+        tid,
+        buffer,
+        &path,
+        args,
+        cmdtail,
+        env,
+        cwd,
+        personality_name,
+        policy,
+        exec_vga,
+    ) {
+        crate::compact_println!(
+            "exec: failed to load {} (err={})",
+            core::str::from_utf8(&path).unwrap_or("?"),
+            err,
+        );
+        if let Some(handoff) = exec_display {
+            *display = Some(handoff.into_surface(machine, bios_workspace));
+        }
+        if exec_sb.is_some() {
+            *sb_handoff = exec_sb;
+        }
+        return Some(thread::exit_thread(
+            threads,
+            machine,
+            bios_workspace,
+            tid,
+            -8, // -ENOEXEC
+            exiting_display,
+            sb_handoff,
+            display,
+        ));
+    }
+
+    if let Some(carry) = linux_carry {
+        crate::kernel::linux::on_exec_finish(machine, threads, tid, carry);
+    }
+    if let Some(handoff) = exec_display {
+        let new = thread::get_thread(threads, tid).unwrap();
+        if crate::kernel::osd::is_open()
+            || matches!(
+                new.personality,
+                thread::Personality::Linux(_) | thread::Personality::Windows(_)
+            )
+        {
+            *display = Some(handoff.into_surface(machine, bios_workspace));
+        } else if starting_dos && !replacing_dos {
+            new.personality
+                .acquire_display_restore(machine, bios_workspace, handoff);
+        } else {
+            new.personality
+                .acquire_display_replace(machine, bios_workspace, handoff);
+        }
+    }
+    if focused_dos {
+        *sb_handoff = thread::get_thread(threads, tid)
+            .unwrap()
+            .personality
+            .adopt_sb(machine, exec_sb);
+    }
+
+    // Reload the live frame from the rebuilt stored frame; stay on this thread.
+    (*vcpu) = thread::get_thread(threads, tid).unwrap().kernel.vcpu.regs;
+    None
+}
