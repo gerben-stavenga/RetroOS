@@ -514,9 +514,9 @@ impl SharedLockedStack {
 }
 
 const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
-/// 2 MiB `UserToKernel` RGB framebuffer surface (`0xBD80_0000..0xBD9F_FFFF`).
+/// 4 MiB + 1 page `UserToKernel` RGB framebuffer surface (`0xBD80_0000..0xBDC0_1000`).
 pub const DOS_SURFACE_VA: u32 = 0xBD80_0000;
-pub const DOS_SURFACE_PAGES: usize = 512;
+pub const DOS_SURFACE_PAGES: usize = 1025;
 /// 4 MiB anonymous RW region for Ring-3 Voodoo FB (2 MiB) + TMU (2 MiB).
 pub const DOS_VOODOO_RAM_VA: u32 = 0xBE00_0000;
 /// 4 MiB `SharedPages`-backed EMS pool (`0xBE40_0000..0xBE7F_FFFF`), also

@@ -35,7 +35,13 @@ pub fn halt_forever() -> ! {
 pub use arch_x86::x86::{cpu_capabilities, frame_pointer};
 use arch_x86::x86::{X86, cpu};
 
-// The kernel's port and counter access: blocks arch-owned PIC/PIT/ISA-DMA ports.
+// Unchecked arch-internal port access for arch-metal's own PIC/PIT/PS2 drivers.
+#[inline]
+pub(crate) fn raw_inb(port: u16) -> u8 { cpu().inb(port) }
+#[inline]
+pub(crate) fn raw_outb(port: u16, value: u8) { cpu().outb(port, value) }
+
+// The kernel's port and counter access: blocks arch-owned PIC/PIT/ISA-DMA/PCI ports.
 #[inline]
 fn check_kernel_port(port: u16) {
     assert!(

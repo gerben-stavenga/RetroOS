@@ -5,7 +5,7 @@
 //! clock and alarm timers live in `crate::clock`.
 
 use crate::x86::X86 as _;
-use crate::{inb, outb};
+use crate::ring1::platform::{raw_inb as inb, raw_outb as outb};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use crate::clock::{idle, now, user_tsc_clock};

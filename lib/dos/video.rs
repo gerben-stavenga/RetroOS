@@ -1817,3 +1817,152 @@ pub(crate) fn handle_vbe(
     *eax = (*eax & !0xFFFF) | if ok { 0x004F } else { 0x014F };
     true
 }
+
+// ============================================================================
+// Ring-3 emulated VGA → UserSurface presenter
+// ============================================================================
+
+struct VgaPresenter {
+    surface_mapped: bool,
+    active: bool,
+    fmt: vga::PixelFormat,
+    pal: vga::Pal,
+    palette_cache: [u8; 768],
+    last_present_ns: u64,
+}
+
+impl VgaPresenter {
+    const fn new() -> Self {
+        Self {
+            surface_mapped: false,
+            active: false,
+            fmt: vga::PixelFormat::NATIVE,
+            pal: vga::Pal::new(),
+            palette_cache: [0; 768],
+            last_present_ns: 0,
+        }
+    }
+
+    fn ensure_surface(&mut self) -> bool {
+        if self.surface_mapped {
+            return true;
+        }
+        let rc = os_syscall5(
+            dos_abi::SYS_DISPLAY,
+            dos_abi::DISPLAY_SURFACE_MAP,
+            0,
+            0,
+            0,
+            0,
+        );
+        if rc != 0 {
+            return false;
+        }
+        let ipc = unsafe { core::slice::from_raw_parts(crate::ipc_ptr() as *const u8, 8) };
+        if let Some(fmt) = vga::PixelFormat::from_rgb(
+            ipc[0],
+            [ipc[1], ipc[2], ipc[3], ipc[4], ipc[5], ipc[6]],
+        ) {
+            self.fmt = fmt;
+        }
+        self.surface_mapped = true;
+        true
+    }
+}
+
+static mut VGA_PRESENTER: VgaPresenter = VgaPresenter::new();
+
+/// Render the emulated VGA/VBE registers + VRAM into `DOS_SURFACE_VA` at up to
+/// 60 Hz and publish it via `DISPLAY_SURFACE_PRESENT`. Stands down when native
+/// VGA or Voodoo owns the display.
+pub(crate) fn tick_present(now_ns: u64) {
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(VGA_PRESENTER) };
+    if !is_emulated_vga() || crate::voodoo::is_presenting() {
+        if p.active && !is_emulated_vga() {
+            p.active = false;
+            let _ = os_syscall5(
+                dos_abi::SYS_DISPLAY,
+                dos_abi::DISPLAY_SURFACE_PRESENT,
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+        return;
+    }
+    const PERIOD_NS: u64 = 16_666_667;
+    if p.last_present_ns != 0 && now_ns.saturating_sub(p.last_present_ns) < PERIOD_NS {
+        return;
+    }
+    if !p.ensure_surface() {
+        return;
+    }
+    let regs = unsafe { &*(VGA_USER_REGS_BASE as *const vga::registers::Registers) };
+    let state = vga::VgaState::from_static_registers(regs);
+    let Some(mode) = state.classify_mode() else {
+        return;
+    };
+    let (w, h) = vga::dimensions(mode);
+    let step = usize::from(p.fmt.bytes_per_pixel);
+    let stride = w.saturating_mul(step);
+    let bytes = h.saturating_mul(stride);
+    let cap = dos_abi::DOS_SURFACE_PAGES * 4096;
+    if bytes == 0 || bytes.saturating_add(vga::PACKED_ROW_PADDING) > cap {
+        return;
+    }
+    let cursor_phase = (now_ns / 250_000_000).is_multiple_of(2);
+    let mem = if let Some(vbe) = state.vbe_mode() {
+        let Some(end) = state
+            .svga
+            .display_byte_offset(&vbe)
+            .checked_add(state.svga.visible_frame_bytes(&vbe))
+        else {
+            return;
+        };
+        if end > dos_abi::SVGA_LFB_MAX_BYTES as usize {
+            return;
+        }
+        vga::memory::Memory::from_bytes(unsafe {
+            core::slice::from_raw_parts(
+                SVGA_LFB_BASE as usize as *const core::sync::atomic::AtomicU8,
+                end,
+            )
+        })
+    } else {
+        vga::memory::Memory::from_bytes(unsafe {
+            core::slice::from_raw_parts(
+                VGA_USER_VRAM_BASE as usize as *const core::sync::atomic::AtomicU8,
+                4 * 65536,
+            )
+        })
+    };
+    let frame = vga::scanout::legacy_frame(&state, mem, mode, cursor_phase);
+    if state.vbe_mode().is_some() {
+        p.pal
+            .sync_vbe(&frame.palette, frame.dac_mask, p.fmt, &mut p.palette_cache);
+    } else {
+        p.pal
+            .sync(&frame.palette, frame.dac_mask, p.fmt, &mut p.palette_cache);
+        p.pal.sync_planar(&frame.ac);
+    }
+    let dst = unsafe {
+        core::slice::from_raw_parts_mut(
+            dos_abi::DOS_SURFACE_VA as usize as *mut u8,
+            bytes + vga::PACKED_ROW_PADDING,
+        )
+    };
+    for sy in 0..h {
+        vga::render_row_packed(&frame, sy, &p.pal, &mut dst[sy * stride..]);
+    }
+    p.last_present_ns = now_ns;
+    p.active = true;
+    let _ = os_syscall5(
+        dos_abi::SYS_DISPLAY,
+        dos_abi::DISPLAY_SURFACE_PRESENT,
+        w as u32,
+        h as u32,
+        0,
+        0,
+    );
+}

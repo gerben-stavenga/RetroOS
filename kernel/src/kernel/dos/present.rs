@@ -18,88 +18,8 @@ use crate::kernel::bios_display::{DosVideo, FullscreenVga};
 use core::sync::atomic::Ordering;
 
 use super::machine::PcMachine;
-use ::vga::VgaState;
 
-static LAST_DIAG: spin::Mutex<Option<(::vga::VgaMode, bool)>> = spin::Mutex::new(None);
-static DIAG_LINES: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
-static DIAG_RENDERS: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
-
-fn diagnose_shadow(state: &VgaState, mode: ::vga::VgaMode, nonzero: usize, hash: u32) {
-    if !crate::kernel::startup::trace_enabled() {
-        return;
-    }
-    let black = nonzero == 0;
-    let render = DIAG_RENDERS.fetch_add(1, Ordering::Relaxed) + 1;
-    {
-        let mut last = LAST_DIAG.lock();
-        let current = Some((mode, black));
-        if *last == current && !render.is_multiple_of(32) {
-            return;
-        }
-        *last = current;
-    }
-    if DIAG_LINES.fetch_add(1, Ordering::Relaxed) >= 512 {
-        return;
-    }
-    if state.vbe_mode().is_some() {
-        crate::compact_dbg_println!(
-            "[vgascan] mode={:?} black={} nz={} hash={:08X}",
-            mode_name(mode), black as u8, nonzero, hash,
-        );
-        return;
-    }
-    let (width, height) = ::vga::dimensions(mode);
-    let start = u16::from_be_bytes([state.crtc.get(0x0C), state.crtc.get(0x0D)]);
-    crate::compact_dbg_println!(
-        "[vgascan] mode={:?} {}x{} black={} nz={} hash={:08X} seq={:02X?} gc5={:02X} gc6={:02X} acidx={:02X} ac10={:02X} pan={:02X} start={:04X} offset={:02X} cr17={:02X} compare={:03X} dacmask={:02X}",
-        mode_name(mode), width, height, black as u8, nonzero, hash, &state.seq.read()[..],
-        state.gc.get(5), state.gc.get(6), state.ac_index.get(), state.ac.get(0x10),
-        state.ac.get(0x13), start, state.crtc.get(0x13), state.crtc.get(0x17),
-        state.crtc.get(0x18) as u16
-            | (u16::from(state.crtc.get(7) & 0x10) << 4)
-            | (u16::from(state.crtc.get(9) & 0x40) << 3),
-        state.dac_mask.get(),
-    );
-}
-
-fn mode_name(mode: vga::VgaMode) -> &'static str {
-    match mode {
-        vga::VgaMode::Text { .. } => "Text",
-        vga::VgaMode::Mode13h => "Mode13h",
-        vga::VgaMode::Cga4 => "Cga4",
-        vga::VgaMode::Cga2 => "Cga2",
-        vga::VgaMode::Planar16 { .. } => "Planar16",
-        vga::VgaMode::ModeX { .. } => "ModeX",
-        vga::VgaMode::LinearSvga { .. } => "LinearSvga",
-    }
-}
-
-/// Build the displayed frame from the live registers + VRAM: resolve the
-/// mode, point at LiveVram, and read the display-start / pixel pan /
-/// line-compare that select the visible window. `None` means the current
-/// register state does not describe a renderable mode.
-fn scanout<'a, A: crate::Core>(
-    dev: &'a crate::kernel::bios_display::EmulatedVga, machine: &'a A, _regs: &Regs,
-    autonomous: bool,
-) -> Option<::vga::Frame<'a>>
-{
-    let live = dev.vram_memory()?;
-    let legacy = &dev.state;
-    let mode = legacy.classify_mode()?;
-    let cursor_phase = autonomous || (machine.now() / 250_000_000).is_multiple_of(2);
-    let mem = if let Some(vbe) = legacy.vbe_mode() {
-        let end = legacy.svga.display_byte_offset(&vbe).checked_add(legacy.svga.visible_frame_bytes(&vbe))?;
-        if end > live.len() { return None; }
-        live.range(0, end)
-    } else {
-        live.range(0, super::machine::vga::PLANES_LEN)
-    };
-    Some(::vga::scanout::legacy_frame(legacy, mem, mode, cursor_phase))
-}
-
-/// Frame throttle for the synchronous Voodoo fallback path (60 Hz).
+/// Frame throttle for the synchronous UserSurface fallback path (60 Hz).
 fn frame_due(now_ns: u64, hz: u64) -> bool {
     let frame = (u128::from(now_ns) * u128::from(hz) / 1_000_000_000) as u32;
     static LAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
@@ -231,27 +151,32 @@ pub(super) fn attach_retained_vga_surface(
     desktop.damage_surface(endpoint, DOS_SURFACE);
 }
 
-/// Rasterize the detached VGA into an output-independent retained preview.
-/// Native RGB is intentional: PixelBuffer carries its own format and the
-/// compositor converts it to the eventual output format when the OSD opens.
+/// Copy the process's Ring-3 rendered `UserSurface` into its retained preview.
 pub(super) fn snapshot_retained_surface<A: crate::Core>(
-    machine: &mut A,
+    _machine: &mut A,
     dos: &mut crate::kernel::thread::DosState<A>,
-    regs: &Regs,
+    _regs: &Regs,
 ) {
     let pc = &mut dos.pc;
-    let (vga, output) = (&mut pc.vga, &mut pc.scanout);
-    let DosVideo::Vga(dev) = vga else { return };
-    let Some(frame) = scanout(dev, machine, regs, false) else { return };
-    let format = output.format();
-    let _ = crate::kernel::display::render_frame(output, format, &frame);
+    let Some((_, surface)) = pc.user_surface.as_ref().filter(|(_, s)| s.active()) else {
+        return;
+    };
+    let (w, h) = surface.dimensions();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let format = pc.scanout.format();
+    let step = usize::from(format.bytes_per_pixel);
+    if let Some(shadow) = pc.scanout.packed_surface(w, h, format) {
+        let _ = surface.copy_frame(shadow, step, true);
+    }
 }
 
 pub fn display_tick<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     pc: &mut PcMachine,
-    regs: &Regs,
+    _regs: &Regs,
     now_ns: u64,
     mut external: Option<&mut crate::kernel::display::Display>,
     mut presentation: Option<(
@@ -306,112 +231,12 @@ pub fn display_tick<A: crate::Core>(
     // Native VBE scans out the guest's directly mapped framebuffer. Its only
     // present-side work is loading the DAC DOS.DLL programmed (raw port
     // writes) into the card. Native legacy VGA owns its real DAC.
+    // Emulated VGA and Voodoo both render in Ring-3 DOS.DLL into `pc.user_surface`
+    // and are published above.
     if let DosVideo::Fullscreen(FullscreenVga::Native(native, page)) = &mut pc.vga {
         if !bios.native_legacy_active() {
             let registers = page.register_file();
             let _ = bios.load_palette(machine, native.cap_mut(), &registers);
-        }
-        return;
-    }
-    // A real legacy card scans out its own VRAM: there is no register file to
-    // read and nothing for a software present to do.
-    let (dev, display) = match &mut pc.vga {
-        DosVideo::Vga(dev) => {
-            let Some(display) = external else { return };
-            (dev, display)
-        }
-        DosVideo::Fullscreen(FullscreenVga::Emulated(dev, display)) => (dev, display),
-        DosVideo::Fullscreen(FullscreenVga::Native(..)) => return,
-    };
-    let vga = &dev.state;
-    if display.is_headless() { return; }
-    if display.resident_video() {
-        let owner = presentation.as_ref().map(|(_, endpoint)| *endpoint);
-        if let Some(shared) = dev.shared_memory()
-            && display.bind_vga(vga, shared, super::machine::vga::scanout_epoch(), owner)
-        {
-            if let Some(mode) = vga.current_mode() {
-                let (w, h) = ::vga::dimensions(mode);
-                if let Some((desktop, endpoint)) = presentation.as_mut() {
-                    publish_vga_surface(w, h, desktop, *endpoint);
-                }
-            }
-            return;
-        }
-    }
-    if !display.is_host() {
-        // Direct framebuffer: phase zero is guest-visible retrace. Its
-        // trailing edge renders one complete immutable shadow; the following
-        // tick publishes that shadow to GOP. Rendering and device traffic get
-        // separate budgets, and the physical scanout is the only visible
-        // top-to-bottom sweep.
-        let refresh_hz: u32 = if display.slow() { 20 } else { 70 };
-        // OSD publication samples the live VGA producer at 20 Hz, but the
-        // guest-visible beam continues at its normal rate. Conflating these
-        // clocks makes retrace-polled games themselves run at OSD speed.
-        let raster_hz = if crate::kernel::osd::is_open() { 20 } else { refresh_hz };
-        let Some(mode) = vga.current_mode() else { return };
-        let raster_size = presentation
-            .is_some()
-            .then(|| ::vga::dimensions(mode));
-        match crate::kernel::display::scanout_action(
-            &mut pc.scanout,
-            display,
-            mode,
-            now_ns,
-            refresh_hz,
-            raster_hz,
-            raster_size,
-        ) {
-            crate::kernel::display::ScanoutAction::None => {}
-            crate::kernel::display::ScanoutAction::Render => {
-                let capture_sample = crate::kernel::osd_profile::Sample::start(machine);
-                // The source aperture, registers and DAC are captured once for
-                // the whole shadow; no palette generation can split the image.
-                let Some(frame) =
-                    scanout(dev, machine, regs, false)
-                else {
-                    return;
-                };
-                let (width, height) = ::vga::dimensions(frame.mode);
-                capture_sample.finish(machine, crate::kernel::osd_profile::Stage::Capture, width * height);
-                let raster_sample = crate::kernel::osd_profile::Sample::start(machine);
-                let rendered = crate::kernel::display::render_shadow(
-                    &mut pc.scanout, display.rgb, &frame,
-                );
-                raster_sample.finish(machine, crate::kernel::osd_profile::Stage::Raster, width * height);
-                if rendered
-                    && let Some((desktop, endpoint)) = presentation.as_mut()
-                {
-                    let (width, height) = ::vga::dimensions(frame.mode);
-                    publish_vga_surface(width, height, desktop, *endpoint);
-                }
-                if rendered && crate::kernel::startup::trace_enabled() {
-                    let (nonzero, hash) =
-                        crate::kernel::display::shadow_sample(&pc.scanout);
-                    diagnose_shadow(vga, frame.mode, nonzero, hash);
-                }
-            }
-            crate::kernel::display::ScanoutAction::Publish {
-                vga_height: vga_h,
-                out_width: out_w,
-            } => {
-                debug_assert!(presentation.is_some() || display.shadow_width == out_w);
-                // A retained surface became available at Render, when its
-                // producer actually changed the pixels. This later phase
-                // exists only to transfer direct-scanout shadows.
-                if presentation.is_none() {
-                    let pixels = crate::kernel::display::take_shadow(&mut pc.scanout);
-                    display.present_dos(
-                        machine,
-                        &mut *bios,
-                        ::vga::dimensions(mode).0,
-                        vga_h,
-                        &pixels,
-                    );
-                    crate::kernel::display::recycle_shadow(&mut pc.scanout, pixels);
-                }
-            }
         }
     }
 }

@@ -201,10 +201,6 @@ impl EmulatedVga {
         self.vram.as_ref().map(|v| v.memory())
     }
 
-    pub(crate) fn shared_memory(&self) -> Option<vga::memory::SharedMemory> {
-        self.vram.as_ref().map(|v| v.shared_memory())
-    }
-
     pub(crate) fn clone_for_fork(&self) -> Self {
         let mut child = Self::from_state(self.state.clone(), self.svga_pages);
         if let Some(live) = self.vram_memory() {

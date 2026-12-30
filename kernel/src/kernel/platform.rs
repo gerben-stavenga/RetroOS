@@ -921,10 +921,6 @@ impl SharedPages {
         self.memory().range(offset, src.len()).copy_from(src);
     }
 
-    pub(crate) fn shared_memory(&self) -> ::vga::memory::SharedMemory {
-        ::vga::memory::SharedMemory::new(self.0.clone())
-    }
-
     pub(crate) fn register_file(&self) -> ::vga::registers::RegisterFile {
         ::vga::registers::RegisterFile::from_mapped(self.0.clone())
     }

@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Stage { Capture, Raster, Compose, Present, Pack, Bank, Copy, Osd, Scene, Snapshot, Register }
 

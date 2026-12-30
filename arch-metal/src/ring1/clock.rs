@@ -7,7 +7,7 @@ use crate::irq::{
     LAPIC_INIT_COUNT, MASTER_DATA, lapic_timer_active, lapic_write, msr_write,
     unmask_irq,
 };
-use crate::{inb, outb};
+use super::platform::{raw_inb as inb, raw_outb as outb};
 
 pub(crate) const PIT_INPUT_HZ: u64 = 1_193_182;
 pub(crate) const PIT_CHANNEL2: u16 = 0x42;

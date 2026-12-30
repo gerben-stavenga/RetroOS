@@ -89,6 +89,7 @@ struct VoodooState {
     surface_mapped: bool,
     dac: Dac,
     frame_ready: bool,
+    presenting: bool,
     last_vblank_ns: u64,
 }
 
@@ -113,6 +114,7 @@ impl VoodooState {
                 bytes: 4,
             },
             frame_ready: false,
+            presenting: false,
             last_vblank_ns: 0,
         }
     }
@@ -179,6 +181,7 @@ impl VoodooState {
         let bytes = w.saturating_mul(h).saturating_mul(bpp);
         let cap = DOS_SURFACE_PAGES * 4096;
         if bytes == 0 || bytes > cap {
+            self.presenting = false;
             let _ = crate::os_syscall5(SYS_DISPLAY, DISPLAY_SURFACE_PRESENT, 0, 0, 0, 0);
             return;
         }
@@ -187,6 +190,7 @@ impl VoodooState {
             let dst = core::slice::from_raw_parts_mut(DOS_SURFACE_VA as usize as *mut u8, bytes);
             card.render(fb, &dac, dst, w * bpp);
         }
+        self.presenting = true;
         let _ = crate::os_syscall5(SYS_DISPLAY, DISPLAY_SURFACE_PRESENT, w as u32, h as u32, 0, 0);
         self.frame_ready = false;
     }
@@ -269,6 +273,10 @@ fn state() -> &'static mut VoodooState {
 #[inline]
 pub(crate) fn enabled() -> bool {
     unsafe { core::ptr::read_volatile(&crate::irq::dos_runtime().voodoo_enabled) != 0 }
+}
+
+pub(crate) fn is_presenting() -> bool {
+    state().presenting
 }
 
 pub(crate) fn set_linear_base(base: u32) {

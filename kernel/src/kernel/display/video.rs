@@ -313,43 +313,6 @@ impl Display {
         self.video.as_ref()
     }
 
-    /// Bind a device lifetime and backing store. Register writes are already
-    /// visible to the consumer; there is no per-write configuration to publish.
-    pub(crate) fn bind_vga(&mut self, device: &vga::VgaState,
-        memory: vga::memory::SharedMemory, epoch: u32, owner: Option<gui::EndpointId>) -> bool {
-        let Some(service) = self.video_service() else { return false };
-        if let Some(mut video) = service.try_lock() {
-            if video.device.as_ref().is_none_or(|old| !old.same_device(device, &memory))
-                || video.device_epoch != epoch || video.owner != owner
-                || (owner.is_none() && video.scene.is_some())
-            {
-                video.device = Some(vga::scanout::Scanout::new(device, memory,
-                    video.format, crate::kernel::portio::now_ns()));
-                video.device_epoch = epoch;
-                video.device_ready = None;
-                video.user_surface = None;
-                video.owner = owner;
-                if owner.is_none() { video.scene = None; }
-            }
-            if let Some(mode) = device.current_mode() {
-                let (w, h) = vga::dimensions(mode);
-                // VGA timing registers can briefly describe nonsense during a
-                // mode set. Bound reservations; standard modes fit this limit.
-                if w <= 2048 && h <= 1024 {
-                    let pixels = (w * h).max(720 * 480);
-                    let video = &mut *video;
-                    let device = video.device.as_mut().unwrap();
-                    device.reserve(pixels, &mut video.scanout.surface);
-                    device.reserve(pixels, &mut video.presented);
-                }
-            }
-            set_deadline(video.device.as_ref().unwrap().deadline_ns().max(video.next_present_ns));
-            PHASE_DRIVEN.store(true, Ordering::Relaxed);
-        }
-        service.activate();
-        true
-    }
-
     pub(crate) fn publish_user_surface(&mut self,
         surface: &alloc::sync::Arc<UserSurface>, owner: Option<gui::EndpointId>,
     ) -> bool {

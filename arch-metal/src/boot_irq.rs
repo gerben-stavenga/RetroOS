@@ -14,7 +14,7 @@ use crate::irq::{
     SLAVE_CMD, SLAVE_DATA,
 };
 use crate::x86::X86 as _;
-use crate::{inb, outb};
+use crate::ring1::platform::{raw_inb as inb, raw_outb as outb};
 use core::sync::atomic::Ordering;
 
 // A failed/disabled timer must not hang boot while we wait for its counter.

@@ -416,6 +416,7 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
         if (0x3C0..=0x3DF).contains(&port) {
             if port == 0x3DA && size == IoSize::Byte {
                 let now_ns = dos_chipset_now_ns();
+                crate::video::tick_present(now_ns);
                 if now_ns >= self.armed_deadline_ns {
                     return Err(Stop::DebugOrInterrupt);
                 }
