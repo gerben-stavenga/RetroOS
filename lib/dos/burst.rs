@@ -395,10 +395,13 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
                 Err(()) => return Err(Stop::DebugOrInterrupt),
             }
         }
-        if matches!(port, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
-            crate::video::flush_beam_before_palette(dos_chipset_now_ns(), port == 0x3C9);
-        }
-        if self.vga_regs.vga_out(port, value as u16, word) {
+        if crate::video::vga_out_logged(
+            self.vga_regs,
+            port,
+            value as u16,
+            word,
+            None,
+        ) {
             self.sequential = self.vga_regs.sequential_write();
             self.single_plane = single_plane(self.vga_regs, self.sequential);
             Ok(true)
@@ -818,13 +821,8 @@ pub(crate) fn handle_string_io(
                 if (0x3F8..=0x3FF).contains(&p) {
                     crate::uart::write(p - 0x3F8, b);
                 } else if crate::audio::port_out(p, b, now_ns, &mut chipset.vpic).is_some() {
-                } else {
-                    if matches!(p, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
-                        crate::video::flush_beam_before_palette(now_ns, p == 0x3C9);
-                    }
-                    if !vga_regs.vga_out(p, u16::from(b), false) {
-                        let _ = chipset.port_out_full(p, b, now_ns);
-                    }
+                } else if !crate::video::vga_out_logged(vga_regs, p, u16::from(b), false, Some(now_ns)) {
+                    let _ = chipset.port_out_full(p, b, now_ns);
                 }
             }
         } else {
@@ -1116,10 +1114,7 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             _ => decline_user_frame(),
         };
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
-        if matches!(port, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
-            crate::video::flush_beam_before_palette(dos_chipset_now_ns(), port == 0x3C9);
-        }
-        if !vga_regs.vga_out(port, regs.rax as u16, word) {
+        if !crate::video::vga_out_logged(vga_regs, port, regs.rax as u16, word, None) {
             let may_transition = matches!(port, 0x3C4 | 0x3C5);
             let seq = if may_transition {
                 let s = vga_regs.vram_seq.get().wrapping_add(1);
@@ -1130,7 +1125,13 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
                 0
             };
             let Some((old_ap, new_ap, trans)) =
-                vga_regs.port_write_full(port, regs.rax as u16, word)
+                crate::video::vga_port_write_full_logged(
+                    vga_regs,
+                    port,
+                    regs.rax as u16,
+                    word,
+                    None,
+                )
             else {
                 if may_transition {
                     core::sync::atomic::fence(core::sync::atomic::Ordering::Release);

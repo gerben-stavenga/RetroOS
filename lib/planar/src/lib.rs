@@ -512,6 +512,25 @@ impl<'a> Memory<'a> {
 }
 
 impl Registers {
+    /// Copy all scanout-visible legacy VGA registers from `src` into `self`.
+    /// Used by the Ring-3 shadow scanout consumer to initialize or resync after
+    /// a full mode set.
+    pub fn copy_scanout_from(&self, src: &Registers) {
+        self.enabled.set(src.enabled.get());
+        self.misc_output.set(src.misc_output.get());
+        self.cga_mode_ctl.set(src.cga_mode_ctl.get());
+        self.cga_color_select.set(src.cga_color_select.get());
+        self.ac_index.set(src.ac_index.get());
+        self.dac_mask.set(src.dac_mask.get());
+        self.dac_bits.set(src.dac_bits.get());
+        self.trap_mode_bits.set(src.trap_mode_bits.get());
+        self.seq.write(src.seq.read());
+        self.crtc.write(src.crtc.read());
+        self.gc.write(src.gc.read());
+        self.ac.write(src.ac.read());
+        self.dac.write(src.dac.read());
+    }
+
     pub fn display(&self) -> Display {
         let svga = &self.svga;
         match svga.mode_number.get() {

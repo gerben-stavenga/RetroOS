@@ -962,6 +962,7 @@ impl AudioState {
             if sb_emulated && let Some(sb) = self.sb.as_mut() {
                 let lim = sb.mix_limit(now_ns, SAMPLE_RATE, n);
                 if lim == 0 {
+                    yield_for_sb_irq = true;
                     break;
                 }
                 n = lim;

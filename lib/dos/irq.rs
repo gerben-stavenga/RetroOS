@@ -932,7 +932,9 @@ fn poll_event_ring(
     let ring = &mut dos_runtime().event_ring;
     crate::audio::tick(now_ns, &mut chip.vpic);
     crate::voodoo::tick_vblank(now_ns);
-    crate::video::tick_present(now_ns);
+    if crate::video::tick_present(now_ns, chip.vpic.peek().is_some()) {
+        crate::audio::tick(crate::burst::dos_chipset_now_ns(), &mut chip.vpic);
+    }
     while let Some((kind, payload)) = ring.pop64() {
         match kind {
             USER_EV_KEY => chip.vkbd.push_key(payload as u8, (payload & 0x0100) == 0),
