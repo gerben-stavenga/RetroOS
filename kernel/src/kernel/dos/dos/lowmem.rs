@@ -484,25 +484,33 @@ pub(in crate::kernel::dos) fn setup_instance_mem<A: crate::Core>(
         let start_page = seg.vaddr >> 12;
         let end_page = (seg.vaddr + seg.memsz).div_ceil(4096);
         let seg_off = seg.vaddr - (start_page << 12);
-        crate::kernel::memory::install_private_pages(
-            machine,
-            start_page,
-            end_page - start_page,
-            true,
-            false,
-            |i, page_buf| {
-                let page_start = i * 4096;
-                let page_end = page_start + 4096;
-                let init_start = seg_off;
-                let init_end = seg_off + seg.init.len();
-                let lo = page_start.max(init_start);
-                let hi = page_end.min(init_end);
-                if lo < hi {
-                    page_buf[lo - page_start..hi - page_start]
-                        .copy_from_slice(&seg.init[lo - init_start..hi - init_start]);
-                }
-            },
-        );
+        let init_end_page = (seg.vaddr + seg.init.len()).div_ceil(4096);
+        let init_pages = init_end_page.saturating_sub(start_page);
+        if init_pages > 0 {
+            crate::kernel::memory::install_private_pages(
+                machine,
+                start_page,
+                init_pages,
+                true,
+                false,
+                |i, page_buf| {
+                    let page_start = i * 4096;
+                    let page_end = page_start + 4096;
+                    let init_start = seg_off;
+                    let init_end = seg_off + seg.init.len();
+                    let lo = page_start.max(init_start);
+                    let hi = page_end.min(init_end);
+                    if lo < hi {
+                        page_buf[lo - page_start..hi - page_start]
+                            .copy_from_slice(&seg.init[lo - init_start..hi - init_start]);
+                    }
+                },
+            );
+        }
+        let bss_pages = end_page.saturating_sub(init_end_page);
+        if bss_pages > 0 {
+            crate::kernel::memory::install_zero_pages(machine, init_end_page, bss_pages, true, false);
+        }
     }
     let low_mem = crate::kernel::platform::SharedPages::allocate(LOW_MEM_PAGES);
     low_mem.map(machine, 0, LOW_MEM_PAGES, true);

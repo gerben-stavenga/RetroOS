@@ -2532,6 +2532,7 @@ fn handle_dos_int21(
                     let id = *ebx & 0xFFFF;
                     if os_syscall3(dos_abi::SYS_DISPLAY, dos_abi::DISPLAY_SET_CODEPAGE, id, 0) == 0 {
                         refresh_locale_from_kernel();
+                        crate::video::reload_active_font_if_emulated();
                         *flags &= !EFLAGS_CF;
                     } else {
                         *eax = (*eax & !0xFFFF) | 0x26;

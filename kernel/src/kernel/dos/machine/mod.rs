@@ -190,6 +190,9 @@ pub struct PcMachine {
     /// lives here rather than inside any one card.
     pub dma: Dma8237,
     pub audio: alloc::sync::Arc<crate::kernel::media::Shared<AudioDevices>>,
+    /// Opaque `SharedPages` backing Ring-3 `DOS.DLL`'s emulated VGA/VBE VRAM
+    /// (`VGA_USER_VRAM_BASE`, `SVGA_LFB_BASE`, and `0xA0000`/`0xB8000` aliases).
+    pub vram_pool: Option<crate::kernel::memory::SharedPages>,
     pub ems: Option<crate::kernel::memory::SharedPages>,
 }
 
@@ -341,14 +344,15 @@ impl PcMachine {
         if vga::svga_lfb_reserved_contains(physical, size) {
             let offset_pages = ((physical as usize & !0xFFF) - (dos_abi::SVGA_LFB_BASE as usize)) >> 12;
             let dst_vpage = (virtual_base >> 12) as usize;
-            if let Some(dev) = self.vga.emulated_mut() {
-                if let Some(vram) = dev.vram.as_ref() {
-                    let avail = (vram.bytes().len() >> 12).saturating_sub(offset_pages);
-                    let map_count = (page_count as usize).min(avail);
-                    if map_count > 0 {
-                        vram.map_slice(machine, offset_pages, dst_vpage, map_count);
-                        return true;
-                    }
+            if !self.vga.is_native() {
+                let vram = self.vram_pool.get_or_insert_with(|| {
+                    crate::kernel::memory::SharedPages::allocate(vga::default_vram_pages())
+                });
+                let avail = (vram.bytes().len() >> 12).saturating_sub(offset_pages);
+                let map_count = (page_count as usize).min(avail);
+                if map_count > 0 {
+                    vram.map_slice(machine, offset_pages, dst_vpage, map_count);
+                    return true;
                 }
                 return false;
             }
@@ -378,7 +382,10 @@ impl PcMachine {
         {
             let offset_pages = ((physical as usize & !0xFFF) - (vram_base as usize)) >> 12;
             let dst_vpage = (virtual_base >> 12) as usize;
-            if let Some(vram) = self.vga.emulated().and_then(|dev| dev.vram.as_ref()) {
+            if !self.vga.is_native() {
+                let vram = self.vram_pool.get_or_insert_with(|| {
+                    crate::kernel::memory::SharedPages::allocate(vga::default_vram_pages())
+                });
                 let avail = (vram.bytes().len() >> 12).saturating_sub(offset_pages);
                 let map_count = (page_count as usize).min(avail);
                 if map_count > 0 {
@@ -446,6 +453,7 @@ impl PcMachine {
             scanout: crate::kernel::display::Scanout::new_boxed(),
             dma: Dma8237::new(),
             audio: alloc::sync::Arc::new(crate::kernel::media::Shared::new(AudioDevices::new())),
+            vram_pool: None,
             ems: None,
         }))
         .unwrap_or_else(|_| handle_alloc_error(Layout::new::<Self>()))

@@ -350,7 +350,18 @@ impl SbState {
             }
             self.refill_until = 0;
         }
-        let Some(end) = self.core.single_boundary() else { return requested };
+        let end = if let Some(b) = self.core.single_boundary() {
+            b
+        } else if self.core.playing() {
+            let next = self.core.next_irq_frames();
+            if (self.mix_pos_q32 >> 32) < next {
+                next
+            } else {
+                return requested;
+            }
+        } else {
+            return requested;
+        };
         let step = (u64::from(self.core.rate().max(1)) << 32) / u64::from(rate.max(1));
         ((end << 32).saturating_sub(self.mix_pos_q32).div_ceil(step.max(1)) as usize)
             .min(requested)
@@ -417,16 +428,18 @@ impl SbState {
         }
     }
 
-    fn clock_tick(&mut self, now_ns: u64, vpic: Option<&mut pc_chipset::vpic::VirtualPic>) {
+    fn clock_tick(&mut self, now_ns: u64, vpic: Option<&mut pc_chipset::vpic::VirtualPic>) -> bool {
         let produced = self.mix_pos_q32 >> 32;
         let boundary = self.core.single_boundary();
         let short_probe = self.core.short_probe_active();
+        let mut raised = false;
         if self.probe_steps == 0
             && self.core.advance(sound::sb::Step::Clock { now: now_ns, produced }, None).irq
             && let Some(pic) = vpic
             && self.blaster.irq < 16
         {
             pic.raise(self.blaster.irq);
+            raised = true;
         }
         if let Some(end) = boundary && !self.core.playing() && !short_probe {
             self.refill_until = now_ns.saturating_add(DMA_REFILL_GRACE_NS);
@@ -452,6 +465,7 @@ impl SbState {
         self.est_frames = frames;
         self.est_ns = now_ns;
         self.est_cap = produced.min(self.core.next_irq_frames()).max(frames);
+        raised
     }
 
     fn dma_pos_estimate(&mut self, now: u64) -> u64 {
@@ -942,6 +956,7 @@ impl AudioState {
             return;
         }
         let mut mix = [(0i32, 0i32); MIX_CHUNK_FRAMES];
+        let mut yield_for_sb_irq = false;
         while remaining > 0 {
             let mut n = remaining.min(MIX_CHUNK_FRAMES);
             if sb_emulated && let Some(sb) = self.sb.as_mut() {
@@ -957,9 +972,10 @@ impl AudioState {
             if self.spk_enabled {
                 self.spk.mix_into(SAMPLE_RATE, (SPEAKER_SCALE_Q16, SPEAKER_SCALE_Q16), &mut mix[..n]);
             }
+            let mut sb_irq_raised = false;
             if sb_emulated && let Some(sb) = self.sb.as_mut() {
                 sb.mix_into(SAMPLE_RATE, &mut mix[..n]);
-                sb.clock_tick(now_ns, vpic.as_deref_mut());
+                sb_irq_raised = sb.clock_tick(now_ns, vpic.as_deref_mut());
             }
             if let Some(gus) = self.gus.as_mut() {
                 if gus.present {
@@ -979,8 +995,16 @@ impl AudioState {
                 w = w.wrapping_add(1);
             }
             remaining -= n;
+            if sb_irq_raised {
+                yield_for_sb_irq = true;
+                break;
+            }
         }
         words[0].store(w, Ordering::Release);
+        if yield_for_sb_irq && remaining > 0 {
+            let unmixed_ns = ((remaining as u64) * 1_000_000_000) / u64::from(SAMPLE_RATE);
+            self.last_ns = self.last_ns.saturating_sub(unmixed_ns);
+        }
     }
 }
 

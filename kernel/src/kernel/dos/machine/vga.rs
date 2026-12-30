@@ -1,9 +1,5 @@
-//! Virtual VGA register state (Attribute Controller + CRTC/sequencer snapshot)
-//! — and, when no card is present, the *emulated* VGA itself: the same
-//! register file becomes the live state behind `emulate_inb`/`emulate_outb`,
-//! and `display_tick` renders the screen through the shared `//lib:vga`
-//! to the platform's present sink. One VGA, emulated once, kernel-side; the
-//! backends only supply a framebuffer.
+//! Physical `NativeVga` display ownership, bare-metal save/restore snapshots,
+//! and `SYS_DISPLAY` driver calls. Emulated VGA lives entirely in Ring-3 `DOS.DLL`.
 
 #![forbid(unsafe_code)]
 
@@ -11,13 +7,13 @@ use crate::kernel::memory::SharedPages;
 use ::vga::memory::Memory;
 use crate::kernel::dos::bios::BdaVideo;
 use super::*;
-use crate::kernel::bios_display::{DosVideo, FullscreenVga, EmulatedVga};
+use crate::kernel::bios_display::{DosVideo, FullscreenVga, NativeVgaSnapshot};
 
 // ============================================================================
 // Machine-wide VGA presence
 // ============================================================================
 
-fn default_vram_pages() -> usize {
+pub(in crate::kernel::dos) fn default_vram_pages() -> usize {
     #[cfg(test)]
     {
         PLANES_LEN >> 12
@@ -36,231 +32,153 @@ fn default_vram_pages() -> usize {
     }
 }
 
-impl EmulatedVga {
-    fn ensure_regs_page(&mut self) -> &SharedPages {
-        if self.regs_page.is_none() {
-            let page = SharedPages::allocate(1);
-            let live_regs = ::vga::registers::Registers::from_page(page.bytes());
-            live_regs.copy_from(&self.state.registers);
-            let shared = page.register_file();
-            self.planar = shared.share();
-            self.state.registers = shared;
-            self.regs_page = Some(page);
-        }
-        self.regs_page.as_ref().unwrap()
-    }
+fn fresh_native_register_page() -> SharedPages {
+    let page = SharedPages::allocate(1);
+    let mode3 = ::vga::VgaState::new_mode3_boxed();
+    page.register_file().copy_from(&mode3.registers);
+    page.register_file().trap_mode_bits.set(1 << 31);
+    page
+}
 
-    fn ensure_vram(&mut self, required_pages: usize) -> &SharedPages {
-        let need = required_pages.max(PLANES_LEN >> 12);
-        let needs_alloc = self.vram.as_ref().is_none_or(|v| (v.bytes().len() >> 12) < need);
-        if needs_alloc {
-            let alloc_pages = need.max(default_vram_pages());
-            let new_vram = SharedPages::allocate(alloc_pages);
-            if let Some(old) = self.vram.as_ref() {
-                let copy_len = old.bytes().len().min(new_vram.bytes().len());
-                let old_mem = old.memory();
-                let new_mem = new_vram.memory();
-                for i in 0..copy_len {
-                    new_mem.put(i, old_mem.get(i).unwrap());
-                }
-            }
-            self.vram = Some(new_vram);
-        }
-        self.vram.as_ref().unwrap()
+/// Capture physical `NativeVga` registers + VRAM into a kernel-only
+/// `NativeVgaSnapshot` so the physical card can be restored on re-attach.
+fn snapshot_native<A: crate::Core>(
+    machine: &mut A,
+    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    native: &mut crate::kernel::platform::NativeVga,
+    page: SharedPages,
+) -> NativeVgaSnapshot {
+    let registers = page.register_file();
+    if let Some(mode) = bios.vbe_state().map(|active| active.mode) {
+        let (_pages, vram) = capture_native_vbe(
+            machine, bios, native.cap_mut(), mode, &registers);
+        return NativeVgaSnapshot { regs_page: page, vram };
     }
-
-    /// The single native-to-emulated transition. Legacy VGA state is captured
-    /// from the authoritative adapter. Chipsets without readable latches or a
-    /// VBE 4F04 checkpoint retain the complete public register/VRAM state and
-    /// explicitly leave the unobservable latch field invalid. VBE metadata and
-    /// palette come from the authoritative RetroOS shadows; only its directly
-    /// mapped framebuffer is copied back from hardware.
-    fn snapshot_native<A: crate::Core>(
-        machine: &mut A,
-        bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-        native: &mut crate::kernel::platform::NativeVga,
-        page: SharedPages,
-    ) -> Self {
-        let registers = page.register_file();
-        if let Some(mode) = bios.vbe_state().map(|active| active.mode) {
-            let (pages, vram) = capture_native_vbe(
-                machine, bios, native.cap_mut(), mode, &registers);
-            let mut state = ::vga::VgaState::new();
-            state.registers = registers;
-            let mut emulated = Self::from_page(state, page, pages);
-            emulated.vram = Some(vram);
-            materialize_emulated_aperture(&mut emulated, machine);
-            return emulated;
-        }
-        let mut legacy = ::vga::VgaState::new_boxed();
-        let cirrus_readback = crate::kernel::platform::get().vga_readback;
-        let checkpoint = if cirrus_readback {
-            None
-        } else {
-            native.cap().bios_checkpoint(machine, bios)
-        };
-        crate::kernel::drivers::vga_hw::save(native.cap(), &mut legacy, cirrus_readback);
-        if let Some(checkpoint) = checkpoint.as_ref() {
-            native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
-            crate::kernel::drivers::vga_hw::write_latches_and_readback(&mut legacy);
-            native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
-            let plane_enable = crate::kernel::drivers::vga_hw::read_ac_register(0x12);
-            native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
-            crate::kernel::drivers::vga_hw::correct_flip_flop_phase(&mut legacy, plane_enable);
-            native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
-            crate::kernel::drivers::vga_hw::checkpoint_restored(&legacy);
-        }
-        registers.copy_from(&legacy.registers);
-        legacy.registers = registers;
-        let mut emulated = Self::from_page(*legacy, page, 0);
-        materialize_emulated_aperture(&mut emulated, machine);
-        emulated
+    let mut legacy = ::vga::VgaState::new_boxed();
+    let cirrus_readback = crate::kernel::platform::get().vga_readback;
+    let checkpoint = if cirrus_readback {
+        None
+    } else {
+        native.cap().bios_checkpoint(machine, bios)
+    };
+    crate::kernel::drivers::vga_hw::save(native.cap(), &mut legacy, cirrus_readback);
+    if let Some(checkpoint) = checkpoint.as_ref() {
+        native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
+        crate::kernel::drivers::vga_hw::write_latches_and_readback(&mut legacy);
+        native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
+        let plane_enable = crate::kernel::drivers::vga_hw::read_ac_register(0x12);
+        native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
+        crate::kernel::drivers::vga_hw::correct_flip_flop_phase(&mut legacy, plane_enable);
+        native.cap().bios_restore_checkpoint(machine, bios, checkpoint);
+        crate::kernel::drivers::vga_hw::checkpoint_restored(&legacy);
     }
-
-    /// An emulated VGA over an existing register page.
-    fn from_page(state: ::vga::VgaState, page: SharedPages, svga_pages: usize) -> Self {
-        let mut emulated = Self::from_state(state, svga_pages);
-        emulated.regs_page = Some(page);
-        emulated.state.refresh_trap_mode();
-        emulated
+    registers.copy_from(&legacy.registers);
+    let vram = SharedPages::allocate(default_vram_pages());
+    if legacy.planes.len() == PLANES_LEN {
+        vram.memory().range(0, PLANES_LEN).copy_from(&legacy.planes);
     }
+    NativeVgaSnapshot { regs_page: page, vram }
+}
 
-    /// The register page DOS.DLL keeps while the process owns the physical
-    /// display: nothing in the CPU aperture is trapped.
-    fn native_register_page(&mut self) -> SharedPages {
-        let page = self.ensure_regs_page().clone();
-        page.register_file().trap_mode_bits.set(1 << 31);
-        page
-    }
+fn detach_native<A: crate::Core>(
+    machine: &mut A,
+    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    mut native: crate::kernel::platform::NativeVga,
+    page: SharedPages,
+) -> (NativeVgaSnapshot, crate::kernel::platform::VgaCap) {
+    let snap = snapshot_native(machine, bios, &mut native, page);
+    (snap, native.into_cap())
+}
 
-    /// Ordinary focus detach: after capturing the VGA, explicitly discard the
-    /// hardware-state authority and retain only physical scanout capability.
-    fn detach_native<A: crate::Core>(
-        machine: &mut A,
-        bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-        mut native: crate::kernel::platform::NativeVga,
-        page: SharedPages,
-    ) -> (Self, crate::kernel::platform::VgaCap) {
-        let vga = Self::snapshot_native(machine, bios, &mut native, page);
-        (vga, native.into_cap())
-    }
-
-    fn attach_native<A: crate::Core>(
-        mut self,
-        machine: &mut A,
-        mut native: crate::kernel::platform::VgaCap,
-        bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-        low_mem: &SharedPages,
-    ) -> FullscreenVga {
-        // Native ownership means the complete VGA aperture is physical in the
-        // incoming DOS address space, including B8000 text memory.
-        crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0);
-        // Only a mode from the firmware's own catalogue can be re-entered on
-        // the card; anything else is restored as plain VGA registers.
-        match self.state.vbe_mode().filter(|vbe| bios.curated_mode(vbe.number).is_some()) {
+fn attach_native<A: crate::Core>(
+    snapshot: Option<NativeVgaSnapshot>,
+    machine: &mut A,
+    mut native: crate::kernel::platform::VgaCap,
+    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    low_mem: &SharedPages,
+) -> FullscreenVga {
+    // Native ownership means the complete VGA aperture is physical in the
+    // incoming DOS address space, including B8000 text memory.
+    crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0);
+    let page = if let Some(snap) = snapshot {
+        let registers = snap.regs_page.register_file();
+        let vbe = registers.vbe_mode()
+            .filter(|vbe| bios.curated_mode(vbe.number).is_some());
+        match vbe {
             Some(vbe) => {
-                let registers = self.state.registers.share();
                 native.bios_set_mode_request(machine, &mut *bios, vbe.value());
-                if let Some(vram) = self.vram.as_ref() {
-                    restore_native_vbe(machine, bios, &mut native, &registers, vram.memory());
-                }
-                discard_emulated_svga(machine, &mut self);
+                restore_native_vbe(machine, bios, &mut native, &registers, snap.vram.memory());
                 if let Some(mode) = bios.vbe_state().map(|state| state.mode) {
                     select_native_svga_aperture(machine, mode, vbe.linear);
                 }
             }
             None => {
-                let state = &mut self.state;
-                if state.planes.is_empty()
-                    && let Some(vram) = self.vram.as_ref()
-                {
-                    vram.memory().range(0, PLANES_LEN).append_to(&mut state.planes);
-                }
-                // A register restore alone cannot leave an active VBE mode:
-                // the adapter's SVGA scanout engine may remain enabled and
-                // continue displaying its linear framebuffer while the VGA
-                // registers and planes change behind it. Cross the firmware
-                // boundary first using the mode recorded by the guest BIOS:
-                // this establishes the adapter extensions and firmware BDA,
-                // while the exact saved register file and planes restored
-                // below retain any subsequent Mode X or other VGA tweaking.
+                let mut state = ::vga::VgaState::from_register_file(registers.share());
+                snap.vram.memory().range(0, PLANES_LEN).append_to(&mut state.planes);
                 let bios_mode = crate::kernel::dos::bios::Bda::video_mode(low_mem);
                 native.bios_set_mode(machine, bios, u16::from(bios_mode));
-                crate::kernel::drivers::vga_hw::restore(&native, state);
+                crate::kernel::drivers::vga_hw::restore(&native, &state);
             }
         }
-        let page = self.native_register_page();
-        FullscreenVga::Native(crate::kernel::platform::NativeVga::restored(native), page)
-    }
+        snap.regs_page.register_file().trap_mode_bits.set(1 << 31);
+        snap.regs_page
+    } else {
+        fresh_native_register_page()
+    };
+    FullscreenVga::Native(crate::kernel::platform::NativeVga::restored(native), page)
+}
 
-    /// Bind an already-live adapter to this address space without restoring
-    /// the saved software image. The hardware state wins: normal DOS return
-    /// uses this so the parent's screen continues exactly where the child left
-    /// it, with no firmware mode set or visible repaint.
-    fn attach_native_replace<A: crate::Core>(
-        mut self,
-        machine: &mut A,
-        native: crate::kernel::platform::NativeVga,
-        bios: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    ) -> FullscreenVga {
-        crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0);
-        if self.svga_pages != 0 {
-            discard_emulated_svga(machine, &mut self);
+fn attach_native_replace<A: crate::Core>(
+    snapshot: Option<NativeVgaSnapshot>,
+    machine: &mut A,
+    native: crate::kernel::platform::NativeVga,
+    bios: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+) -> FullscreenVga {
+    crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0);
+    let page = match snapshot {
+        Some(snap) => {
+            snap.regs_page.register_file().trap_mode_bits.set(1 << 31);
+            snap.regs_page
         }
-        let page = self.native_register_page();
-        bios.describe(&page.register_file());
-        FullscreenVga::Native(native, page)
-    }
+        None => fresh_native_register_page(),
+    };
+    bios.describe(&page.register_file());
+    FullscreenVga::Native(native, page)
+}
 
-    fn attach_capability_replace<A: crate::Core>(
-        self,
-        machine: &mut A,
-        native: crate::kernel::platform::VgaCap,
-        bios: &crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-    ) -> FullscreenVga {
-        self.attach_native_replace(
-            machine, crate::kernel::platform::NativeVga::restored(native), bios)
-    }
-
-    pub fn present<A: crate::Core>(
-        self,
-        machine: &mut A,
-        display: crate::kernel::display::Display,
-        bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
-        low_mem: &SharedPages,
-    ) -> FullscreenVga {
-        match display.into_native_capability() {
-            Ok(native) => {
-                let needs_software_lfb = self.state.vbe_mode().is_some_and(|vbe| {
+fn present_surface_or_native<A: crate::Core>(
+    snapshot: Option<NativeVgaSnapshot>,
+    machine: &mut A,
+    display: crate::kernel::display::Display,
+    bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
+    low_mem: &SharedPages,
+) -> FullscreenVga {
+    match display.into_native_capability() {
+        Ok(native) => {
+            let needs_software_lfb = snapshot.as_ref()
+                .and_then(|s| s.regs_page.register_file().vbe_mode())
+                .is_some_and(|vbe| {
                     vbe.linear
                         && bios.curated_mode(vbe.number)
                             .is_some_and(|mode| mode.physical_base == 0)
                 });
-                if needs_software_lfb {
-                    FullscreenVga::Emulated(
-                        self,
-                        crate::kernel::display::Display::new_selected(machine, bios, native),
-                    )
-                } else {
-                    self.attach_native(machine, native, bios, low_mem)
-                }
-            }
-            Err(display) => {
-                FullscreenVga::Emulated(self, display)
+            if needs_software_lfb {
+                FullscreenVga::Surface(
+                    snapshot,
+                    crate::kernel::display::Display::new_selected(machine, bios, native),
+                )
+            } else {
+                attach_native(snapshot, machine, native, bios, low_mem)
             }
         }
+        Err(display) => FullscreenVga::Surface(snapshot, display),
     }
 }
 
 impl FullscreenVga {
-    /// Install a newly constructed emulated VGA into the current address
-    /// space. This is construction, not context-switch reconciliation.
     pub fn initialize_active_address_space<A: crate::Core>(&mut self, machine: &mut A) {
-        match self {
-            Self::Emulated(vga, _) => {
-                materialize_emulated_aperture(vga, machine);
-            }
-            Self::Native(..) => crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0),
+        if let Self::Native(..) = self {
+            crate::kernel::memory::map_physical(machine, 0xA0000 >> 12, 0x20, 0xA0000 >> 12, 0);
         }
     }
 
@@ -285,33 +203,21 @@ impl DosVideo {
     }
 
     pub fn initialize_active_address_space<A: crate::Core>(&mut self, machine: &mut A) {
-        match self {
-            Self::Vga(vga) => materialize_emulated_aperture(vga, machine),
-            Self::Fullscreen(vga) => vga.initialize_active_address_space(machine),
+        if let Self::Fullscreen(vga) = self {
+            vga.initialize_active_address_space(machine);
         }
     }
 
     pub fn clone_detached_for_child(&mut self) -> Option<Self> {
-        let Self::Vga(vga) = self else { return None };
-        Some(Self::Vga(vga.clone_for_fork()))
+        matches!(self, Self::Detached(_)).then(Self::detached)
     }
 
-    pub fn capture_address_space_vram(&mut self) {
-        // Each process owns its own refcounted SharedPages; no copy needed on suspend.
-    }
+    pub fn capture_address_space_vram(&mut self) {}
 
-    pub fn resume_vram<A: crate::Core>(&mut self, machine: &mut A) {
-        if let Some(vga) = self.emulated_mut() {
-            if vga.vram.is_none() || vga.regs_page.is_none() {
-                materialize_emulated_aperture(vga, machine);
-            } else {
-                rebind_scanout();
-            }
-        }
-    }
+    pub fn resume_vram<A: crate::Core>(&mut self, _machine: &mut A) {}
 
     pub fn release_for_parent_replace(&mut self) -> Self {
-        self.map(|returned| (Self::Vga(EmulatedVga::initial_mode3()), returned))
+        self.map(|returned| (Self::detached(), returned))
     }
 
     pub(in crate::kernel::dos) fn acquire_parent_replace<A: crate::Core>(
@@ -323,28 +229,23 @@ impl DosVideo {
         low_mem: &SharedPages,
     ) {
         self.map(|parent| {
-            let Self::Vga(saved) = parent else {
+            let Self::Detached(saved) = parent else {
                 return (parent, ());
             };
             bios_video.restore(low_mem);
             let replacement = match returned {
                 Self::Fullscreen(FullscreenVga::Native(native, _)) =>
-                    Self::Fullscreen(saved.attach_native_replace(machine, native, bios)),
-                Self::Fullscreen(FullscreenVga::Emulated(mut child, display)) => {
-                    materialize_emulated_aperture(&mut child, machine);
-                    Self::Fullscreen(FullscreenVga::Emulated(child, display))
-                }
-                Self::Vga(mut child) => {
-                    materialize_emulated_aperture(&mut child, machine);
-                    Self::Vga(child)
-                }
+                    Self::Fullscreen(attach_native_replace(saved, machine, native, bios)),
+                Self::Fullscreen(FullscreenVga::Surface(child, display)) =>
+                    Self::Fullscreen(FullscreenVga::Surface(child, display)),
+                Self::Detached(child) => Self::Detached(child),
             };
             (replacement, ())
         });
     }
 }
 
-/// Suspend the foreground VGA into state-only form and release its output.
+/// Suspend the foreground VGA into detached form and release its output.
 pub fn release_fullscreen<A: crate::Core>(
     video: &mut DosVideo,
     machine: &mut A,
@@ -355,15 +256,15 @@ pub fn release_fullscreen<A: crate::Core>(
             lib::compact_panic!("display release from non-fullscreen DOS VGA")
         };
         let handoff = release_display(&mut fullscreen, machine, bios);
-        let FullscreenVga::Emulated(vga, headless) = fullscreen else {
+        let FullscreenVga::Surface(snapshot, headless) = fullscreen else {
             unreachable!("fullscreen release did not detach native VGA")
         };
         debug_assert!(headless.is_headless());
-        (DosVideo::Vga(vga), handoff)
+        (DosVideo::Detached(snapshot), handoff)
     })
 }
 
-/// Combine stored VGA state with an output handoff into a fullscreen VGA.
+/// Combine detached DOS display state with an output handoff into a fullscreen VGA.
 pub fn acquire_fullscreen<A: crate::Core>(
     video: &mut DosVideo,
     machine: &mut A,
@@ -372,10 +273,10 @@ pub fn acquire_fullscreen<A: crate::Core>(
     low_mem: &SharedPages,
 ) {
     video.map(|video| {
-        let DosVideo::Vga(vga) = video else {
+        let DosVideo::Detached(snapshot) = video else {
             lib::compact_panic!("display acquire by already-fullscreen DOS VGA")
         };
-        let mut fullscreen = FullscreenVga::Emulated(vga, crate::kernel::display::Display::headless());
+        let mut fullscreen = FullscreenVga::Surface(snapshot, crate::kernel::display::Display::headless());
         acquire_display(&mut fullscreen, machine, bios, display, low_mem);
         (DosVideo::Fullscreen(fullscreen), ())
     });
@@ -388,10 +289,10 @@ pub fn acquire_fullscreen_replace<A: crate::Core>(
     display: crate::kernel::display::DisplayHandoff,
 ) {
     video.map(|video| {
-        let DosVideo::Vga(vga) = video else {
+        let DosVideo::Detached(snapshot) = video else {
             lib::compact_panic!("replacement display acquire by already-fullscreen DOS VGA")
         };
-        let mut fullscreen = FullscreenVga::Emulated(vga, crate::kernel::display::Display::headless());
+        let mut fullscreen = FullscreenVga::Surface(snapshot, crate::kernel::display::Display::headless());
         acquire_display_replace(&mut fullscreen, machine, bios, display);
         (DosVideo::Fullscreen(fullscreen), ())
     });
@@ -406,18 +307,18 @@ pub fn release_display<A: crate::Core>(
 ) -> crate::kernel::display::DisplayHandoff {
     vga.map(|vga| match vga {
         FullscreenVga::Native(native, page) => {
-            let (vga, native) = EmulatedVga::detach_native(machine, bios, native, page);
-            (FullscreenVga::Emulated(vga, crate::kernel::display::Display::headless()),
+            let (snap, native) = detach_native(machine, bios, native, page);
+            (FullscreenVga::Surface(Some(snap), crate::kernel::display::Display::headless()),
              crate::kernel::display::DisplayHandoff::Vga(native))
         }
-        FullscreenVga::Emulated(vga, display) =>
-            (FullscreenVga::Emulated(vga, crate::kernel::display::Display::headless()),
+        FullscreenVga::Surface(snap, display) =>
+            (FullscreenVga::Surface(snap, crate::kernel::display::Display::headless()),
              crate::kernel::display::DisplayHandoff::Surface(display)),
     })
 }
 
-/// Replace an emulated VGA's current output target. A bare VgaCap is upgraded
-/// to NativeVga only after the complete software state is restored.
+/// Replace a surface-backed VGA's current output target. A bare VgaCap is
+/// upgraded to NativeVga after restoring any saved hardware snapshot.
 pub fn acquire_display<A: crate::Core>(
     vga: &mut FullscreenVga,
     machine: &mut A,
@@ -426,10 +327,10 @@ pub fn acquire_display<A: crate::Core>(
     low_mem: &SharedPages,
 ) {
     vga.map(|vga| match (vga, display) {
-        (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Vga(native)) =>
-            (vga.attach_native(machine, native, bios, low_mem), ()),
-        (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Surface(display)) =>
-            (vga.present(machine, display, bios, low_mem), ()),
+        (FullscreenVga::Surface(snap, _), crate::kernel::display::DisplayHandoff::Vga(native)) =>
+            (attach_native(snap, machine, native, bios, low_mem), ()),
+        (FullscreenVga::Surface(snap, _), crate::kernel::display::DisplayHandoff::Surface(display)) =>
+            (present_surface_or_native(snap, machine, display, bios, low_mem), ()),
         (native @ FullscreenVga::Native(..), _) => (native, ()),
     });
 }
@@ -443,140 +344,27 @@ pub fn acquire_display_replace<A: crate::Core>(
     display: crate::kernel::display::DisplayHandoff,
 ) {
     vga.map(|vga| match (vga, display) {
-        (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Vga(native)) =>
-            (vga.attach_capability_replace(machine, native, bios), ()),
-        (FullscreenVga::Emulated(vga, _), crate::kernel::display::DisplayHandoff::Surface(display)) =>
-            (FullscreenVga::Emulated(vga, display), ()),
+        (FullscreenVga::Surface(snap, _), crate::kernel::display::DisplayHandoff::Vga(native)) =>
+            (attach_native_replace(snap, machine, crate::kernel::platform::NativeVga::restored(native), bios), ()),
+        (FullscreenVga::Surface(snap, _), crate::kernel::display::DisplayHandoff::Surface(display)) =>
+            (FullscreenVga::Surface(snap, display), ()),
         (native @ FullscreenVga::Native(..), _) => (native, ()),
     });
 }
 
-// ============================================================================
-// VGA register state (AcState + VgaState)
-// ============================================================================
-
-// The register file, its plane memory and the port model live in
-// `//lib:vga` — a VGA is not DOS policy, and the Linux console, the display
-// handover and the real-card driver all hold one too. What stays here is the
-// part that needs a guest address space, which a passive card cannot have.
-
 /// Non-destructively decide whether the currently owned VGA is already the
 /// conventional colour 80x25 text screen expected when COMMAND.COM returns.
-pub fn is_standard_text(device: &DosVideo) -> bool {
+pub fn is_standard_text(device: &DosVideo, low_mem: &SharedPages) -> bool {
     match device {
         DosVideo::Fullscreen(FullscreenVga::Native(native, _)) =>
             crate::kernel::drivers::vga_hw::is_standard_text_mode(native.cap()),
-        DosVideo::Vga(dev) | DosVideo::Fullscreen(FullscreenVga::Emulated(dev, _)) =>
-            Some(&dev.state).is_some_and(|state| state.vbe_mode().is_none()
-                && ::vga::is_standard_text(&::vga::Regs {
-                    crtc: state.crtc.read(), seq: state.seq.read(), gc: state.gc.read(), misc: state.misc_output.get(),
-                })),
+        DosVideo::Detached(_) | DosVideo::Fullscreen(FullscreenVga::Surface(..)) =>
+            crate::kernel::dos::bios::Bda::video_mode(low_mem) == 3,
     }
-}
-
-/// Present the emulated planes to the guest at A0000/B8000 — map the window
-/// and fill it from any pre-materialization snapshot, or mark it trapped when
-/// writes must go through the planar ALU. Needs an address space, so it is not
-/// the card's.
-fn materialize_emulated_aperture<A: crate::Core>(dev: &mut EmulatedVga, machine: &mut A) {
-    rebind_scanout();
-    let _ = crate::kernel::memory::unmap(
-        machine,
-        arch_abi::UserPage::new(A0000 as u64).unwrap(),
-        (0xC0000 - A0000) >> 12,
-    );
-    let vbe = dev.state.vbe_mode();
-    let fb_pages = vbe.map_or(0, |mode| (mode.framebuffer_bytes as usize).div_ceil(crate::PAGE_SIZE));
-    let vram = dev.ensure_vram(fb_pages.max(PLANES_LEN >> 12)).clone();
-    vram.map(machine, VGA_VRAM_BASE >> 12, PLANES_LEN >> 12, true);
-    let svga_pages = vram.bytes().len() >> 12;
-    vram.map(machine, SVGA_LFB_BASE >> 12, svga_pages, true);
-    if vbe.is_some() {
-        dev.svga_pages = fb_pages;
-    }
-    let reg_page = dev.ensure_regs_page().clone();
-    reg_page.map(machine, (dos_abi::VGA_USER_REGS_BASE as usize) >> 12, 1, true);
-    let state = &mut dev.state;
-    if !state.planes.is_empty() {
-        assert_eq!(state.planes.len(), PLANES_LEN);
-        vram.memory().range(0, PLANES_LEN).copy_from(&state.planes);
-        state.planes.clear();
-    }
-    if !dev.svga_vram.is_empty() {
-        let bytes = dev.svga_vram.len().min(vram.bytes().len());
-        vram.memory().range(0, bytes).copy_from(&dev.svga_vram[..bytes]);
-        dev.svga_vram.clear();
-    }
-    if vbe.is_some() {
-        let bank = usize::from(state.svga.bank.get());
-        vram.map_slice(machine, bank * WINDOW_PAGES, A0000 >> 12, WINDOW_PAGES);
-    } else {
-        install_aperture(machine, &vram, state.cpu_aperture());
-    }
-    state.registers.refresh_trap_mode();
 }
 
 pub(in crate::kernel::dos) const PLANES_LEN: usize = 4 * 0x10000;
 const A0000: usize = 0xA0000;
-
-static MEMORY_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
-pub(crate) fn scanout_epoch() -> u32 {
-    MEMORY_EPOCH.load(core::sync::atomic::Ordering::Relaxed)
-}
-fn rebind_scanout() {
-    MEMORY_EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// Protected view of legacy VGA planes in the DOS address space. The CPU
-/// aperture maps or intercepts accesses separately, according to VGA mode.
-const VGA_VRAM_BASE: usize = 0xBFF0_0000;
-
-fn install_aperture<A: crate::Core>(
-    machine: &mut A,
-    vram: &SharedPages,
-    aperture: ::vga::CpuAperture,
-) {
-    match aperture {
-        ::vga::CpuAperture::None => {}
-        ::vga::CpuAperture::Direct { range, pages } => {
-            vram.map(
-                machine,
-                usize::from(range.start_page),
-                usize::from(pages.min(range.end_page - range.start_page)),
-                true,
-            );
-        }
-        ::vga::CpuAperture::Trapped { range } => crate::kernel::memory::map_physical(
-            machine,
-            usize::from(range.start_page),
-            usize::from(range.end_page - range.start_page),
-            0,
-            crate::kernel::memory::MAP_MMIO,
-        ),
-    }
-}
-
-/// BIOS character-generator services operate on plane 2 regardless of the
-/// CPU-visible layout. The font service addresses logical plane 2 directly;
-/// no representation transition is needed for a trapped operation.
-pub fn bios_load_font(
-    device: &mut DosVideo,
-    map: usize,
-    first: usize,
-    font: &[u8],
-    glyph_h: usize,
-) {
-    let Some(dev) = device.emulated_mut() else { return };
-    let vram = dev.ensure_vram(PLANES_LEN >> 12).clone();
-    let vga = &mut dev.state;
-    vram.memory().range(0, PLANES_LEN).load_font(
-        vga.layout(),
-        map,
-        first,
-        font,
-        glyph_h,
-    );
-}
 
 // ============================================================================
 // VESA SVGA. The framebuffer is the kernel-owned LiveVram store. A
@@ -716,14 +504,6 @@ fn copy_banked_to_card<A: crate::Core>(
     let _ = display.bios_set_bank(machine, bios, current_bank);
 }
 
-fn discard_emulated_svga<A: crate::Core>(machine: &mut A, dev: &mut EmulatedVga) {
-    crate::kernel::memory::reset(machine,
-        SVGA_LFB_BASE >> 12,
-        dev.svga_pages,
-    );
-    dev.svga_pages = 0;
-}
-
 fn map_native_lfb<A: crate::Core>(
     machine: &mut A,
     mode: crate::kernel::platform::VbeMode,
@@ -754,7 +534,7 @@ pub(crate) fn display_call<A: crate::Core>(
         Ok(publish_native_modes(machine, bios, a as usize))
     } else if op == dos_abi::DISPLAY_SURFACE_MAP {
         let fmt = match &dos.pc.vga {
-            DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => display.rgb,
+            DosVideo::Fullscreen(FullscreenVga::Surface(_, display)) => display.rgb,
             _ => crate::kernel::platform::get()
                 .voodoo_vbe_mode
                 .map(|m| m.rgb)

@@ -64,7 +64,7 @@ pub(super) fn rm_native_syscall<A: crate::Core>(_machine: &mut A, kt: &mut threa
         // This reads mode-defining registers only: the child's exit text,
         // attributes, cursor, palette and display page remain untouched.
         0x06 => {
-            let needs_mode3 = !super::machine::vga::is_standard_text(&dos.pc.vga);
+            let needs_mode3 = !super::machine::vga::is_standard_text(&dos.pc.vga, &dos.low_mem);
             regs.rax = (regs.rax & !0xFF) | needs_mode3 as u64;
             regs.clear_flag32(eflags::CF_FLAG);
             thread::KernelAction::Done

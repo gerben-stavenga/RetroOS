@@ -194,8 +194,8 @@ fn shutdown<A: crate::Core>(
         let cap = match &mut threads[tid].personality {
             thread::Personality::Dos(dos) => match &mut dos.pc.vga {
                 DosVideo::Fullscreen(FullscreenVga::Native(native, _)) => Some(native.cap_mut()),
-                DosVideo::Fullscreen(FullscreenVga::Emulated(_, surface)) => surface.vga_capability_mut(),
-                DosVideo::Vga(_) => display.as_mut().and_then(|surface| surface.vga_capability_mut()),
+                DosVideo::Fullscreen(FullscreenVga::Surface(_, surface)) => surface.vga_capability_mut(),
+                DosVideo::Detached(_) => display.as_mut().and_then(|surface| surface.vga_capability_mut()),
             },
             _ => None,
         };
@@ -219,7 +219,7 @@ fn shutdown<A: crate::Core>(
     }
     drop(screen_guard);
     if let thread::Personality::Dos(dos) = &mut threads[tid].personality
-        && let DosVideo::Fullscreen(FullscreenVga::Emulated(_, surface)) = &mut dos.pc.vga
+        && let DosVideo::Fullscreen(FullscreenVga::Surface(_, surface)) = &mut dos.pc.vga
     {
         crate::kernel::term::panic_present(surface);
     }

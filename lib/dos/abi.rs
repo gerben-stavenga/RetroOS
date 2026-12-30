@@ -34,8 +34,9 @@ pub const PCM_RING_FRAMES: u32 = 16_384;
 pub const PCM_RING_DATA_OFF: usize = 4096;
 /// Ring-3 virtual address where `DOS.DLL` maps its negotiated shared PCM ring.
 pub const DOS_PCM_RING_VA: u32 = 0xBFE0_0000;
-/// Ring-3 virtual address where `DOS.DLL` maps the read-only boot GM MIDI ROM.
-pub const DOS_MIDI_ROM_VA: u32 = 0xBF40_0000;
+/// Ring-3 virtual address where `DOS.DLL` maps the read-only boot GM MIDI ROM
+/// (`0xBD80_0000..0xBE00_0000`, 8 MiB).
+pub const DOS_MIDI_ROM_VA: u32 = 0xBD80_0000;
 /// Set VBE mode request (or legacy mode number) `a2`.
 pub const DISPLAY_SET_MODE: u32 = 0;
 /// Map 64 KiB bank `a2` at the A000h window.
@@ -514,8 +515,8 @@ impl SharedLockedStack {
 }
 
 const _: () = assert!(core::mem::size_of::<SharedLockedStack>() <= 0x600);
-/// 4 MiB + 1 page `UserToKernel` RGB framebuffer surface (`0xBD80_0000..0xBDC0_1000`).
-pub const DOS_SURFACE_VA: u32 = 0xBD80_0000;
+/// 4 MiB + 1 page `UserToKernel` RGB framebuffer surface (`0xBE80_0000..0xBEC0_1000`).
+pub const DOS_SURFACE_VA: u32 = 0xBE80_0000;
 pub const DOS_SURFACE_PAGES: usize = 1025;
 /// 4 MiB anonymous RW region for Ring-3 Voodoo FB (2 MiB) + TMU (2 MiB).
 pub const DOS_VOODOO_RAM_VA: u32 = 0xBE00_0000;

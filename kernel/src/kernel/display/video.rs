@@ -75,6 +75,11 @@ impl UserSurface {
         self.seq.fetch_add(1, Ordering::Release);
     }
 
+    pub fn invalidate(&self) {
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.presented_seq.store(seq.wrapping_sub(1), Ordering::Relaxed);
+    }
+
     pub fn active(&self) -> bool {
         self.width.load(Ordering::Relaxed) != 0 && self.height.load(Ordering::Relaxed) != 0
     }
@@ -105,10 +110,6 @@ impl UserSurface {
 pub(super) struct Video {
     sink: VideoSink,
     format: PixelFormat,
-    device: Option<vga::scanout::Scanout>,
-    device_epoch: u32,
-    device_ready: Option<(vga::VgaMode, u64)>,
-    presented: Vec<u8>,
     owner: Option<gui::EndpointId>,
     user_surface: Option<alloc::sync::Arc<UserSurface>>,
     scanout: Box<Scanout>,
@@ -129,7 +130,7 @@ impl Video {
             ),
             VideoSink::Host => ((0, 0), Vec::new()),
         };
-        Self { sink, format, device: None, device_epoch: 0, device_ready: None, presented: Vec::new(), owner: None, user_surface: None, scanout: Scanout::new_boxed(),
+        Self { sink, format, owner: None, user_surface: None, scanout: Scanout::new_boxed(),
             scene: None, composed: Vec::new(), row,
             canvas, last_output: None, announced: false, next_present_ns: 0 }
     }
@@ -137,97 +138,47 @@ impl Video {
         self.last_output = None;
     }
     fn retire_dos_scanout(&mut self) {
-        self.device = None;
         self.user_surface = None;
         self.owner = None;
-        self.device_ready = None;
     }
     fn render(&mut self) {
-        // A slow presenter must yield before beam catch-up as well as before
-        // output. Otherwise the catch-up itself can consume the guest's entire
-        // publication window on a single CPU.
         let present_started = crate::kernel::portio::now_ns();
         if present_started < self.next_present_ns {
             set_deadline(self.next_present_ns);
             return;
         }
         if self.owner.is_some() && self.scene.is_none() { return; }
-        if let Some(device) = &mut self.device {
-            if self.device_epoch != crate::kernel::dos::scanout_epoch() { return; }
-            let now = crate::kernel::portio::now_ns();
-            let completed = device.advance(now, &mut self.scanout.surface, media::checkpoint);
-            set_deadline(device.deadline_ns());
-            if self.device_epoch != crate::kernel::dos::scanout_epoch() { return; }
-            if let Some(mode) = completed {
-                self.device_ready = Some((mode, device.present_after_ns(now)));
-            }
-            let Some((mode, after)) = self.device_ready else { return };
-            if now < after {
-                set_deadline(device.deadline_ns().min(after));
-                return;
-            }
-            self.device_ready = None;
-            core::mem::swap(&mut self.scanout.surface, &mut self.presented);
-            let (w, h) = vga::dimensions(mode);
-            self.scanout.geo = (w, h, w, h, w, h);
-            self.scanout.mode = Some(mode);
-            self.scanout.pal.fmt = self.format;
-        }
-        // Scanout phases above remain current even when the physical sink is
-        // slow. A completed copy must leave time before presenting again:
-        // checkpoints can finish another VGA frame during that same copy.
         let _stall = crate::kernel::portio::StallWatch::new("video render/present");
         if let Some(surface) = &self.user_surface {
-            if !surface.copy_frame(&mut self.scanout.surface, usize::from(self.format.bytes_per_pixel), false) {
+            let (w, h) = surface.dimensions();
+            if w == 0 || h == 0 || w > 4096 || h > 4096 {
+                LAST_FRAME.store(frame_period(), Ordering::Relaxed);
+                return;
+            }
+            let format = self.format;
+            let Some(dst) = self.scanout.packed_surface(w, h, format) else {
+                LAST_FRAME.store(frame_period(), Ordering::Relaxed);
+                return;
+            };
+            if !surface.copy_frame(dst, usize::from(format.bytes_per_pixel), false) {
+                LAST_FRAME.store(frame_period(), Ordering::Relaxed);
                 return;
             }
         }
-        if let Some(device) = &mut self.device {
-            let mut cooperate = || {
-                media::checkpoint();
-                if self.device_epoch == crate::kernel::dos::scanout_epoch() {
-                    let now = crate::kernel::portio::now_ns();
-                    if now >= device.deadline_ns() {
-                        if let Some(mode) = device.advance(now, &mut self.scanout.surface, media::checkpoint) {
-                            self.device_ready = Some((mode, device.present_after_ns(now)));
-                        }
-                        set_deadline(self.device_ready.map_or(device.deadline_ns(),
-                            |(_, after)| device.deadline_ns().min(after)));
-                    }
-                }
-            };
-            match &self.sink {
-                VideoSink::Framebuffer(fb) => {
-                    present_image(fb, self.format, self.canvas, &mut self.last_output,
-                        &mut self.scene, &mut self.composed, &mut self.row,
-                        Some((self.scanout.geo.0, self.scanout.geo.1, self.format, &self.presented)),
-                        &mut cooperate);
-                }
-                VideoSink::Host => {
-                    present_host_image(self.format, self.canvas, &mut self.scene, &mut self.composed,
-                        Some((self.scanout.geo.0, self.scanout.geo.1, self.format, &self.presented)));
-                }
+        let image = self.user_surface.as_ref().and_then(|_| self.scanout.surface());
+        match &self.sink {
+            VideoSink::Framebuffer(fb) => {
+                present_image(fb, self.format, self.canvas, &mut self.last_output,
+                    &mut self.scene, &mut self.composed, &mut self.row, image, &mut media::checkpoint);
             }
-        } else {
-            let image = self.user_surface.as_ref().and_then(|_| self.scanout.surface());
-            match &self.sink {
-                VideoSink::Framebuffer(fb) => {
-                    present_image(fb, self.format, self.canvas, &mut self.last_output,
-                        &mut self.scene, &mut self.composed, &mut self.row, image, &mut media::checkpoint);
-                }
-                VideoSink::Host => {
-                    present_host_image(self.format, self.canvas, &mut self.scene, &mut self.composed, image);
-                }
+            VideoSink::Host => {
+                present_host_image(self.format, self.canvas, &mut self.scene, &mut self.composed, image);
             }
         }
         finish_present();
         if !self.announced {
             if media::enabled() {
-                if self.device.is_some() {
-                    crate::compact_dbg_println!("Video service: phase-driven VGA scanout");
-                } else {
-                    crate::compact_dbg_println!("Video service: rendering at {} Hz", REFRESH_HZ.load(Ordering::Relaxed));
-                }
+                crate::compact_dbg_println!("Video service: rendering at {} Hz", REFRESH_HZ.load(Ordering::Relaxed));
             }
             self.announced = true;
         }
@@ -320,8 +271,8 @@ impl Display {
         if let Some(mut video) = service.try_lock() {
             let (w, h) = surface.dimensions();
             if w != 0 && h != 0 && w <= 4096 && h <= 4096 {
-                video.device = None;
                 if video.user_surface.as_ref().is_none_or(|old| !alloc::sync::Arc::ptr_eq(old, surface)) {
+                    surface.invalidate();
                     video.user_surface = Some(surface.clone());
                 }
                 let format = video.format;
@@ -374,17 +325,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_handoff_renders_after_outgoing_vga_epoch_stops() {
+    fn terminal_handoff_renders_after_dos_scanout_retires() {
         let (framebuffer, pixels) = super::super::tests::test_framebuffer(4, 2, 16, 0, 0);
         let mut video = Video::new(VideoSink::Framebuffer(framebuffer), PixelFormat::NATIVE);
         let displayed = || pixels.iter().map(|byte| byte.load(core::sync::atomic::Ordering::Relaxed))
             .collect::<alloc::vec::Vec<_>>();
-        let dos = crate::kernel::bios_display::EmulatedVga::initial_mode3();
-        static PLANES: [core::sync::atomic::AtomicU8; 4 * 65536] =
-            [const { core::sync::atomic::AtomicU8::new(0) }; 4 * 65536];
-        let memory = vga::memory::Memory::from_bytes(&PLANES);
-        video.device = Some(vga::scanout::Scanout::new(&dos.state, memory, video.format, 0));
-        video.device_epoch = crate::kernel::dos::scanout_epoch().wrapping_sub(1);
         video.owner = Some(gui::EndpointId(1));
         let endpoint = crate::kernel::linux::CONSOLE_ENDPOINT;
         let mut windows = gui::WindowManager::new(gui::Presentation::Desktop);
@@ -399,10 +344,6 @@ mod tests {
             |_, _| gui::PixelBuffer::new(4, 2, 16, video.format, &green).ok(),
             video.owner, video.format);
         video.composed.resize(32, 0);
-        video.render();
-        assert_eq!(displayed(), [0; 32]);
-        // A completed VGA frame has swapped its back buffer into presented.
-        // Its geometry may survive even when the replacement buffer is empty.
         video.scanout.geo = (4, 2, 4, 2, 4, 2);
         assert!(video.scanout.surface().is_none());
         video.retire_dos_scanout();

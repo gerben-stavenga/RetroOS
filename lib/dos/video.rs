@@ -11,14 +11,14 @@
 
 use dos_abi::{
     LOW_MEM_SEL, ROM_FONT_8X8_OFF, ROM_FONT_8X14_OFF, ROM_FONT_8X16_OFF, ROM_SEL, SVGA_LFB_BASE,
-    VBE_MODE_LIST_CAPACITY, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
+    SVGA_LFB_MAX_BYTES, VBE_MODE_LIST_CAPACITY, VGA_USER_REGS_BASE, VGA_USER_VRAM_BASE,
 };
 
 use crate::burst::{apply_vga_aperture, install_vga_aperture};
 use crate::irq::dos_data;
 use crate::{
-    SYS_MMAP_PHYS, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16, flat_write_u32,
-    ldt_read_sel, os_syscall5,
+    SYS_MMAP, SYS_MMAP_PHYS, flat_read_u8, flat_read_u16, flat_write_u8, flat_write_u16,
+    flat_write_u32, ldt_read_sel, os_syscall5,
 };
 
 const BDA_BASE: u32 = 0x0400;
@@ -143,6 +143,9 @@ fn hw_inb(port: u16) -> u8 {
 #[inline]
 fn vga_outb(regs: &planar::Registers, port: u16, val: u8) {
     if is_emulated_vga() {
+        if matches!(port, 0x3C6 | 0x3C8 | 0x3C9) {
+            flush_beam_before_palette(crate::burst::dos_chipset_now_ns(), port == 0x3C9);
+        }
         let _ = regs.vga_out(port, u16::from(val), false);
     } else {
         hw_outb(port, val);
@@ -1829,6 +1832,8 @@ struct VgaPresenter {
     pal: vga::Pal,
     palette_cache: [u8; 768],
     last_present_ns: u64,
+    scanout: Option<alloc::boxed::Box<vga::scanout::Scanout>>,
+    front: alloc::vec::Vec<u8>,
 }
 
 impl VgaPresenter {
@@ -1840,6 +1845,8 @@ impl VgaPresenter {
             pal: vga::Pal::new(),
             palette_cache: [0; 768],
             last_present_ns: 0,
+            scanout: None,
+            front: alloc::vec::Vec::new(),
         }
     }
 
@@ -1870,58 +1877,133 @@ impl VgaPresenter {
     }
 }
 
+static mut EMULATED_VGA_READY: bool = false;
+
+/// Initialize Ring-3 emulated VGA (`VGA_USER_REGS_BASE`, `VGA_USER_VRAM_BASE`,
+/// `SVGA_LFB_BASE`, and `0xA0000`/`0xB8000` aperture) on startup, or re-bind
+/// the aperture onto the child's cloned VRAM pool after `fork`.
+pub(crate) fn init_emulated_vga() {
+    if !is_emulated_vga() {
+        return;
+    }
+    let already_ready = unsafe { core::ptr::read_volatile(&raw const EMULATED_VGA_READY) };
+    if !already_ready {
+        let _ = os_syscall5(SYS_MMAP, VGA_USER_REGS_BASE, 4096, 3, u32::MAX, 0);
+        let _ = os_syscall5(
+            SYS_MMAP_PHYS,
+            VGA_USER_VRAM_BASE,
+            4 * 65536,
+            VGA_USER_VRAM_BASE,
+            64,
+            VGA_USER_VRAM_BASE,
+        );
+        let _ = os_syscall5(
+            SYS_MMAP_PHYS,
+            SVGA_LFB_BASE,
+            SVGA_LFB_MAX_BYTES,
+            SVGA_LFB_BASE,
+            SVGA_LFB_MAX_BYTES >> 12,
+            SVGA_LFB_BASE,
+        );
+        let mode3 = vga::VgaState::new_mode3();
+        let regs_vga = unsafe { &*(VGA_USER_REGS_BASE as *const vga::registers::Registers) };
+        regs_vga.copy_from(&mode3.registers);
+        let regs = vga_regs();
+        let planes = vga_planes();
+        let font = rom_font_slice(16);
+        planes.load_font(regs.layout(), 0, 0, font, 16);
+        planes.load_font(regs.layout(), 1, 0, font, 16);
+        let _ = crate::os_syscall3(crate::SYS_MUNMAP, 0xA0000, 0x20000, 0);
+        install_vga_aperture(regs.cpu_aperture());
+        regs.refresh_trap_mode();
+        for cell in 0..(80 * 25) {
+            unsafe { flat_write_u16(VRAM_TEXT + (cell as u32) * 2, 0x0720) };
+        }
+        unsafe { core::ptr::write_volatile(&raw mut EMULATED_VGA_READY, true) };
+        return;
+    }
+    // Forked child: re-alias 0xA0000/0xB8000 onto this process's own VRAM pool
+    // and reset the presenter so it maps its own UserSurface on the first tick.
+    let _ = crate::os_syscall3(crate::SYS_MUNMAP, 0xA0000, 0x20000, 0);
+    let regs = vga_regs();
+    if regs.vbe_mode().is_some() {
+        let bank = u32::from(regs.svga.bank.get());
+        let offset = bank.saturating_mul(65536);
+        let _ = os_syscall5(SYS_MMAP_PHYS, SVGA_LFB_BASE + offset, 65536, 0xA0000, 16, 0xA0000);
+    } else {
+        install_vga_aperture(regs.cpu_aperture());
+    }
+    regs.refresh_trap_mode();
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(VGA_PRESENTER) };
+    p.surface_mapped = false;
+    p.last_present_ns = 0;
+    p.active = false;
+    p.scanout = None;
+    p.front.clear();
+}
+
+/// Reload the active codepage font from `ROM_FONT_*` into emulated VGA plane 2
+/// after `DISPLAY_SET_CODEPAGE` maps the new custom font pages.
+pub(crate) fn reload_active_font_if_emulated() {
+    if !is_emulated_vga() {
+        return;
+    }
+    let cell_h = unsafe { flat_read_u16(BDA_CELL_HEIGHT) };
+    let glyph_h: u8 = match cell_h {
+        8 => 8,
+        14 => 14,
+        _ => 16,
+    };
+    let font = rom_font_slice(glyph_h);
+    let regs = vga_regs();
+    let planes = vga_planes();
+    planes.load_font(regs.layout(), 0, 0, font, usize::from(glyph_h));
+    planes.load_font(regs.layout(), 1, 0, font, usize::from(glyph_h));
+}
+
 static mut VGA_PRESENTER: VgaPresenter = VgaPresenter::new();
 
-/// Render the emulated VGA/VBE registers + VRAM into `DOS_SURFACE_VA` at up to
-/// 60 Hz and publish it via `DISPLAY_SURFACE_PRESENT`. Stands down when native
-/// VGA or Voodoo owns the display.
-pub(crate) fn tick_present(now_ns: u64) {
-    let p = unsafe { &mut *core::ptr::addr_of_mut!(VGA_PRESENTER) };
+const VGA_PRESENT_PERIOD_NS: u64 = 16_666_667;
+
+/// Next deadline by which Ring-3 `DOS.DLL` should wake to render emulated VGA.
+pub(crate) fn next_deadline_ns(now_ns: u64) -> u64 {
     if !is_emulated_vga() || crate::voodoo::is_presenting() {
-        if p.active && !is_emulated_vga() {
-            p.active = false;
-            let _ = os_syscall5(
-                dos_abi::SYS_DISPLAY,
-                dos_abi::DISPLAY_SURFACE_PRESENT,
-                0,
-                0,
-                0,
-                0,
-            );
-        }
-        return;
+        return u64::MAX;
     }
-    const PERIOD_NS: u64 = 16_666_667;
-    if p.last_present_ns != 0 && now_ns.saturating_sub(p.last_present_ns) < PERIOD_NS {
-        return;
+    let p = unsafe { &*core::ptr::addr_of!(VGA_PRESENTER) };
+    if p.last_present_ns == 0 {
+        now_ns.saturating_add(VGA_PRESENT_PERIOD_NS)
+    } else {
+        p.last_present_ns
     }
-    if !p.ensure_surface() {
-        return;
-    }
-    let regs = unsafe { &*(VGA_USER_REGS_BASE as *const vga::registers::Registers) };
-    let state = vga::VgaState::from_static_registers(regs);
-    let Some(mode) = state.classify_mode() else {
-        return;
-    };
+}
+
+/// Render scanlines `row_start..row_end` of the current emulated VGA/VBE state
+/// into `DOS_SURFACE_VA`. Returns `(w, h)` on success.
+fn render_rows(
+    p: &mut VgaPresenter,
+    state: &vga::VgaState,
+    mode: vga::VgaMode,
+    now_ns: u64,
+    row_start: usize,
+    row_end: usize,
+) -> Option<(usize, usize)> {
     let (w, h) = vga::dimensions(mode);
     let step = usize::from(p.fmt.bytes_per_pixel);
     let stride = w.saturating_mul(step);
     let bytes = h.saturating_mul(stride);
     let cap = dos_abi::DOS_SURFACE_PAGES * 4096;
     if bytes == 0 || bytes.saturating_add(vga::PACKED_ROW_PADDING) > cap {
-        return;
+        return None;
     }
     let cursor_phase = (now_ns / 250_000_000).is_multiple_of(2);
     let mem = if let Some(vbe) = state.vbe_mode() {
-        let Some(end) = state
+        let end = state
             .svga
             .display_byte_offset(&vbe)
-            .checked_add(state.svga.visible_frame_bytes(&vbe))
-        else {
-            return;
-        };
+            .checked_add(state.svga.visible_frame_bytes(&vbe))?;
         if end > dos_abi::SVGA_LFB_MAX_BYTES as usize {
-            return;
+            return None;
         }
         vga::memory::Memory::from_bytes(unsafe {
             core::slice::from_raw_parts(
@@ -1937,7 +2019,7 @@ pub(crate) fn tick_present(now_ns: u64) {
             )
         })
     };
-    let frame = vga::scanout::legacy_frame(&state, mem, mode, cursor_phase);
+    let frame = vga::scanout::legacy_frame(state, mem, mode, cursor_phase);
     if state.vbe_mode().is_some() {
         p.pal
             .sync_vbe(&frame.palette, frame.dac_mask, p.fmt, &mut p.palette_cache);
@@ -1952,12 +2034,49 @@ pub(crate) fn tick_present(now_ns: u64) {
             bytes + vga::PACKED_ROW_PADDING,
         )
     };
-    for sy in 0..h {
+    let end = row_end.min(h);
+    for sy in row_start..end {
         vga::render_row_packed(&frame, sy, &p.pal, &mut dst[sy * stride..]);
     }
-    p.last_present_ns = now_ns;
-    p.active = true;
-    let _ = os_syscall5(
+    Some((w, h))
+}
+
+/// Advance the legacy VGA `Scanout` up to `now_ns` and publish any completed
+/// frame to `DOS_SURFACE_VA`.
+fn advance_legacy_scanout(p: &mut VgaPresenter, state: &vga::VgaState, now_ns: u64) {
+    if !p.ensure_surface() {
+        return;
+    }
+    let scanout = p.scanout.get_or_insert_with(|| {
+        let mem = vga::memory::Memory::from_bytes(unsafe {
+            core::slice::from_raw_parts(
+                VGA_USER_VRAM_BASE as usize as *const core::sync::atomic::AtomicU8,
+                4 * 65536,
+            )
+        });
+        alloc::boxed::Box::new(vga::scanout::Scanout::new(state, mem, p.fmt, now_ns))
+    });
+    // Reserve enough for the largest legacy VGA mode (720x480).
+    scanout.reserve(720 * 480, &mut p.front);
+    let Some(mode) = scanout.advance_sync(now_ns, &mut p.front) else {
+        return;
+    };
+    let (w, h) = vga::dimensions(mode);
+    let bytes = w
+        .saturating_mul(h)
+        .saturating_mul(usize::from(p.fmt.bytes_per_pixel));
+    let cap = dos_abi::DOS_SURFACE_PAGES * 4096;
+    if bytes == 0 || bytes > cap || p.front.len() < bytes {
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            p.front.as_ptr(),
+            dos_abi::DOS_SURFACE_VA as usize as *mut u8,
+            bytes,
+        );
+    }
+    let rc = os_syscall5(
         dos_abi::SYS_DISPLAY,
         dos_abi::DISPLAY_SURFACE_PRESENT,
         w as u32,
@@ -1965,4 +2084,122 @@ pub(crate) fn tick_present(now_ns: u64) {
         0,
         0,
     );
+    if rc != 0 {
+        p.surface_mapped = false;
+        p.active = false;
+    } else {
+        p.active = true;
+    }
+}
+
+/// Schedule the next legacy VGA scanout tick at a fixed post-retrace scanline
+/// (`retrace_end + 16`), well away from `retrace_start` so guest VSync-to-PIT
+/// calibration loops never experience timer jitter on the VSync edge.
+fn next_vga_tick_ns(state: &vga::VgaState, now_ns: u64) -> u64 {
+    let t = state.timing();
+    let fc = t.frame_clocks();
+    if fc == 0 || t.horizontal_total == 0 || t.vertical_total == 0 {
+        return now_ns.saturating_add(VGA_PRESENT_PERIOD_NS);
+    }
+    let target_line = u64::from(t.retrace_end.saturating_add(16) % t.vertical_total);
+    let target_in_frame = target_line * u64::from(t.horizontal_total);
+    let clock = t.clock_at(now_ns);
+    let cur_frame = clock / fc;
+    let in_frame = clock % fc;
+    let next_clock = if in_frame < target_in_frame {
+        cur_frame * fc + target_in_frame
+    } else {
+        (cur_frame + 1) * fc + target_in_frame
+    };
+    t.time_at(next_clock).max(now_ns.saturating_add(1_000_000))
+}
+
+/// Before a DAC palette or CRTC register write, advance the beam-driven
+/// `Scanout` up to `now_ns` so scanlines already swept by the virtual beam
+/// capture the pre-write palette/CRTC state (e.g. Pinball Fantasies' timed
+/// mid-screen palette switch). `is_dac_data` (`0x3C9`) is coalesced over 500 µs
+/// so a multi-color `0x3C8` + `768×0x3C9` upload flushes once before byte 0
+/// without stalling the guest beam mid-upload.
+pub(crate) fn flush_beam_before_palette(now_ns: u64, is_dac_data: bool) {
+    if !is_emulated_vga() || crate::voodoo::is_presenting() {
+        return;
+    }
+    static mut LAST_FLUSH_NS: u64 = 0;
+    unsafe {
+        if is_dac_data && now_ns.saturating_sub(LAST_FLUSH_NS) < 500_000 {
+            return;
+        }
+        LAST_FLUSH_NS = now_ns;
+    }
+    let regs = unsafe { &*(VGA_USER_REGS_BASE as *const vga::registers::Registers) };
+    let state = vga::VgaState::from_static_registers(regs);
+    if state.vbe_mode().is_some() {
+        return;
+    }
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(VGA_PRESENTER) };
+    advance_legacy_scanout(p, &state, now_ns);
+    p.last_present_ns = next_vga_tick_ns(&state, now_ns);
+}
+
+/// Render the emulated VGA/VBE registers + VRAM into `DOS_SURFACE_VA` at up to
+/// 60 Hz and publish it via `DISPLAY_SURFACE_PRESENT`. Stands down when native
+/// VGA or Voodoo owns the display.
+pub(crate) fn tick_present(now_ns: u64) {
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(VGA_PRESENTER) };
+    if !is_emulated_vga() || crate::voodoo::is_presenting() {
+        if p.active && !is_emulated_vga() {
+            p.active = false;
+            p.scanout = None;
+            let _ = os_syscall5(
+                dos_abi::SYS_DISPLAY,
+                dos_abi::DISPLAY_SURFACE_PRESENT,
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+        return;
+    }
+    if p.last_present_ns != 0 && now_ns < p.last_present_ns {
+        return;
+    }
+    p.last_present_ns = now_ns.saturating_add(VGA_PRESENT_PERIOD_NS);
+    let regs = unsafe { &*(VGA_USER_REGS_BASE as *const vga::registers::Registers) };
+    let state = vga::VgaState::from_static_registers(regs);
+    if state.vbe_mode().is_none() {
+        advance_legacy_scanout(p, &state, now_ns);
+        let end_ns = crate::burst::dos_chipset_now_ns();
+        let render_ns = end_ns.saturating_sub(now_ns);
+        let min_next = end_ns.saturating_add(render_ns.saturating_mul(2));
+        p.last_present_ns = next_vga_tick_ns(&state, end_ns).max(min_next);
+        return;
+    }
+    if !p.ensure_surface() {
+        return;
+    }
+    let Some(mode) = state.classify_mode() else {
+        return;
+    };
+    let (_, h) = vga::dimensions(mode);
+    let Some((w, h)) = render_rows(p, &state, mode, now_ns, 0, h) else {
+        return;
+    };
+    let rc = os_syscall5(
+        dos_abi::SYS_DISPLAY,
+        dos_abi::DISPLAY_SURFACE_PRESENT,
+        w as u32,
+        h as u32,
+        0,
+        0,
+    );
+    let end_ns = crate::burst::dos_chipset_now_ns();
+    let render_ns = end_ns.saturating_sub(now_ns);
+    p.last_present_ns = end_ns.saturating_add(render_ns.saturating_mul(2).max(VGA_PRESENT_PERIOD_NS));
+    if rc != 0 {
+        p.surface_mapped = false;
+        p.active = false;
+        return;
+    }
+    p.active = true;
 }

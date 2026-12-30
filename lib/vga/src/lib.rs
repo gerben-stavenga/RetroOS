@@ -1878,6 +1878,18 @@ impl VgaState {
         }
     }
 
+    pub fn from_register_file(registers: registers::RegisterFile) -> Self {
+        Self {
+            planes: alloc::vec::Vec::new(),
+            registers,
+            scanout_frame: u64::MAX,
+            scanout_start: 0,
+            panning_frame: u64::MAX,
+            scanout_pan: 0,
+            ac_pas_valid: true,
+        }
+    }
+
     pub fn from_static_registers(regs: &'static registers::Registers) -> Self {
         Self {
             planes: alloc::vec::Vec::new(),

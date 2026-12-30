@@ -49,8 +49,8 @@ fn user_surface_display_tick<A: crate::Core>(
         return true;
     }
     let display = external.or(match &mut pc.vga {
-        DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => Some(display),
-        DosVideo::Vga(_) | DosVideo::Fullscreen(FullscreenVga::Native(..)) => None,
+        DosVideo::Fullscreen(FullscreenVga::Surface(_, display)) => Some(display),
+        DosVideo::Detached(_) | DosVideo::Fullscreen(FullscreenVga::Native(..)) => None,
     });
     if let Some(display) = display {
         if display.is_host() {
@@ -176,6 +176,7 @@ pub fn display_tick<A: crate::Core>(
     machine: &mut A,
     bios: &mut crate::kernel::bios_display::BiosDisplayWorkspace<A>,
     pc: &mut PcMachine,
+    runtime: &mut super::DosRuntime,
     _regs: &Regs,
     now_ns: u64,
     mut external: Option<&mut crate::kernel::display::Display>,
@@ -200,17 +201,18 @@ pub fn display_tick<A: crate::Core>(
         let handoff = super::machine::vga::release_fullscreen(&mut pc.vga, machine, &mut *bios);
         let display = handoff.into_voodoo_surface(machine, &mut *bios);
         pc.vga.map(|vga| match vga {
-            DosVideo::Vga(vga) => (
-                DosVideo::Fullscreen(FullscreenVga::Emulated(vga, display)),
+            DosVideo::Detached(snapshot) => (
+                DosVideo::Fullscreen(FullscreenVga::Surface(snapshot, display)),
                 (),
             ),
             DosVideo::Fullscreen(_) => unreachable!("user surface display detach left fullscreen VGA active"),
         });
+        super::planar::install(machine, &pc.vga, runtime);
     }
 
     if let Some((_, surface)) = pc.user_surface.as_ref().filter(|(_, s)| s.active()) {
         let display = external.as_deref_mut().or(match &mut pc.vga {
-            DosVideo::Fullscreen(FullscreenVga::Emulated(_, display)) => Some(display),
+            DosVideo::Fullscreen(FullscreenVga::Surface(_, display)) => Some(display),
             _ => None,
         });
         if let Some(display) = display {

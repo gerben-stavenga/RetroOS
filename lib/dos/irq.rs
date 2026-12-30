@@ -158,7 +158,9 @@ fn current_side(regs: &Regs) -> Side {
 /// when they move it earlier); only the kernel's wake-up differs.
 pub(crate) fn wake_deadline(chip: &mut pc_chipset::PcChipset, regs: &mut Regs, now_ns: u64) -> u64 {
     let audio = crate::audio::next_deadline_ns(now_ns);
-    let devices = chip.next_deadline_ns().min(audio);
+    let vga = crate::video::next_deadline_ns(now_ns);
+    let periodic = audio.min(vga);
+    let devices = chip.next_deadline_ns().min(periodic);
     chip.set_armed_deadline_ns(devices);
     let waiting = chip.vpic.peek().is_some() || mouse_cb_due();
     if !waiting {
@@ -170,7 +172,7 @@ pub(crate) fn wake_deadline(chip: &mut pc_chipset::PcChipset, regs: &mut Regs, n
         if can_nest(&dos_data().locked_stack) { now_ns } else { devices }
     } else {
         regs.frame.rflags |= u64::from(eflags::VIP_FLAG);
-        audio
+        periodic
     }
 }
 
@@ -928,6 +930,7 @@ fn poll_event_ring(
     now_ns: u64,
 ) -> u32 {
     let ring = &mut dos_runtime().event_ring;
+    crate::audio::tick(now_ns, &mut chip.vpic);
     crate::voodoo::tick_vblank(now_ns);
     crate::video::tick_present(now_ns);
     while let Some((kind, payload)) = ring.pop64() {

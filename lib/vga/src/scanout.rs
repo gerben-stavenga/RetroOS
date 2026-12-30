@@ -73,6 +73,17 @@ impl Scanout {
     /// Process all phases through `now`, swapping only a completed active image
     /// into front. Registers are read at their hardware latch/fetch phases.
     pub fn advance(&mut self, now: u64, front: &mut Vec<u8>, mut checkpoint: impl FnMut()) -> Option<VgaMode> {
+        self.advance_inner(now, front, false, &mut checkpoint)
+    }
+
+    /// Single-threaded variant for Ring-3 `DOS.DLL`: registers cannot mutate
+    /// while this call runs, so `legacy_frame` and palette sync are hoisted out
+    /// of the per-row loop (cutting per-frame overhead by ~10x).
+    pub fn advance_sync(&mut self, now: u64, front: &mut Vec<u8>) -> Option<VgaMode> {
+        self.advance_inner(now, front, true, &mut || {})
+    }
+
+    fn advance_inner(&mut self, now: u64, front: &mut Vec<u8>, single_threaded: bool, checkpoint: &mut impl FnMut()) -> Option<VgaMode> {
         let timing = self.device.timing();
         if timing != self.beam.timing() {
             self.beam.reprogram(timing, now);
@@ -82,21 +93,29 @@ impl Scanout {
         // the incomplete image and start at the next frame, rather than invent
         // many old frames from current memory or starve the guest catching up.
         let frame_ns = timing.time_at(timing.frame_clocks());
-        if now.saturating_sub(self.last_ns) > frame_ns {
+        if now.saturating_sub(self.last_ns) > frame_ns.saturating_mul(2) {
             self.beam = Sequencer::new(timing, now);
             self.collecting = false;
         }
         self.last_ns = now;
         let mut completed = None;
+        let mut cached_frame: Option<(VgaMode, Frame<'_>)> = None;
         while let Some(event) = self.beam.next_row_event(now, PHASES, timing.vertical_display, self.row_step()) {
             match event.phase {
-                Phase::RetraceStart => { self.device.latch_display_start(event.frame + 1); }
-                Phase::RetraceEnd => { self.device.latch_pixel_pan(event.frame + 1); }
+                Phase::RetraceStart => {
+                    self.device.latch_display_start(event.frame + 1);
+                    cached_frame = None;
+                }
+                Phase::RetraceEnd => {
+                    self.device.latch_pixel_pan(event.frame + 1);
+                    cached_frame = None;
+                }
                 Phase::FrameStart => {
                     self.mode = self.device.classify_mode();
                     self.rows = 0;
                     self.split = usize::MAX;
                     self.collecting = false;
+                    cached_frame = None;
                     if let Some(mode) = self.mode {
                         let (w, h) = dimensions(mode);
                         let bytes = w * h * usize::from(self.format.bytes_per_pixel) + PACKED_ROW_PADDING;
@@ -129,26 +148,50 @@ impl Scanout {
                     let stride = w * usize::from(self.format.bytes_per_pixel);
                     let row_start = row * stride;
                     let row_end = (row + 1) * stride;
-                    let seq0 = self.device.vram_seq.get();
-                    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-                    let mut clean = (seq0 & 1) == 0;
-                    if clean {
-                        let mem = self.memory.as_memory();
-                        let mut frame = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
-                        frame.line_compare = self.split;
-                        if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
-                            self.pal.sync_vbe(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
-                        } else {
-                            self.pal.sync(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
-                        }
-                        self.pal.sync_planar(&frame.ac);
-                        render_row_packed(&frame, row, &self.pal,
+                    if single_threaded {
+                        let frame = match cached_frame.as_mut() {
+                            Some((m, f)) if *m == mode => {
+                                f.line_compare = self.split;
+                                f
+                            }
+                            _ => {
+                                let mem = self.memory.as_memory();
+                                let mut f = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
+                                f.line_compare = self.split;
+                                if matches!(f.mode, VgaMode::LinearSvga { .. }) {
+                                    self.pal.sync_vbe(&f.palette, f.dac_mask, self.format, &mut self.palette);
+                                } else {
+                                    self.pal.sync(&f.palette, f.dac_mask, self.format, &mut self.palette);
+                                }
+                                self.pal.sync_planar(&f.ac);
+                                cached_frame = Some((mode, f));
+                                &mut cached_frame.as_mut().unwrap().1
+                            }
+                        };
+                        render_row_packed(frame, row, &self.pal,
                             &mut self.back[row_start..row_end + PACKED_ROW_PADDING]);
+                    } else {
+                        let seq0 = self.device.vram_seq.get();
                         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-                        clean = self.device.vram_seq.get() == seq0;
-                    }
-                    if !clean && front.len() >= row_end {
-                        self.back[row_start..row_end].copy_from_slice(&front[row_start..row_end]);
+                        let mut clean = (seq0 & 1) == 0;
+                        if clean {
+                            let mem = self.memory.as_memory();
+                            let mut frame = legacy_frame(&self.device, mem, mode, (now / 250_000_000).is_multiple_of(2));
+                            frame.line_compare = self.split;
+                            if matches!(frame.mode, VgaMode::LinearSvga { .. }) {
+                                self.pal.sync_vbe(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
+                            } else {
+                                self.pal.sync(&frame.palette, frame.dac_mask, self.format, &mut self.palette);
+                            }
+                            self.pal.sync_planar(&frame.ac);
+                            render_row_packed(&frame, row, &self.pal,
+                                &mut self.back[row_start..row_end + PACKED_ROW_PADDING]);
+                            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+                            clean = self.device.vram_seq.get() == seq0;
+                        }
+                        if !clean && front.len() >= row_end {
+                            self.back[row_start..row_end].copy_from_slice(&front[row_start..row_end]);
+                        }
                     }
                     self.rows += 1;
                     if self.rows == h {

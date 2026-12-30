@@ -16,6 +16,7 @@ use crate::irq::{USER_PF_CTX_DATA, dos_runtime, fallback_now_ns};
 use crate::{SYS_MMAP_PHYS, SYS_MPROTECT, SYS_MUNMAP, SYS_SIGRETURN, ldt_read_sel, os_syscall3, os_syscall5};
 
 const LOOKAHEAD: usize = 32;
+const PF_MAX_WORK: usize = 16384;
 
 fn build_segments(regs: &Regs) -> Segments {
     if regs.flags32() & VM_FLAG != 0 {
@@ -394,6 +395,9 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
                 Err(()) => return Err(Stop::DebugOrInterrupt),
             }
         }
+        if matches!(port, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
+            crate::video::flush_beam_before_palette(dos_chipset_now_ns(), port == 0x3C9);
+        }
         if self.vga_regs.vga_out(port, value as u16, word) {
             self.sequential = self.vga_regs.sequential_write();
             self.single_plane = single_plane(self.vga_regs, self.sequential);
@@ -416,7 +420,6 @@ impl<'a> interpreter::CpuBus for DosBus<'a> {
         if (0x3C0..=0x3DF).contains(&port) {
             if port == 0x3DA && size == IoSize::Byte {
                 let now_ns = dos_chipset_now_ns();
-                crate::video::tick_present(now_ns);
                 if now_ns >= self.armed_deadline_ns {
                     return Err(Stop::DebugOrInterrupt);
                 }
@@ -815,8 +818,13 @@ pub(crate) fn handle_string_io(
                 if (0x3F8..=0x3FF).contains(&p) {
                     crate::uart::write(p - 0x3F8, b);
                 } else if crate::audio::port_out(p, b, now_ns, &mut chipset.vpic).is_some() {
-                } else if !vga_regs.vga_out(p, u16::from(b), false) {
-                    let _ = chipset.port_out_full(p, b, now_ns);
+                } else {
+                    if matches!(p, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
+                        crate::video::flush_beam_before_palette(now_ns, p == 0x3C9);
+                    }
+                    if !vga_regs.vga_out(p, u16::from(b), false) {
+                        let _ = chipset.port_out_full(p, b, now_ns);
+                    }
                 }
             }
         } else {
@@ -1108,6 +1116,9 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
             _ => decline_user_frame(),
         };
         let vga_regs = unsafe { &*(VGA_USER_REGS_BASE as *const planar::Registers) };
+        if matches!(port, 0x3C6 | 0x3C8 | 0x3C9 | 0x3D5) {
+            crate::video::flush_beam_before_palette(dos_chipset_now_ns(), port == 0x3C9);
+        }
         if !vga_regs.vga_out(port, regs.rax as u16, word) {
             let may_transition = matches!(port, 0x3C4 | 0x3C5);
             let seq = if may_transition {
@@ -1173,7 +1184,6 @@ pub(crate) extern "C" fn dos_user_pf_run() -> ! {
         u64::MAX
     };
     let mut bus = DosBus::new().with_timer_deadline(armed_deadline_ns);
-    const PF_MAX_WORK: usize = 16384;
 
     // If a single-step (VIF learning, SB probe, or client TF) landed on a
     // trapped planar VGA instruction, strip TF for this one emulated

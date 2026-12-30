@@ -3229,8 +3229,7 @@ pub(crate) fn handle_exec<A: crate::Core>(
     let exec_vga = match format {
         exec::BinaryFormat::Elf | exec::BinaryFormat::Lx | exec::BinaryFormat::Ne
             | exec::BinaryFormat::Pe => exec::ExecVga::None,
-        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::Vga(
-            crate::kernel::bios_display::EmulatedVga::initial_mode3())),
+        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::detached()),
     };
     if let Err(err) = exec::init_thread(machine, threads, tid, buffer, &path, args, cmdtail, env, cwd,
         personality_name, policy, exec_vga) {

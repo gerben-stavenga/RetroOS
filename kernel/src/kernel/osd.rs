@@ -688,25 +688,15 @@ pub fn refresh_windows<A: crate::Core>(
     let old_count = WINDOW_COUNT.load(Ordering::Relaxed);
     let old_fullscreen = CURRENT_FULLSCREEN.load(Ordering::Relaxed);
     let mut changed = old_fullscreen != fullscreen;
-    let video_mode = threads.get(focused).and_then(|thread| match &thread.personality {
-        thread::Personality::Dos(dos) => dos.pc.vga.emulated()
-            .and_then(|vga| vga.state.current_mode()),
+    let video = threads.get(focused).and_then(|thread| match &thread.personality {
+        thread::Personality::Dos(dos) => dos.pc.user_surface.as_ref()
+            .filter(|(_, s)| s.active())
+            .map(|(_, s)| {
+                let (w, h) = s.dimensions();
+                (7, w as u32, h as u32, 32)
+            }),
         _ => None,
-    });
-    let video = match video_mode {
-        None => (0, 0, 0, 0),
-        Some(vga::VgaMode::Text { cols, rows, cell_w, cell_h }) =>
-            (1, u32::from(cols), u32::from(rows), u32::from(cell_w) << 8 | u32::from(cell_h)),
-        Some(vga::VgaMode::Mode13h) => (2, 320, 200, 0),
-        Some(vga::VgaMode::Cga4) => (3, 320, 200, 4),
-        Some(vga::VgaMode::Cga2) => (4, 640, 200, 2),
-        Some(vga::VgaMode::Planar16 { w, h, row_bytes }) =>
-            (5, u32::from(w), u32::from(h), u32::from(row_bytes)),
-        Some(vga::VgaMode::ModeX { w, h, row_bytes }) =>
-            (6, u32::from(w), u32::from(h), u32::from(row_bytes)),
-        Some(vga::VgaMode::LinearSvga { w, h, bpp, .. }) =>
-            (7, u32::from(w), u32::from(h), u32::from(bpp)),
-    };
+    }).unwrap_or((0, 0, 0, 0));
     for (counter, value) in [
         (&VIDEO_KIND, video.0),
         (&VIDEO_WIDTH, video.1),

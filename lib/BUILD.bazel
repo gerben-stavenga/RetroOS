@@ -100,6 +100,7 @@ rust_library(
     crate_root = "vga/src/lib.rs",
     edition = "2024",
     rustc_flags = [
+        "-Copt-level=2",
         "-Crelocation-model=static",
     ] + panic_strategy(),
     deps = [":lib", ":planar"],

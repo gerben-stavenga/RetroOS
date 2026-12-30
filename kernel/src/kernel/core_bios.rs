@@ -103,56 +103,33 @@ impl compact_fmt::Format for BiosError {
 /// but must never become runnable process state.
 pub(crate) struct FirmwareCheckpoint(Vec<u8>);
 
-/// Software VGA state owned by a DOS process (and borrowed by scanout while
-/// foreground). Each process owns its own refcounted `SharedPages` for registers
-/// and VRAM; switching processes never copies VRAM.
-pub struct EmulatedVga {
-    /// Stable device storage borrowed by the installed planar handler.
-    pub(crate) planar: vga::registers::RegisterFile,
-    /// Per-process refcounted shared VRAM backing (`VGA_USER_VRAM_BASE` / `SVGA_LFB_BASE`).
-    pub(crate) vram: Option<crate::kernel::memory::SharedPages>,
-    /// Per-process refcounted 4 KiB shared register page (`VGA_USER_REGS_BASE`).
-    pub(crate) regs_page: Option<crate::kernel::memory::SharedPages>,
-    /// Registers plus optional pre-materialization VRAM snapshot.
-    pub state: vga::VgaState,
-    /// Size of the active shared framebuffer mapping.
-    pub svga_pages: usize,
-    /// Pre-materialization SVGA framebuffer snapshot.
-    pub(crate) svga_vram: Vec<u8>,
+/// Hardware register/VRAM snapshot saved when a bare-metal `NativeVga` task
+/// loses focus, so the card can be restored when that task regains focus.
+/// Emulated VGA itself lives entirely in Ring-3 `DOS.DLL`.
+pub struct NativeVgaSnapshot {
+    pub(crate) regs_page: crate::kernel::memory::SharedPages,
+    pub(crate) vram: crate::kernel::memory::SharedPages,
 }
 
-/// A VGA paired with an output target. Native VGA intrinsically owns physical
-/// scanout, together with the process's register page, where DOS.DLL keeps
-/// the VGA/VBE registers it programs through the display driver; an emulated
-/// VGA targets a real, composited, hosted, or headless display.
+/// Foreground display ownership for a DOS process: either direct physical
+/// `NativeVga` (with its 1-page register shadow for VBE DAC sync) or a packed
+/// `Display` sink for Ring-3 `UserSurface` presentation.
 #[allow(clippy::large_enum_variant)] // Inline output ownership avoids allocation on display handoff.
 pub enum FullscreenVga {
     Native(crate::kernel::platform::NativeVga, crate::kernel::memory::SharedPages),
-    Emulated(EmulatedVga, crate::kernel::display::Display),
+    Surface(Option<NativeVgaSnapshot>, crate::kernel::display::Display),
 }
 
-/// VGA state stored by a DOS personality. A plain VGA participates in the
-/// event-loop compositor; a fullscreen VGA owns the machine's output and is
-/// the only state which can be handed from one foreground thread to another.
+/// Display ownership stored by a DOS personality. Emulated VGA lives entirely
+/// in Ring-3 `DOS.DLL`; the kernel only tracks physical display ownership and
+/// an optional bare-metal `NativeVga` suspend snapshot.
 pub enum DosVideo {
-    Vga(EmulatedVga),
+    Detached(Option<NativeVgaSnapshot>),
     Fullscreen(FullscreenVga),
 }
 
 impl DosVideo {
-    pub fn emulated(&self) -> Option<&EmulatedVga> {
-        match self {
-            Self::Vga(vga) | Self::Fullscreen(FullscreenVga::Emulated(vga, _)) => Some(vga),
-            Self::Fullscreen(FullscreenVga::Native(..)) => None,
-        }
-    }
-
-    pub fn emulated_mut(&mut self) -> Option<&mut EmulatedVga> {
-        match self {
-            Self::Vga(vga) | Self::Fullscreen(FullscreenVga::Emulated(vga, _)) => Some(vga),
-            Self::Fullscreen(FullscreenVga::Native(..)) => None,
-        }
-    }
+    pub fn detached() -> Self { Self::Detached(None) }
 
     pub fn native(&self) -> Option<&crate::kernel::platform::NativeVga> {
         match self {
@@ -183,39 +160,6 @@ impl DosVideo {
         matches!(self,
             Self::Fullscreen(FullscreenVga::Native(..))
                 if bios.native_legacy_active())
-    }
-
-}
-
-impl EmulatedVga {
-    /// Construct the conventional initial PC text display image without
-    /// publishing it into any particular guest address space.
-    pub fn initial_mode3() -> Self { Self::from_state(vga::VgaState::new_mode3(), 0) }
-
-    pub(crate) fn from_state(state: vga::VgaState, svga_pages: usize) -> Self {
-        let planar = state.registers.share();
-        Self { state, planar, vram: None, regs_page: None, svga_pages, svga_vram: Vec::new() }
-    }
-
-    pub(crate) fn vram_memory(&self) -> Option<vga::memory::Memory<'_>> {
-        self.vram.as_ref().map(|v| v.memory())
-    }
-
-    pub(crate) fn clone_for_fork(&self) -> Self {
-        let mut child = Self::from_state(self.state.clone(), self.svga_pages);
-        if let Some(live) = self.vram_memory() {
-            let state = &mut child.state;
-            if state.planes.is_empty() {
-                live.range(0, 4 * 0x10000).append_to(&mut state.planes);
-            }
-            if let Some(mode) = state.vbe_mode() {
-                let bytes = (mode.framebuffer_bytes as usize).min(live.len());
-                live.range(0, bytes).append_to(&mut child.svga_vram);
-            }
-        } else {
-            child.svga_vram = self.svga_vram.clone();
-        }
-        child
     }
 }
 
@@ -1895,24 +1839,6 @@ mod nvidia_tests {
     fn surface() -> vga::VbeMode {
         vga::VbeMode { number: 0x101, width: 640, height: 480, bpp: 8, linear: true,
             framebuffer_bytes: 640 * 480 * 2 }
-    }
-
-    #[test]
-    fn mode_changes_keep_the_installed_register_page_and_fork_gets_its_own() {
-        let device = EmulatedVga::initial_mode3();
-        let installed = device.planar.share();
-        assert!(installed.same_device(&device.state.registers));
-        device.state.set_display(vga::Display::SvgaVbe { mode: surface() });
-        assert_eq!(installed.enabled.get(), 0);
-        assert_eq!(installed.vbe_mode(), Some(surface()));
-        device.state.set_display(vga::Display::Vga);
-        assert!(installed.same_device(&device.state.registers));
-        assert_eq!(installed.enabled.get(), 1);
-        let child = device.clone_for_fork();
-        assert!(!installed.same_device(&child.planar));
-        assert!(child.planar.same_device(&child.state.registers));
-        child.planar.seq.set(2, 7);
-        assert_ne!(installed.seq.get(2), 7);
     }
 
     #[test]

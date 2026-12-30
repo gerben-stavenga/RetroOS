@@ -62,7 +62,7 @@ impl Registers {
 
 /// Keep synthesizing this long after the last data-register write even with
 /// all envelopes released — drivers pause between notes and between songs.
-const HANGOVER_MS: u64 = 2_000;
+const HANGOVER_NS: u64 = 2_000_000_000;
 
 /// Ceiling on queued-but-unapplied register writes (see `pending`). Deep
 /// enough for any real driver's init burst (a full 22-register instrument
@@ -111,8 +111,8 @@ pub struct Fm {
     /// detection stub had: bits 1-2 stay 0, which is also the "I am an OPL3"
     /// answer type probes look for.
     status: u8,
-    /// `get_ticks()` at the last data-register write (activity hangover).
-    last_write_ms: u64,
+    /// `now` (ns) at the last data-register write (activity hangover).
+    last_write_ns: u64,
     /// Native-frame accumulator for the foreign-rate pull in `mix`.
     mix_acc: u32,
     /// Last native frame generated (zero-order hold for `mix`).
@@ -148,7 +148,7 @@ impl Fm {
             chip: (!native).then(|| Opl3Chip::new_boxed(NATIVE_RATE)),
             registers: Registers { values: [None; 512], index: 0 },
             status: 0,
-            last_write_ms: now,
+            last_write_ns: now,
             mix_acc: 0,
             hold: (0, 0),
             pending: alloc::collections::VecDeque::new(),
@@ -191,7 +191,7 @@ impl Fm {
                 // detection/init traffic: a probe alone must not start a
                 // (silent) stream.
                 if (index & 0xFF) >= 0x20 {
-                    self.last_write_ms = now;
+                    self.last_write_ns = now;
                 }
                 if index == 0x004 {
                     // Timer control: bit7 = reset status/IRQ; bit0/1 = start
@@ -225,7 +225,7 @@ impl Fm {
     /// sounding, or the driver wrote recently (between-notes hangover).
     /// The mixer pump keeps the canonical stream open while this holds.
     pub fn audible(&self, now: u64) -> bool {
-        self.mixing() || now.saturating_sub(self.last_write_ms) < HANGOVER_MS
+        self.mixing() || now.saturating_sub(self.last_write_ns) < HANGOVER_NS
     }
 }
 

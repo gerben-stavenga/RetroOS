@@ -1,22 +1,24 @@
-//! Minimal `SYS_MMAP`-backed heap allocator for Ring-3 `DOS.DLL` (used by
-//! `sound::*` audio cards: GUS 1 MiB DRAM, OPL3, Sound Blaster, MIDI synth).
+//! Minimal static `.bss`-backed bump allocator for Ring-3 `DOS.DLL` (used by
+//! `sound::*` audio cards: GUS 1 MiB DRAM, OPL3, Sound Blaster, MIDI synth,
+//! and `voodoo::Card`).
 //!
-//! Lazily maps 64 KiB chunks out of `0xBDA0_0000..0xBE00_0000` (6 MiB) so DOS
-//! programs that never touch audio pay zero pages.
+//! Because the kernel maps `DOS.DLL`'s `.bss` pages as COW of a single shared
+//! zero page, untouched pages consume zero physical RAM until written, and the
+//! PE linker guarantees this buffer cannot collide with any fixed VA mapping.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
-use crate::{SYS_MMAP, os_syscall5};
+const HEAP_SIZE: usize = 6 * 1024 * 1024;
 
-const HEAP_BASE: usize = 0xBDA0_0000;
-const HEAP_LIMIT: usize = 0xBE00_0000;
-const CHUNK_SIZE: usize = 64 * 1024;
+#[repr(align(4096))]
+struct HeapStorage([u8; HEAP_SIZE]);
+
+static mut HEAP_STORAGE: HeapStorage = HeapStorage([0; HEAP_SIZE]);
 
 struct BumpHeap {
     cursor: usize,
-    mapped_end: usize,
 }
 
 struct DosAlloc(UnsafeCell<BumpHeap>);
@@ -25,35 +27,23 @@ struct DosAlloc(UnsafeCell<BumpHeap>);
 unsafe impl Sync for DosAlloc {}
 
 #[global_allocator]
-static ALLOC: DosAlloc = DosAlloc(UnsafeCell::new(BumpHeap {
-    cursor: HEAP_BASE,
-    mapped_end: HEAP_BASE,
-}));
+static ALLOCATOR: DosAlloc = DosAlloc(UnsafeCell::new(BumpHeap { cursor: 0 }));
 
 unsafe impl GlobalAlloc for DosAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let heap = unsafe { &mut *self.0.get() };
+        let h = unsafe { &mut *self.0.get() };
         let align = layout.align().max(8);
         let size = layout.size().max(1);
-        let start = (heap.cursor + align - 1) & !(align - 1);
-        let Some(end) = start.checked_add(size) else { return null_mut(); };
-        if end > HEAP_LIMIT {
+        let start = (h.cursor + align - 1) & !(align - 1);
+        let Some(end) = start.checked_add(size) else {
+            return null_mut();
+        };
+        if end > HEAP_SIZE {
             return null_mut();
         }
-        if end > heap.mapped_end {
-            let grow = ((end - heap.mapped_end) + CHUNK_SIZE - 1) & !(CHUNK_SIZE - 1);
-            let grow = grow.min(HEAP_LIMIT - heap.mapped_end);
-            let rc = os_syscall5(SYS_MMAP, heap.mapped_end as u32, grow as u32, 3, u32::MAX, 0);
-            if (rc as u32) != heap.mapped_end as u32 {
-                return null_mut();
-            }
-            heap.mapped_end += grow;
-        }
-        heap.cursor = end;
-        start as *mut u8
+        h.cursor = end;
+        unsafe { (*core::ptr::addr_of_mut!(HEAP_STORAGE)).0.as_mut_ptr().add(start) }
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // Long-lived device allocations live for the lifetime of the DOS process.
-    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
 }

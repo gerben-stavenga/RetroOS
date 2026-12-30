@@ -5,7 +5,7 @@
 //! physical hardware.
 
 use crate::Regs;
-use crate::kernel::dos::{dos, machine, DosState};
+use crate::kernel::dos::{dos, DosState};
 use crate::kernel::platform::SharedPages;
 use super::Bda;
 
@@ -97,8 +97,7 @@ pub(in crate::kernel::dos) fn install_codepage_font<A: crate::Core>(
         call.rcx = 256;
         display.cap_mut().bios_font_call(machine, bios_display, &mut call, Some(font)).is_ok()
     } else {
-        machine::vga::bios_load_font(&mut dos.pc.vga, 0, 0, font, height);
-        machine::vga::bios_load_font(&mut dos.pc.vga, 1, 0, font, height);
+        // Ring-3 DOS.DLL loads the mapped custom font into its own emulated VGA plane 2.
         true
     };
     if installed {

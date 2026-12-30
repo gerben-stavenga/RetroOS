@@ -125,6 +125,44 @@ pub(crate) fn map_cached_private<A: Core>(machine: &mut A, vpage: usize, frame: 
         Attributes::default().with_executable(executable))])
 }
 
+static ZERO_PAGE: spin::Once<phys_mm::Page> = spin::Once::new();
+
+fn zero_page() -> &'static OwnedPage {
+    ZERO_PAGE
+        .call_once(|| {
+            let frame = phys_mm::alloc_phys_page().expect("out of physical memory for zero page");
+            super::platform::write_physical_frame(frame.number(), 0, &[0u8; 4096]);
+            frame
+        })
+        .as_owned()
+}
+
+/// Map `count` zero-filled pages at `[vpage, vpage + count)` backed by a single
+/// shared zero frame (COW when `writable`, RO otherwise) so untouched `.bss`
+/// consumes no private physical frames until written.
+pub(crate) fn install_zero_pages<A: Core>(
+    machine: &mut A,
+    vpage: usize,
+    count: usize,
+    writable: bool,
+    executable: bool,
+) {
+    if count == 0 {
+        return;
+    }
+    let access = if writable { Access::CopyOnWrite } else { Access::ReadOnly };
+    let attrs = Attributes::default().with_executable(executable);
+    let mapping = PageMapping::owned(zero_page(), access, attrs);
+    let batch = [mapping; 64];
+    let mut done = 0;
+    while done < count {
+        let chunk = (count - done).min(batch.len());
+        install(machine, page(vpage + done), &batch[..chunk])
+            .expect("cannot install zero COW pages");
+        done += chunk;
+    }
+}
+
 /// Allocate fresh private physical frames, populate each 4 KiB page via `fill`,
 /// and install them into the user address space at `[vpage, vpage + count)`.
 pub(crate) fn install_private_pages<A: Core>(

@@ -2830,17 +2830,11 @@ pub(crate) fn handle_fork_exec<A: crate::Core>(
                 .pc
                 .vga
                 .clone_detached_for_child()
-                .unwrap_or_else(|| {
-                    crate::kernel::bios_display::DosVideo::Vga(
-                        crate::kernel::bios_display::EmulatedVga::initial_mode3(),
-                    )
-                });
+                .unwrap_or_else(crate::kernel::bios_display::DosVideo::detached);
             crate::kernel::dos::snapshot_retained_surface(machine, parent, vcpu);
             exec::ExecVga::Dos(vga)
         }
-        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::Vga(
-            crate::kernel::bios_display::EmulatedVga::initial_mode3(),
-        )),
+        _ => exec::ExecVga::Dos(crate::kernel::bios_display::DosVideo::detached()),
     };
 
     // Reserve a child record, then COW the live address space into the parent
@@ -3302,13 +3296,18 @@ pub(crate) fn dump_interrupted_thread<A: crate::Core>(
 /// service bit (a higher-priority pending line is blocked by it) or a
 /// requested-but-masked line.
 fn dump_virtual_hw<A: crate::Core>(machine: &mut A, dos: &thread::DosState<A>) {
+    let (surf_w, surf_h) = dos.pc.user_surface.as_ref().map_or((0, 0), |(_, s)| s.dimensions());
+    let bda_mode = crate::kernel::dos::Bda::video_mode(&dos.low_mem);
     crate::compact_dbg_println!(
-        "[DBG] irq_lines irr={:#06x} now={} next_timer_ns={} event_deferred={} mouse_q={}",
+        "[DBG] irq_lines irr={:#06x} now={} next_timer_ns={} event_deferred={} mouse_q={} bda_mode={:#04x} surf={}x{}",
         dos.pc.irq_lines.irr_mask(),
         machine.now(),
         dos.pc.next_timer_ns,
         dos.pc.event_deferred as u8,
         dos.pc.has_mouse() as u8,
+        bda_mode,
+        surf_w,
+        surf_h,
     );
     {
         let f1 = dos.low_mem.read_u8(0x0417);

@@ -157,6 +157,7 @@ pub(super) fn timed_event(now: u64, kind: u32, value: u32) {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn record_device_entries(details: [[u32; 4]; 7]) {
     let mut entries = DEVICE_ENTRIES.lock();
     for (kind, [calls_lo, calls_hi, cycles_lo, cycles_hi]) in details.into_iter().enumerate() {

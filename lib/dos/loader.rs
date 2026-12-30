@@ -434,6 +434,7 @@ pub(crate) extern "C" fn boot_load(out: &mut [u32; 5]) {
 
     crate::ensure_dll_init();
     crate::gp::install();
+    crate::video::init_emulated_vga();
     if reset_mcb {
         // Initial process boot: initialize DOS LowMem tables + fresh MCB chain.
         init_dos_lowmem(heap_start);
@@ -1124,6 +1125,7 @@ pub(crate) fn exec_int21_4b(
         if pid == 0 {
             forked = true;
             unsafe { IN_FORKED_SESSION = true; }
+            crate::video::init_emulated_vga();
         }
     }
 

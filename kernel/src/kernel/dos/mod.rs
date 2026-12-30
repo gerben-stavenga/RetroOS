@@ -75,8 +75,7 @@ pub(super) fn enter_user_irq<A: crate::Core>(machine: &mut A, regs: &mut Regs, o
 
 pub use machine::vsb::SbDevice;
 pub(crate) use machine::vga::release_fullscreen;
-pub(crate) use machine::vga::{scanout_epoch};
-use crate::kernel::bios_display::{DosVideo, EmulatedVga};
+use crate::kernel::bios_display::DosVideo;
 /// FS-layout policy: DOS C: → this VFS subtree. Set once at boot from
 /// BootConfig.c_root; read by the DN/CONFIG launch paths.
 pub use dfs::{c_root, set_c_root};
@@ -337,8 +336,20 @@ impl<A: crate::Core> DosState<A> {
         comm.map_both(machine, (dos::dos_dll_header().ipc_page as usize) >> 12);
         let mut ldt = fresh_ldt();
         ldt.copy_from_slice(&self.ldt[..]);
-        let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
+        let vga = DosVideo::detached();
         let mut pc = machine::PcMachine::new_boxed(machine, vga);
+        if let Some(parent_vram) = self.pc.vram_pool.as_ref() {
+            let vram_pages = parent_vram.bytes().len() >> 12;
+            let child_vram = crate::kernel::platform::SharedPages::allocate(vram_pages);
+            for p in 0..vram_pages {
+                let off = p << 12;
+                parent_vram.copy_from(off, &mut tmp);
+                child_vram.copy_to(off, &tmp);
+            }
+            child_vram.map(machine, (dos_abi::VGA_USER_VRAM_BASE as usize) >> 12, machine::vga::PLANES_LEN >> 12, true);
+            child_vram.map(machine, (dos_abi::SVGA_LFB_BASE as usize) >> 12, vram_pages, true);
+            pc.vram_pool = Some(child_vram);
+        }
         if let Some(parent_ems) = self.pc.ems.as_ref() {
             let ems_pages = parent_ems.bytes().len() >> 12;
             let child_ems = crate::kernel::platform::SharedPages::allocate(ems_pages);
@@ -997,9 +1008,19 @@ fn handle_event_inner<A: crate::Core>(
                 reflect_vm86_int_lowmem(&dos.low_mem, regs, n);
                 thread::KernelAction::Done
             } else {
+                let mut code = [0u8; 8];
+                if is_vm86 {
+                    let lin = ((regs.code_seg() as usize) << 4).wrapping_add(regs.ip32() as usize);
+                    if lin + 8 <= dos.low_mem.bytes().len() {
+                        dos.low_mem.copy_from(lin, &mut code);
+                    }
+                }
                 crate::compact_println!(
-                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} (vm86={})",
+                    "DOS: CPU exception {} at CS:EIP={:04x}:{:#x} cr2={:#x} ss:sp={:04x}:{:08x} (vm86={}) ax={:04x} bx={:04x} cx={:04x} dx={:04x} si={:04x} di={:04x} bp={:04x} ds={:04x} es={:04x} fl={:08x} code={:016X}",
                     n, regs.code_seg(), regs.ip32(), regs.cr2, regs.stack_seg(), regs.sp32(), is_vm86,
+                    regs.rax as u16, regs.rbx as u16, regs.rcx as u16, regs.rdx as u16,
+                    regs.rsi as u16, regs.rdi as u16, regs.rbp as u16,
+                    regs.ds, regs.es, regs.flags32(), u64::from_be_bytes(code),
                 );
                 // DOS termination type 02h (critical error) | low byte = vector.
                 // exit_thread copies this verbatim into parent's
@@ -1263,7 +1284,7 @@ pub fn run_init_program<A: crate::Core>(machine: &mut A, dos_template: &mut DosT
         let pc = &mut old.pc;
         pc.audio.lock().mpu_base = 0;
     }
-    let vga = DosVideo::Vga(EmulatedVga::initial_mode3());
+    let vga = DosVideo::detached();
     t.personality = thread::Personality::Dos(DosState::new_boxed(machine, vga));
     {
         let dos_state = t.dos_mut();
@@ -1351,7 +1372,7 @@ pub fn pump_fullscreen<A: crate::Core>(
     now_ns: u64,
 ) {
     debug_assert!(dos.pc.vga.is_fullscreen());
-    present::display_tick(machine, bios, &mut dos.pc, regs, now_ns, None, None);
+    present::display_tick(machine, bios, &mut dos.pc, &mut dos.runtime, regs, now_ns, None, None);
 }
 
 /// Render state-only DOS VGA through the event loop's compositor display.
@@ -1371,6 +1392,7 @@ pub fn render<A: crate::Core>(
         machine,
         bios,
         &mut dos.pc,
+        &mut dos.runtime,
         regs,
         now_ns,
         Some(display),
@@ -1530,7 +1552,7 @@ pub use dfs::configure_drive;
 // interrupt continuations as a 16-bit DOS extender.
 pub(crate) fn new_win16<A: crate::Core>(machine: &mut A, psp: u16) -> alloc::boxed::Box<DosState<A>> {
     initialize_dos_template(machine, &mut Regs::empty());
-    let mut dos = DosState::new_boxed(machine, DosVideo::Vga(EmulatedVga::initial_mode3()));
+    let mut dos = DosState::new_boxed(machine, DosVideo::detached());
     dpmi::install_kernel_ldt_slots(machine, &mut dos);
     dos.pm_dos = true;
     dos.win16_psp = Some(psp);
