@@ -81,10 +81,13 @@ fn finish_dispatch<H: Hardware<Slot = E>, E: paging::Entry>(
     execute: bool,
     force_compat: bool,
 ) -> bool {
-    if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs) == Privilege::Guest
-        && !ctx.state.supply.core.can_fault()
-    {
-        return_to_kernel(ctx, regs, KE::Irq);
+    if trap::privilege_from_raw(regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0, regs.frame.cs) == Privilege::Guest {
+        if !ctx.state.supply.core.can_fault() {
+            return_to_kernel(ctx, regs, KE::Irq);
+        } else if let Err(bad_sel) = crate::segments::validate_guest_exit(ctx, regs) {
+            regs.err_code = u64::from(bad_sel);
+            return_to_kernel(ctx, regs, KE::Exception(13));
+        }
     }
     let to_64 = toggle_mode_if_needed(ctx, regs, wide, force_compat);
     let hardware_vif = regs.frame.rflags & u64::from(eflags::VM_FLAG) != 0 && crate::cpu::vme_enabled(&ctx.hw);

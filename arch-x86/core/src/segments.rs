@@ -136,6 +136,136 @@ fn read_descriptor<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> u64 {
     ctx.hw.load::<u64>(descriptor_base(ldt).wrapping_add(offset) as usize)
 }
 
+fn descriptor_limit(desc: u64) -> u32 {
+    let mut limit = (desc as u32 & 0xffff) | ((desc >> 32) as u32 & 0xf0000);
+    if desc & (1 << 55) != 0 {
+        limit = (limit << 12) | 4095;
+    }
+    limit
+}
+
+fn valid_guest_code<H: Hardware>(ctx: &mut Core<H>, sel: u16, expect_64: bool) -> Option<u64> {
+    if sel & 3 != 3 {
+        return None;
+    }
+    let mut desc = read_descriptor(ctx, sel);
+    // In PAE mode, `GDT_USER_CS64` has P=0 until `toggle_mode_if_needed`
+    // switches to Compat mode right after validation.
+    if expect_64 && sel == arch_abi::USER_CS64 && ctx.hw.machine().caps.long_mode() {
+        desc |= 1 << 47;
+    }
+    let s = desc & (1 << 44) != 0;
+    let p = desc & (1 << 47) != 0;
+    let code = desc & (1 << 43) != 0;
+    let conforming = desc & (1 << 42) != 0;
+    let dpl = (desc >> 45) & 3;
+    let l = desc & (1 << 53) != 0;
+    let d = desc & (1 << 54) != 0;
+    if !(s && p && code && (conforming || dpl == 3)) {
+        return None;
+    }
+    // L=1 with D=1 is reserved (#GP), and 64-bit code segments are only valid
+    // on a long-mode exit (`expect_64`).
+    if l && d {
+        return None;
+    }
+    if l != expect_64 {
+        return None;
+    }
+    Some(desc)
+}
+
+fn valid_guest_stack<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> bool {
+    if sel & 3 != 3 {
+        return false;
+    }
+    let desc = read_descriptor(ctx, sel);
+    let s = desc & (1 << 44) != 0;
+    let p = desc & (1 << 47) != 0;
+    let code = desc & (1 << 43) != 0;
+    let writable = desc & (1 << 41) != 0;
+    let dpl = (desc >> 45) & 3;
+    s && p && !code && writable && dpl == 3
+}
+
+fn valid_guest_data<H: Hardware>(ctx: &mut Core<H>, sel: u16) -> bool {
+    if sel & !3 == 0 {
+        return true;
+    }
+    let desc = read_descriptor(ctx, sel);
+    let s = desc & (1 << 44) != 0;
+    let p = desc & (1 << 47) != 0;
+    let code = desc & (1 << 43) != 0;
+    let conforming = desc & (1 << 42) != 0;
+    let readable = desc & (1 << 41) != 0;
+    let dpl = (desc >> 45) & 3;
+    if !s || !p {
+        return false;
+    }
+    if code && !readable {
+        return false;
+    }
+    if (!code || !conforming) && dpl != 3 {
+        return false;
+    }
+    true
+}
+
+fn is_canonical(addr: u64) -> bool {
+    let top = addr >> 47;
+    top == 0 || top == 0x1_ffff
+}
+
+/// Validate every Ring-0 → Ring-3 exit condition that could fault in
+/// `exit_interrupt_32` (`mov gs/fs/es/ds` + `iret`) or `exit_interrupt_64`
+/// (`iretq`):
+/// - VM86: clears `ds/es/fs/gs` (overwritten by VM86 `iret` tail anyway) so
+///   `mov seg` cannot fault, and checks `EIP <= 0xFFFF`.
+/// - 64-bit: checks `CS` (`L=1, D=0, P=1, S=1, DPL=3`), canonical `RIP`,
+///   `SS`, and `ds/es/fs/gs`.
+/// - 16/32-bit protected/compat: checks `CS` (`L=0, P=1, S=1, DPL=3`),
+///   `EIP <= CS.limit`, `SS`, and `ds/es/fs/gs`.
+///
+/// Returns `Err(error_code)` (`bad_sel & !3` or `0` for `RIP`/`EIP` violations)
+/// so the caller escalates `#GP` to Ring 1 instead of faulting at CPL 0.
+pub(crate) fn validate_guest_exit<H: Hardware>(
+    ctx: &mut Core<H>,
+    regs: &mut arch_abi::Regs,
+) -> Result<(), u16> {
+    if regs.is_vm86() {
+        regs.ds = 0;
+        regs.es = 0;
+        regs.fs = 0;
+        regs.gs = 0;
+        if (regs.frame.rip as u32) > 0xffff {
+            return Err(0);
+        }
+        return Ok(());
+    }
+    let expect_64 = regs.mode() == arch_abi::UserMode::Mode64;
+    let cs = regs.frame.cs as u16;
+    let Some(cs_desc) = valid_guest_code(ctx, cs, expect_64) else {
+        return Err(cs & !3);
+    };
+    if expect_64 {
+        if !is_canonical(regs.frame.rip) {
+            return Err(0);
+        }
+    } else if (regs.frame.rip as u32) > descriptor_limit(cs_desc) {
+        return Err(0);
+    }
+    let ss = regs.frame.ss as u16;
+    if !valid_guest_stack(ctx, ss) {
+        return Err(ss & !3);
+    }
+    for sel in [regs.ds as u16, regs.es as u16, regs.fs as u16, regs.gs as u16] {
+        if !valid_guest_data(ctx, sel) {
+            return Err(sel & !3);
+        }
+    }
+    Ok(())
+}
+
 /// Toggle between protected mode and long mode (compatibility)
 ///
 /// Switches to the other mode by toggling EFER.LME and loading new page tables.

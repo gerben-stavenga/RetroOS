@@ -32,6 +32,11 @@ private lemma result_bind_ok {α β : Type} (a : α) (f : α → Result β) :
 private lemma result_bind_ok2 {α β γ : Type} (a : α) (b : β) (f : α → β → Result γ) :
     (do let (x, y) ← ok (a, b); f x y) = f a b := by rw [Std.bind_ok]; rfl
 
+private lemma result_bind_ok3 {α β γ δ : Type} (a : α) (b : β) (c : γ)
+    (f : α → β → γ → Result δ) :
+    (do let (x, y, z) ← ok (a, b, c); f x y z) = f a b c := by
+  rw [Std.bind_ok]; rfl
+
 private lemma isize_0_ne_1 : (0#isize = 1#isize) = False :=
   propext ⟨fun h => by have := congrArg IScalar.val h; scalar_tac, False.elim⟩
 
@@ -179,6 +184,9 @@ theorem dispatch_guest_pf_resolved_refines {E : Type} [EntryModel E]
     (hmode_regs :
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
+    (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw E),
+      arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+        ok (core.result.Result.Ok (), c, regs))
     (hresolve : ∀ (c : arch_x86_core.core_state.Core (GenericHw E)) (addr : Std.U64) (leg : Bool),
       GenericInv c.hw → absGenericHw c.hw = absGenericHw ctx.hw →
       c.state.paging.mode = ctx.state.paging.mode →
@@ -312,7 +320,9 @@ theorem dispatch_guest_pf_resolved_refines {E : Type} [EntryModel E]
     rw [hvm_sh]; simp only [bind_ok, lift, hvm_zero, bne_self_eq_false]
     rw [hpriv_g, result_bind_ok, hpeq_g, result_bind_ok]; simp only [↓reduceIte]
     rw [hcan1, result_bind_ok]; simp only [↓reduceIte]
-    rw [result_bind_ok2, htoggle1, result_bind_ok2]
+    rw [hvalid ctx1, result_bind_ok3]
+    simp only [result_bind_ok2]
+    rw [htoggle1, result_bind_ok2]
     simp only [hvm_zero, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2, hfl, result_bind_ok]
     cases fl <;> simp only [rflags_out, bind_ok, hpeq_g, ↓reduceIte, htime] <;> rfl
@@ -572,6 +582,9 @@ theorem dispatch_guest_np_promote_compat_refines
     (hguest_cs : (regs.frame.cs.bv &&& 3#64) = 3#64)
     (hno_vm : (regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
     (hmode_regs : arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+    (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64),
+      arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst arch_x86_core.paging.Entry64) c regs =
+        ok (core.result.Result.Ok (), c, regs))
     (htramp_phys :
       ((UScalar.cast .U64 ctx.hw.machine.trampoline_page : Std.U64).bv <<< 12) <
         (1#64 <<< ctx.hw.machine.caps.physical_bits.val))
@@ -1273,7 +1286,9 @@ theorem dispatch_guest_np_promote_compat_refines
     rw [hvm_sh]; simp only [bind_ok, lift, hvm_zero, bne_self_eq_false]
     rw [hpriv_g, result_bind_ok, hpeq_g, result_bind_ok]; simp only [↓reduceIte]
     rw [hsup_r, hcan, result_bind_ok]; simp only [↓reduceIte]
-    rw [result_bind_ok2, htoggle_all, result_bind_ok2]
+    rw [hvalid ctx_r, result_bind_ok3]
+    simp only [result_bind_ok2]
+    rw [htoggle_all, result_bind_ok2]
     simp only [hvm_zero, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
     rw [result_bind_ok2, hfl, result_bind_ok]
     cases fl <;> simp only [rflags_out, bind_ok, hpeq_g, ↓reduceIte, htime] <;> rfl
@@ -1700,6 +1715,9 @@ theorem dispatch_guest_pf_resolved_concrete {E : Type} [EntryModel E]
     (hmode_regs :
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
+    (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw E),
+      arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+        ok (core.result.Result.Ok (), c, regs))
     (hnorsvd : (regs.err_code &&& 8#u64) = 0#u64)
     (hwrite : (regs.err_code &&& 2#u64) ≠ 0#u64)
     (hnoif : EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64)
@@ -1728,7 +1746,7 @@ theorem dispatch_guest_pf_resolved_concrete {E : Type} [EntryModel E]
       GenericInv ctx'.hw ∧
       absGenericHw ctx'.hw = absGenericHw ctx.hw := by
   exact dispatch_guest_pf_resolved_refines ctx regs wide req hinv hkroot hwide hpf hcan
-    hguest_cs hno_vm hmode_regs
+    hguest_cs hno_vm hmode_regs hvalid
     (fun c addr leg hinv_c habs_c hmode_c hsup_c hcr2_c hfa_c hrefs_c hupde_c hpte_c hpdpt_c htlb_c _ => by
       -- Step 1: `addr = ctx.hw.cr2` (since `ctx.hw.cr2 < 3221225472 < 2^32`)
       have haddr_eq : addr = ctx.hw.cr2 := by
@@ -2582,6 +2600,9 @@ theorem dispatch_guest_pf_resolved_shared_concrete {E : Type} [EntryModel E]
     (hmode_regs :
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
       (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
+    (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw E),
+      arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+        ok (core.result.Result.Ok (), c, regs))
     (hnorsvd : (regs.err_code &&& 8#u64) = 0#u64)
     (hwrite : (regs.err_code &&& 2#u64) ≠ 0#u64)
     (hnoif : EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64)
@@ -2637,7 +2658,7 @@ theorem dispatch_guest_pf_resolved_shared_concrete {E : Type} [EntryModel E]
       GenericInv ctx'.hw ∧
       absGenericHw ctx'.hw = absGenericHw ctx.hw := by
   exact dispatch_guest_pf_resolved_refines ctx regs wide req hinv hkroot hwide hpf hcan
-    hguest_cs hno_vm hmode_regs
+    hguest_cs hno_vm hmode_regs hvalid
     (fun c addr leg hinv_c habs_c hmode_c hsup_c hcr2_c hfa_c hrefs_c hupde_c hpte_c hpdpt_c htlb_c
          ⟨hrf_c, htemp_c, hzf_c, his_c, hkf_c, hpml4_c, hram_ne_c⟩ => by
       -- Step 1: `addr = ctx.hw.cr2`

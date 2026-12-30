@@ -446,6 +446,9 @@ structure ArchX86RefinesArchAbi : Prop where
       (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
       ((arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
        (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true)) →
+      (∀ c : arch_x86_core.core_state.Core (GenericHw E),
+        arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+          ok (core.result.Result.Ok (), c, regs)) →
       (regs.err_code &&& 8#u64) = 0#u64 →
       (regs.err_code &&& 2#u64) ≠ 0#u64 →
       (EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64) →
@@ -484,6 +487,9 @@ structure ArchX86RefinesArchAbi : Prop where
       (regs.frame.cs.bv &&& 3#64) = 3#64 →
       (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
       arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32 →
+      (∀ c : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64),
+        arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst arch_x86_core.paging.Entry64) c regs =
+          ok (core.result.Result.Ok (), c, regs)) →
       ((UScalar.cast .U64 ctx.hw.machine.trampoline_page : Std.U64).bv <<< 12) <
         (1#64 <<< ctx.hw.machine.caps.physical_bits.val) →
       (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)).toNat < 2 ^ 20 →
@@ -521,6 +527,9 @@ structure ArchX86RefinesArchAbi : Prop where
       (regs.frame.rflags.bv &&& 0x20000#64) = 0#64 →
       ((arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
        (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true)) →
+      (∀ c : arch_x86_core.core_state.Core (GenericHw E),
+        arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+          ok (core.result.Result.Ok (), c, regs)) →
       (regs.err_code &&& 8#u64) = 0#u64 →
       (regs.err_code &&& 2#u64) ≠ 0#u64 →
       (EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64) →
@@ -967,17 +976,17 @@ theorem arch_x86_refines_arch_abi : ArchX86RefinesArchAbi where
      fun ctx regs wide hinv hkroot hwide hpf hcan hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres =>
        dispatch_guest_pf_escalates_concrete ctx regs wide hinv hkroot hwide hpf hcan
          hrcx hrdx hr1_cs hr1_vm hr1_m32 hmode hunres,
-     fun ctx regs wide req hinv hkroot hwide hpf hcan hfd0 hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern =>
+     fun ctx regs wide req hinv hkroot hwide hpf hcan hfd0 hcs hvm hmode hval hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern =>
        dispatch_guest_pf_resolved_concrete ctx regs wide req hinv hkroot hwide hpf hcan hfd0
-         hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern,
-     fun ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4_lt hpml4_0 hidt64 =>
+         hcs hvm hmode hval hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern,
+     fun ctx regs req hinv hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode hval htramp hpml4_lt hpml4_0 hidt64 =>
        dispatch_guest_np_promote_compat_refines ctx regs req hinv hkroot hpae hlong hefer0
-         hnp herr30 hcan hcs hvm hmode htramp hpml4_lt hpml4_0 hidt64,
-     fun ctx regs wide req new_phys hinv hkroot hwide hpf hcan hfd0 hge7 hle64 hfpu hpop hcs hvm hmode hnorsvd hwr hnoif
+         hnp herr30 hcan hcs hvm hmode hval htramp hpml4_lt hpml4_0 hidt64,
+     fun ctx regs wide req new_phys hinv hkroot hwide hpf hcan hfd0 hge7 hle64 hfpu hpop hcs hvm hmode hval hnorsvd hwr hnoif
          hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htemp_pw htemp_disj hsrc_lt hnew_lt hnew_root hnew_pd hnew_pt
          hnew_zero hnew_sh hnew_kern hnew_pml4 hnew_data hout htlb_kern =>
        dispatch_guest_pf_resolved_shared_concrete ctx regs wide req new_phys hinv hkroot hwide hpf hcan hfd0 hge7 hle64
-         hfpu hpop hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htemp_pw htemp_disj
+         hfpu hpop hcs hvm hmode hval hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htemp_pw htemp_disj
          hsrc_lt hnew_lt hnew_root hnew_pd hnew_pt hnew_zero hnew_sh hnew_kern hnew_pml4 hnew_data hout htlb_kern⟩
   fork_activate_clean :=
     ⟨fun ctx sr hinv hml hmp hrefs =>
@@ -1196,6 +1205,9 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
       (hmode_regs :
         (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32) ∨
         (arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode64 ∧ wide = true))
+      (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw E),
+        arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst E) c regs =
+          ok (core.result.Result.Ok (), c, regs))
       (hnorsvd : (regs.err_code &&& 8#u64) = 0#u64)
       (hwrite : (regs.err_code &&& 2#u64) ≠ 0#u64)
       (hnoif : EntryModel.isPae (E := E) = true → (regs.err_code &&& 16#u64) = 0#u64)
@@ -1232,6 +1244,9 @@ inductive ArchStep : ∀ {E : Type} [EntryModel E],
       (hguest_cs : (regs.frame.cs.bv &&& 3#64) = 3#64)
       (hno_vm : (regs.frame.rflags.bv &&& 0x20000#64) = 0#64)
       (hmode_regs : arch_x86_core.arch_abi.Regs.mode regs = ok arch_x86_core.arch_abi.UserMode.Mode32)
+      (hvalid : ∀ c : arch_x86_core.core_state.Core (GenericHw arch_x86_core.paging.Entry64),
+        arch_x86_core.segments.validate_guest_exit (GenericHw.hardwareInst arch_x86_core.paging.Entry64) c regs =
+          ok (core.result.Result.Ok (), c, regs))
       (htramp : ((UScalar.cast .U64 ctx.hw.machine.trampoline_page : Std.U64).bv <<< 12) <
         (1#64 <<< ctx.hw.machine.caps.physical_bits.val))
       (hpml4_lt : (frame64 (ctx.hw.ram ctx.hw.rootFrame 5)).toNat < 2 ^ 20)
@@ -1397,16 +1412,16 @@ theorem arch_x86_step_refines {E : Type} [EntryModel E]
       with ⟨c', r', hrun', hinv', hexec⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
     subst heq; exact ⟨hinv', hexec⟩
-  | guestPfResolved ctx ctx' regs regs' wide req hkroot hwide hpf hcan hfd0 hcs hvm hmode hnorsvd hwr hnoif hlo hhi
+  | guestPfResolved ctx ctx' regs regs' wide req hkroot hwide hpf hcan hfd0 hcs hvm hmode hval hnorsvd hwr hnoif hlo hhi
       hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern hrun =>
     rcases dispatch_guest_pf_resolved_concrete ctx regs wide req hinv hkroot hwide hpf hcan hfd0
-      hcs hvm hmode hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern
+      hcs hvm hmode hval hnorsvd hwr hnoif hlo hhi hpde0_p hpde0_w hpde_p hpde_w hpdpt hleaf htlb_kern
       with ⟨c', r', hrun', _, hinv', habs'⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
     subst heq; exact ⟨hinv', habs'⟩
-  | guestNpPromote ctx ctx' regs regs' req hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode htramp hpml4_lt hpml4_0 hidt64 hrun =>
+  | guestNpPromote ctx ctx' regs regs' req hkroot hpae hlong hefer0 hnp herr30 hcan hcs hvm hmode hval htramp hpml4_lt hpml4_0 hidt64 hrun =>
     rcases dispatch_guest_np_promote_compat_refines ctx regs req hinv hkroot hpae hlong hefer0
-      hnp herr30 hcan hcs hvm hmode htramp hpml4_lt hpml4_0 hidt64
+      hnp herr30 hcan hcs hvm hmode hval htramp hpml4_lt hpml4_0 hidt64
       with ⟨c', r', hrun', _, _, hinv', habs'⟩
     have heq : c' = ctx' := by have h := hrun'.symm.trans hrun; simp only [Result.ok.injEq, Prod.mk.injEq] at h; exact h.2.1
     subst heq; exact ⟨hinv', habs'⟩
